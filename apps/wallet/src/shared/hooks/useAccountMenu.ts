@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
-import type { AccountView } from "@peridotvault/pid-types";
+import { loginMethodAllowed, type AccountView } from "@peridotvault/pid-types";
 import { usePeridot } from "../app/AppContext";
 import type { AccountMenuModel } from "../components/shell/AccountMenu";
 import { play } from "../sfx/player";
 
 /** Shell account popover: lists the identities in this browser and switches
- *  between them. `onSwitched` lets the shell re-bootstrap onto the new one. */
-export function useAccountMenu(onSwitched: () => void): AccountMenuModel {
+ *  between them. `onSwitched` lets the shell re-bootstrap onto the new one.
+ *  `allowedMethods` is the app's login-method set when the menu is shown for a
+ *  third-party login: ineligible rows are disabled, never silently switched. */
+export function useAccountMenu(onSwitched: () => void, allowedMethods?: readonly string[] | null): AccountMenuModel {
   const { peridot } = usePeridot();
   const [open, setOpen] = useState(false);
   const [accounts, setAccounts] = useState<AccountView[]>([]);
@@ -40,6 +42,12 @@ export function useAccountMenu(onSwitched: () => void): AccountMenuModel {
         setOpen(false);
         return;
       }
+      const account = accounts.find((a) => a.pid === pid);
+      if (account && allowedMethods && !loginMethodAllowed(account.method, allowedMethods)) {
+        setError("This account can't sign in to this app — use another account.");
+        play("failed");
+        return;
+      }
       setBusy(true);
       setError(null);
       try {
@@ -54,8 +62,8 @@ export function useAccountMenu(onSwitched: () => void): AccountMenuModel {
         setBusy(false);
       }
     },
-    [peridot, accounts, onSwitched],
+    [peridot, accounts, allowedMethods, onSwitched],
   );
 
-  return { open, accounts, busy, error, openMenu, closeMenu, select: (pid) => void select(pid) };
+  return { open, accounts, busy, error, allowedMethods, openMenu, closeMenu, select: (pid) => void select(pid) };
 }

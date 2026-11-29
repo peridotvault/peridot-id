@@ -31,7 +31,15 @@ export function useSignInMethods(
     clearApiCache();
     try {
       const res = await peridot.auth.loginWithPasskey(
-        ctx ? undefined : sso ? { returnTo: sso.redirectUri, clientId: sso.clientId } : undefined,
+        ctx
+          ? undefined
+          : sso
+            ? {
+                returnTo: sso.redirectUri,
+                clientId: sso.clientId,
+                ...(sso.codeChallenge ? { codeChallenge: sso.codeChallenge } : {}),
+              }
+            : undefined,
       );
       if (!res.ok) {
         setError("Sign-in was cancelled — try again.");
@@ -89,6 +97,7 @@ export function useSignInMethods(
             ? {
                 ...(sso.redirectUri ? { returnTo: sso.redirectUri } : {}),
                 ...(sso.clientId ? { clientId: sso.clientId } : {}),
+                ...(sso.codeChallenge ? { codeChallenge: sso.codeChallenge } : {}),
               }
             : undefined,
       );
@@ -122,10 +131,11 @@ export function useSignInMethods(
       const address = await wallet.connect();
       const challenge = await peridot.auth.walletChallenge({
         providerCode: wallet.kind,
-          namespace: wallet.namespace,
+        namespace: wallet.namespace,
         reference: wallet.reference,
         address,
         ...(ctx ? {} : sso ? { returnTo: sso.redirectUri, clientId: sso.clientId } : {}),
+        ...(sso?.codeChallenge ? { codeChallenge: sso.codeChallenge } : {}),
       });
       const signature = await wallet.signMessage(address, challenge.message);
       const res = await peridot.auth.walletVerify(challenge.challengeId, signature);

@@ -20,6 +20,7 @@ export function SsoConsentModal({
   level,
   busy,
   error,
+  allowed = true,
   onAllow,
   onDeny,
   verified,
@@ -38,6 +39,8 @@ export function SsoConsentModal({
   level?: number | null;
   busy: boolean;
   error: string | null;
+  /** Active identity's provider is enabled for this app; false blocks Continue. */
+  allowed?: boolean;
   onAllow: () => void;
   onDeny: () => void;
   /** Verified partner: PeridotID fee waived for this app (trust signal). */
@@ -63,6 +66,11 @@ export function SsoConsentModal({
         subtitle="with your PeridotID"
       />
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+      {!allowed && (
+        <p role="alert" className="text-sm text-warn">
+          This account can't sign in to this app — use another account.
+        </p>
+      )}
       {/* II renders the options above the primary button: the card grows
           upward from fixed Continue / Deny / switch at the bottom. */}
       <div
@@ -84,7 +92,7 @@ export function SsoConsentModal({
         </div>
       </div>
       <div className="flex flex-col mt-1 gap-3">
-        <UIButton title={busy ? "Authenticating…" : "Continue"} onPress={onAllow} disabled={busy} variant="primary" />
+        <UIButton title={busy ? "Authenticating…" : "Continue"} onPress={onAllow} disabled={busy || !allowed} variant="primary" />
         <div className="flex items-center justify-center">
           <Pressable onPress={onDeny} disabled={busy} accessibilityRole="button" accessibilityLabel="Deny sign-in">
             <span className="font-sans text-sm text-danger">Deny</span>

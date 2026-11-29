@@ -38,7 +38,15 @@ export function useEmailSignIn(
   }, [resendIn]);
 
   const ssoOpts = () =>
-    ctx ? undefined : sso ? { returnTo: sso.redirectUri, clientId: sso.clientId } : undefined;
+    ctx
+      ? undefined
+      : sso
+        ? {
+            returnTo: sso.redirectUri,
+            clientId: sso.clientId,
+            ...(sso.codeChallenge ? { codeChallenge: sso.codeChallenge } : {}),
+          }
+        : undefined;
 
   const start = async () => {
     const addr = email.trim().toLowerCase();

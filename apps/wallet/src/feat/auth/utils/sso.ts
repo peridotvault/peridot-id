@@ -12,6 +12,8 @@
 export interface SsoRequest {
   clientId?: string;
   redirectUri: string;
+  /** PKCE S256 challenge the app supplied (public clients); bound at code mint. */
+  codeChallenge?: string;
 }
 
 export function readSsoParams(): SsoRequest | null {
@@ -20,10 +22,12 @@ export function readSsoParams(): SsoRequest | null {
     const params = new URLSearchParams(window.location.search);
     const clientId = params.get("client_id") ?? undefined;
     const redirectUri = params.get("redirect_uri") ?? "";
+    const rawChallenge = params.get("code_challenge");
+    const codeChallenge = rawChallenge && /^[A-Za-z0-9_-]{43,128}$/.test(rawChallenge) ? rawChallenge : undefined;
     if (!redirectUri) return null;
     const parsed = new URL(redirectUri);
     if (!["http:", "https:"].includes(parsed.protocol)) return null;
-    return { clientId, redirectUri };
+    return { clientId, redirectUri, ...(codeChallenge ? { codeChallenge } : {}) };
   } catch {
     return null;
   }

@@ -12,7 +12,7 @@ import type {
   WalletNamespace,
 } from "@peridotvault/pid-types";
 import { authenticatePasskey, PasskeyHostedRequiredError } from "@peridotvault/pid-core";
-import { openLoginPopup, openLoginTab, PopupClosedError, PopupUnavailableError } from "./popup.js";
+import { openLoginPopup, openLoginTab, PopupBlockedError, PopupClosedError, PopupUnavailableError } from "./popup.js";
 import type { PeridotClient } from "./client.js";
 import { CACHE_TTL, cachedRead, clearCache, invalidateCache } from "./internal/cache.js";
 
@@ -23,7 +23,27 @@ export interface LoginHostOpts {
   method?: string;
   firstParty?: boolean;
   sessionScope?: string;
+  /** Caller-held PKCE S256 challenge; omitted = the tab generates a pair and returns its verifier. */
+  codeChallenge?: string;
 }
+
+/** base64url without padding (RFC 7636 alphabet). */
+function base64Url(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/** RFC 7636 S256 pair. The verifier never leaves this page except as the return value. */
+async function pkcePair(): Promise<{ verifier: string; challenge: string }> {
+  const verifier = base64Url(crypto.getRandomValues(new Uint8Array(32)));
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+  return { verifier, challenge: base64Url(new Uint8Array(digest)) };
+}
+
+/** Verifier a `loginTab` generated, keyed by the pid_code it was minted with,
+ *  so `exchange` can bind PKCE without every caller threading it through. */
+const pendingVerifiers = new Map<string, string>();
 
 export class PeridotAuth {
   constructor(private client: PeridotClient) {}
@@ -37,16 +57,17 @@ export class PeridotAuth {
    * Resolves the Google login URL (the caller navigates — headless client never
    * navigates itself), or null when the login URL could not be obtained.
    */
-  async login(opts?: { returnTo?: string; clientId?: string }): Promise<string | null> {
+  async login(opts?: { returnTo?: string; clientId?: string; codeChallenge?: string }): Promise<string | null> {
     // The round-trip may land a different identity: never serve cached reads
     // (identity/profile/balance) from the account that was active before.
     clearCache();
     const clientId = this.appId(opts?.clientId);
     const body =
-      opts?.returnTo || clientId
+      opts?.returnTo || clientId || opts?.codeChallenge
         ? {
             ...(opts?.returnTo ? { returnTo: opts.returnTo } : {}),
             ...(clientId ? { clientId } : {}),
+            ...(opts?.codeChallenge ? { codeChallenge: opts.codeChallenge } : {}),
           }
         : undefined;
     const res = await this.client.post<LoginResponse>("/v1/auth/login", body);
@@ -73,30 +94,47 @@ export class PeridotAuth {
    * wallets (MetaMask) create their own window parented to the requesting one,
    * and a script-opened popup parent crashes Brave's browser process.
    */
-  async loginPopup(opts?: LoginHostOpts): Promise<{ pidCode?: string }> {
-    return this.openLogin(openLoginPopup, opts);
+  async loginPopup(opts?: LoginHostOpts): Promise<{ pidCode?: string; codeVerifier?: string }> {
+    return this.loginTab(opts);
   }
 
   /**
-   * Sign in via the PeridotID origin in a new tab. Same result as `loginPopup`;
-   * opt in when a tab is preferred over a popup.
+   * Sign in via the PeridotID origin in a new tab. Public clients must exchange
+   * with PKCE, so the tab generates the S256 pair here and returns its
+   * `codeVerifier` alongside the one-time `pidCode` — pass both to `exchange`.
+   * A caller that already holds a challenge passes `codeChallenge` instead and
+   * keeps its own verifier.
    */
-  async loginTab(opts?: LoginHostOpts): Promise<{ pidCode?: string }> {
-    return this.openLogin(openLoginTab, opts);
-  }
-
-  /** Shared host guard + login params for {@link loginPopup}/{@link loginTab}. */
-  private async openLogin(
-    opener: (opts: { popupBaseUrl: string; params: Record<string, string | undefined> }) => Promise<{ pidCode?: string }>,
-    opts?: LoginHostOpts,
-  ): Promise<{ pidCode?: string }> {
-    // Same rule as login(): the popup may sign in as another account.
+  async loginTab(opts?: LoginHostOpts): Promise<{ pidCode?: string; codeVerifier?: string }> {
+    // Same rule as login(): the tab may sign in as another account.
     clearCache();
     if (!this.client.popupBaseUrl) {
       throw new PopupUnavailableError("No popup host configured — omit baseUrl so the env preset applies, or pass popupBaseUrl.");
     }
     if (typeof window === "undefined") throw new PopupUnavailableError("Sign-in needs a browser.");
-    return opener({ popupBaseUrl: this.client.popupBaseUrl, params: this.loginParams(opts) });
+    // Open synchronously: the PKCE digest is async and an awaited `window.open`
+    // loses the click's user activation in Safari (blocked tab).
+    const target = window.open("", "_blank");
+    if (!target) throw new PopupBlockedError();
+    try {
+      const pkce = opts?.codeChallenge ? null : await pkcePair();
+      const res = await openLoginTab({
+        popupBaseUrl: this.client.popupBaseUrl,
+        target,
+        params: { ...this.loginParams(opts), code_challenge: opts?.codeChallenge ?? pkce!.challenge },
+      });
+      if (!res.pidCode) return {};
+      if (!pkce) return { pidCode: res.pidCode };
+      pendingVerifiers.set(res.pidCode, pkce.verifier);
+      return { pidCode: res.pidCode, codeVerifier: pkce.verifier };
+    } catch (e) {
+      try {
+        target.close();
+      } catch {
+        // already gone
+      }
+      throw e;
+    }
   }
 
   /**
@@ -114,6 +152,7 @@ export class PeridotAuth {
       redirect_uri: opts?.returnTo ?? window.location.origin,
       ...(opts?.method ? { method: opts.method } : {}),
       ...(clientId ? { client_id: clientId } : {}),
+      ...(opts?.codeChallenge ? { code_challenge: opts.codeChallenge } : {}),
       ...(opts?.firstParty ? { first_party: "1" } : {}),
       ...(opts?.sessionScope ? { session_scope: opts.sessionScope } : {}),
       // One wallet host serves both networks: tell it which API to use.
@@ -149,7 +188,7 @@ export class PeridotAuth {
    * On a foreign origin the ceremony cannot legally run here (rpId law) — it
    * delegates to the PeridotID popup instead of failing cryptically.
    */
-  async loginWithPasskey(opts?: { returnTo?: string; clientId?: string }): Promise<{ ok: boolean; pidCode?: string }> {
+  async loginWithPasskey(opts?: { returnTo?: string; clientId?: string; codeChallenge?: string }): Promise<{ ok: boolean; pidCode?: string }> {
     clearCache();
     const clientId = this.appId(opts?.clientId);
     try {
@@ -164,6 +203,7 @@ export class PeridotAuth {
             ...input,
             ...(opts?.returnTo ? { returnTo: opts.returnTo } : {}),
             ...(clientId ? { clientId } : {}),
+            ...(opts?.codeChallenge ? { codeChallenge: opts.codeChallenge } : {}),
           });
           if (!res.ok) throw new Error("Passkey sign-in failed");
           return res.data as { ok: boolean; pidCode?: string };
@@ -172,7 +212,7 @@ export class PeridotAuth {
       return finish;
     } catch (e) {
       if (e instanceof PasskeyHostedRequiredError && this.client.popupBaseUrl) {
-        return this.loginViaPopup(opts, { method: "passkey" });
+        return this.loginViaPopup(opts, { method: "passkey", ...(opts?.codeChallenge ? { code_challenge: opts.codeChallenge } : {}) });
       }
       if (e instanceof Error && /cancelled/i.test(e.message)) return { ok: false };
       throw e;
@@ -309,7 +349,7 @@ export class PeridotAuth {
   async emailVerify(
     email: string,
     code: string,
-    opts?: { returnTo?: string; clientId?: string },
+    opts?: { returnTo?: string; clientId?: string; codeChallenge?: string },
   ): Promise<{ ok: boolean; pidCode?: string; pendingClaim?: boolean }> {
     const clientId = this.appId(opts?.clientId);
     const res = await this.client.post<{ ok: boolean; pidCode?: string; pendingClaim?: boolean }>(
@@ -319,6 +359,7 @@ export class PeridotAuth {
         code,
         ...(opts?.returnTo ? { returnTo: opts.returnTo } : {}),
         ...(clientId ? { clientId } : {}),
+        ...(opts?.codeChallenge ? { codeChallenge: opts.codeChallenge } : {}),
       },
     );
     if (!res.ok) {
@@ -335,15 +376,20 @@ export class PeridotAuth {
    * `clientSecret` is backend-only (never ship it in frontend code) and required only
    * when the bound app has a secret set.
    */
-  async exchange(code: string, redirectUri: string, clientId?: string, clientSecret?: string): Promise<ExchangeResult | ApiError> {
+  async exchange(code: string, redirectUri: string, clientId?: string, clientSecret?: string, codeVerifier?: string): Promise<ExchangeResult | ApiError> {
     clearCache();
     const cid = this.appId(clientId);
     const secret = this.appSecret(clientSecret);
+    // A code from `loginTab` carries its own verifier; a caller that ran PKCE
+    // itself passes `codeVerifier`.
+    const verifier = codeVerifier ?? pendingVerifiers.get(code);
+    pendingVerifiers.delete(code);
     const res = await this.client.post<ExchangeResult>("/v1/auth/exchange", {
       code,
       redirectUri,
       ...(cid ? { clientId: cid } : {}),
       ...(secret ? { clientSecret: secret } : {}),
+      ...(verifier ? { codeVerifier: verifier } : {}),
     });
     return res.data;
   }
@@ -363,11 +409,12 @@ export class PeridotAuth {
    * only). Powers consent screens: an already-logged-in user approves an app without
    * re-authenticating. Throws on rejection (unknown app, disallowed returnTo).
    */
-  async authorize(opts: { returnTo: string; clientId?: string }): Promise<{ pidCode: string }> {
+  async authorize(opts: { returnTo: string; clientId?: string; codeChallenge?: string }): Promise<{ pidCode: string }> {
     const clientId = this.appId(opts.clientId);
     const res = await this.client.post<{ pidCode: string }>("/v1/auth/authorize", {
       returnTo: opts.returnTo,
       ...(clientId ? { clientId } : {}),
+      ...(opts.codeChallenge ? { codeChallenge: opts.codeChallenge } : {}),
     });
     if (!res.ok) throw new Error("Authorization failed — returnTo is not allowed for this app.");
     return res.data as { pidCode: string };
@@ -417,10 +464,12 @@ export class PeridotAuth {
     handle: string,
     /** Ticket from a cross-origin wallet login (`claimTicket`); cookie callers omit it. */
     ticket?: string,
+    /** PKCE S256 challenge the login started with (public clients). */
+    codeChallenge?: string,
   ): Promise<{ ok: boolean; pid: string; pidCode?: string; redirectTo?: string }> {
     const res = await this.client.post<{ ok: boolean; pid: string; pidCode?: string; redirectTo?: string }>(
       "/v1/auth/claim",
-      { handle, ...(ticket ? { ticket } : {}) },
+      { handle, ...(ticket ? { ticket } : {}), ...(codeChallenge ? { codeChallenge } : {}) },
     );
     if (!res.ok) {
       const msg = (res.data as ApiError)?.message;

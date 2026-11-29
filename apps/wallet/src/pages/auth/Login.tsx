@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { loginMethodAllowed } from "@peridotvault/pid-types";
 import { usePeridot } from "../../shared/app/AppContext";
 import { readLoginContext, subscribeDelivering, type LoginContext } from "../../feat/auth/utils/popupLogin";
 import { readSsoParams, ssoOrigin } from "../../feat/auth/utils/sso";
@@ -89,7 +90,7 @@ export function Login({
     onCtxDone: finishCtx,
   });
   const { session, setSession, showLogin, setShowLogin } = useLoginSession(peridot, { sso, ctx, flags, claim: claim.claim, onCtxDone: finishCtx });
-  const consent = useConsentActions(peridot, { sso, ctx, flags, setSession, setShowLogin, setBusy, setError, onCtxDone: finishCtx });
+  const consent = useConsentActions(peridot, { sso, ctx, flags, allowedMethods, setSession, setShowLogin, setBusy, setError, onCtxDone: finishCtx });
   // Same avatar + level chip as the wallet topbar, so the consent header reads
   // as the signed-in identity rather than a second, anonymous one. Keyed by the
   // active pid: switching accounts must re-read the profile, not keep the old
@@ -102,6 +103,7 @@ export function Login({
     accounts: consent.picker ?? [],
     busy,
     error: consent.pickerError,
+    allowedMethods,
     openMenu: () => void consent.openAccounts(),
     closeMenu: () => consent.setPicker(null),
     select: (pid) => void consent.pickAccount(pid),
@@ -109,12 +111,16 @@ export function Login({
   };
   // Signed out but other identities are still signed in on this browser: the
   // login card offers them in the topbar ("Accounts") so signing back in is one
-  // tap. Only for the plain login — SSO/popup flows have their own consent card.
+  // tap. Also for app logins, where each row shows whether that identity's
+  // provider is enabled for the app.
   const accounts = useAccountMenu(() => {
     clearApiCache();
     onLoggedIn();
-  });
-  const showAccounts = !sso && !ctx && accounts.accounts.length > 0;
+  }, appClientId ? allowedMethods : null);
+  const showAccounts = accounts.accounts.length > 0;
+  // The active session's provider must be one the app allows, or the consent
+  // card cannot mint a code for it (`sso.issue` rejects the method).
+  const activeAllowed = session == null ? true : loginMethodAllowed(session.method, allowedMethods);
   const signIn = useSignInMethods(peridot, {
     sso,
     ctx,
@@ -223,6 +229,7 @@ export function Login({
         level={header.level}
         busy={busy}
         error={error}
+        allowed={activeAllowed}
         onAllow={sso ? consent.allowApp : consent.allowCtx}
         onDeny={consent.denyApp}
         verified={appVerified}

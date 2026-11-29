@@ -174,7 +174,9 @@ export class AuthService {
     pid: string,
     userAgent: string | undefined,
     rotatedFrom?: string,
-    authMethod?: "google" | "email" | "passkey" | "wallet",
+    // Class + connector: `google` | `email` | `passkey` | `phantom` | `metamask`.
+    // Stored verbatim so the app's per-provider switches can be enforced.
+    authMethod?: string,
     scope?: string | null,
   ): Promise<{ accessToken: string; refreshToken: string }> {
     // Defense-in-depth (ANT-307 F3): sole caller today is DTO-validated, but any
@@ -252,14 +254,14 @@ export class AuthService {
     // Same proof `switchAccount` accepts: the browser holds that pair's refresh.
     const token = cookies?.[accountRefreshCookieName(pid)];
     const proof = token ? await this.verifyRefresh(token) : null;
-    if (!proof || proof.pid !== pid || !(await this.sessionLive(proof.jti))) {
+    if (!proof || proof.pid !== pid || !(await this.liveSession(proof.jti))) {
       throw new UnauthorizedException("No session for that account");
     }
     setScopedAccessCookie(res, this.config, scope, await this.signAccessToken(pid));
   }
 
   /** Access token for one identity; session rows are created by the caller. */
-  private signAccessToken(pid: string, authMethod?: "google" | "email" | "passkey" | "wallet", ttl: string = ACCESS_TOKEN_TTL): Promise<string> {
+  private signAccessToken(pid: string, authMethod?: string, ttl: string = ACCESS_TOKEN_TTL): Promise<string> {
     return this.jwt.signAsync(
       { sub: pid, type: "access", ...(authMethod ? { method: authMethod } : {}) },
       {
@@ -343,7 +345,7 @@ export class AuthService {
 
     await this.issueSession(
       res, payload.sub, req.headers["user-agent"], payload.jti,
-      (session.device.authMethod as "google" | "email" | "passkey" | "wallet" | null) ?? undefined,
+      session.device.authMethod ?? undefined,
       scope,
     );
   }
@@ -385,9 +387,13 @@ export class AuthService {
     }
   }
 
-  private async sessionLive(jti: string): Promise<boolean> {
-    const session = await this.prisma.session.findUnique({ where: { id: jti } });
-    return !!session && !session.revokedAt && session.expiresAt > new Date();
+  /** Live session row with its device, or null when gone/revoked/expired. */
+  private async liveSession(jti: string) {
+    const session = await this.prisma.session.findUnique({
+      where: { id: jti },
+      include: { device: { select: { authMethod: true } } },
+    });
+    return session && !session.revokedAt && session.expiresAt > new Date() ? session : null;
   }
 
   /**
@@ -397,7 +403,7 @@ export class AuthService {
    * (no per-identity cookie yet) report just the active identity.
    */
   async listAccounts(req: Request): Promise<
-    { pid: string; displayName: string | null; avatarUrl: string | null; isActive: boolean }[]
+    { pid: string; displayName: string | null; avatarUrl: string | null; isActive: boolean; method: string | null }[]
   > {
     const cookies = (req as Request & { cookies?: Record<string, string> }).cookies ?? {};
     const active = cookies[REFRESH_COOKIE] ? await this.verifyRefresh(cookies[REFRESH_COOKIE]) : null;
@@ -405,10 +411,12 @@ export class AuthService {
     if (tokens.length === 0 && cookies[REFRESH_COOKIE]) tokens.push(cookies[REFRESH_COOKIE]);
 
     const seen = new Set<string>();
-    const accounts: { pid: string; displayName: string | null; avatarUrl: string | null; isActive: boolean }[] = [];
+    const accounts: { pid: string; displayName: string | null; avatarUrl: string | null; isActive: boolean; method: string | null }[] = [];
     for (const token of tokens) {
       const v = await this.verifyRefresh(token);
-      if (!v || seen.has(v.pid) || !(await this.sessionLive(v.jti))) continue;
+      if (!v || seen.has(v.pid)) continue;
+      const session = await this.liveSession(v.jti);
+      if (!session) continue;
       seen.add(v.pid);
       const profile = await this.prisma.profile.findUnique({ where: { pid: v.pid } });
       accounts.push({
@@ -416,6 +424,7 @@ export class AuthService {
         displayName: profile?.displayName ?? null,
         avatarUrl: profile?.avatarUrl ?? null,
         isActive: active?.pid === v.pid,
+        method: session.device.authMethod ?? null,
       });
     }
     return accounts.sort((a, b) => (a.isActive === b.isActive ? a.pid.localeCompare(b.pid) : a.isActive ? -1 : 1));
@@ -430,19 +439,19 @@ export class AuthService {
     const token = cookies[accountRefreshCookieName(pid)];
     if (!token) throw new UnauthorizedException("No session for that account");
     const v = await this.verifyRefresh(token);
-    if (!v || v.pid !== pid || !(await this.sessionLive(v.jti))) {
+    const session = v && v.pid === pid ? await this.liveSession(v.jti) : null;
+    if (!v || !session) {
       throw new UnauthorizedException("Account session expired — sign in again");
     }
     // The access token must carry the provider that authenticated this identity:
     // consent (`POST /v1/auth/authorize`) mints a pid_code from `user.method` and
-    // fails closed without it, so a switched session would break Allow.
-    const session = await this.prisma.session.findUnique({
-      where: { id: v.jti },
-      include: { device: { select: { authMethod: true } } },
-    });
-    const method = session?.device.authMethod ?? "google";
+    // fails closed without it. Never guess a method (the old `google` fallback
+    // let a legacy session through an app that had only Google switched on).
+    if (!session.device.authMethod) {
+      throw new UnauthorizedException("Account has no login method on record — sign in again");
+    }
     const accessToken = await this.jwt.signAsync(
-      { sub: pid, type: "access", method },
+      { sub: pid, type: "access", method: session.device.authMethod },
       {
         secret: this.config.getOrThrow<string>("JWT_ACCESS_SECRET"),
         expiresIn: ACCESS_TOKEN_TTL,

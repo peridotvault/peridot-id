@@ -1,4 +1,4 @@
-import type { AccountView } from "@peridotvault/pid-types";
+import { loginMethodAllowed, type AccountView } from "@peridotvault/pid-types";
 import { Pressable } from "../ui/Pressable";
 import { Check, Plus, User } from "../icons";
 
@@ -9,6 +9,9 @@ export interface AccountMenuModel {
   accounts: AccountView[];
   busy: boolean;
   error: string | null;
+  /** App's enabled login methods (null = every method). Rows this app refuses
+   *  are shown disabled with the reason, never silently hidden. */
+  allowedMethods?: readonly string[] | null;
   openMenu: () => void;
   closeMenu: () => void;
   select: (pid: string) => void;
@@ -24,6 +27,7 @@ export function AccountMenu({
   accounts,
   busy,
   error,
+  allowedMethods,
   onSelect,
   onAdd,
   onProfile,
@@ -31,6 +35,7 @@ export function AccountMenu({
   accounts: AccountView[];
   busy: boolean;
   error: string | null;
+  allowedMethods?: readonly string[] | null;
   onSelect: (pid: string) => void;
   onAdd?: () => void;
   onProfile?: () => void;
@@ -41,15 +46,17 @@ export function AccountMenu({
       {accounts.length === 0 && !error && (
         <p className="px-3 py-2 font-sans text-xs text-muted-foreground">No accounts signed in.</p>
       )}
-      {accounts.map((a) => (
+      {accounts.map((a) => {
+        const eligible = !allowedMethods || loginMethodAllowed(a.method, allowedMethods);
+        return (
         <Pressable
           key={a.pid}
           onPress={() => onSelect(a.pid)}
-          disabled={busy}
+          disabled={busy || !eligible}
           accessibilityRole="menuitem"
-          accessibilityLabel={`Switch to ${a.pid}`}
+          accessibilityLabel={eligible ? `Switch to ${a.pid}` : `${a.pid} cannot sign in to this app`}
         >
-          <div className="flex w-full items-center gap-3 rounded-md p-2 hover:bg-muted/40">
+          <div className={`flex w-full items-center gap-3 rounded-md p-2 hover:bg-muted/40 ${eligible ? "" : "opacity-50"}`}>
             {a.avatarUrl ? (
               <img src={a.avatarUrl} alt="" className="h-8 w-8 rounded-md border border-line" />
             ) : (
@@ -60,11 +67,15 @@ export function AccountMenu({
             <div className="flex min-w-0 flex-1 flex-col">
               <span className="truncate font-sans text-sm font-medium text-foreground">{a.displayName ?? a.pid}</span>
               <span className="truncate font-sans text-xs text-muted-foreground">{a.pid}</span>
+              {!eligible && (
+                <span className="truncate font-sans text-xs text-warn">Not available for this app</span>
+              )}
             </div>
             {a.isActive && <Check size={16} className="shrink-0 text-foreground" aria-label="Current account" />}
           </div>
         </Pressable>
-      ))}
+        );
+      })}
 
       {onProfile && (
         <Pressable onPress={onProfile} accessibilityRole="menuitem" accessibilityLabel="Profile">

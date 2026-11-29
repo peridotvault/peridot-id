@@ -64,13 +64,20 @@ async function signIn() {
 }
 ```
 
+The tab speaks PKCE for you: public clients (no `clientSecret`) get an S256 pair
+generated in the tab opener, `loginTab` resolves with the matching `codeVerifier`,
+and `exchange` sends it automatically (it is also returned if you prefer to pass
+it explicitly as the fifth argument).
+
 Auth opens a **tab** on the PeridotID origin (Google, plus the PID picker/claim if
 the visitor has no PeridotID yet). It stays open through the whole flow and closes
 itself once the user allows (your page receives the one-time `pid_code` via
 `window.opener`) or denies/cancels — no bridge code on your page. If your page has
 no opener (`Cross-Origin-Opener-Policy: same-origin`), the flow falls back to a
 full-page `redirect_uri?pid_code=…` navigation; that is the one case where a
-landing page needs `forwardPopupLoginCode()`. You never handle a password and
+landing page needs `forwardPopupLoginCode()`. A public client that lands that way
+must exchange with its own `codeVerifier` (the in-page tab path is the supported
+one for PKCE-only apps). You never handle a password and
 nothing runs in your DOM. Passkeys run on the PeridotID origin (browsers bind
 WebAuthn to our domain); Google uses the redirect round-trip. No API calls happen
 before login, so there is nothing CORS-related to configure.

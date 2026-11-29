@@ -43,7 +43,7 @@ export interface LinkedWalletView {
 
 /** What a verified signature resolves to, before the controller picks a response. */
 export type WalletVerifyResult =
-  | { kind: "session"; pid: string; pidCode?: string }
+  | { kind: "session"; pid: string; pidCode?: string; providerCode?: string }
   | { kind: "claim"; ticketId: string };
 
 @Injectable()
@@ -183,7 +183,7 @@ export class WalletAuthService {
     // App-bound logins are the one metered event (stage 5). First-party logins
     // carry no clientId, so they never reach here.
     if (challenge.clientId) await this.usage.recordWalletLogin(challenge.clientId, existing.pid);
-    return { kind: "session", pid: existing.pid, pidCode: await this.pidCodeFor(challenge, existing.pid) };
+    return { kind: "session", pid: existing.pid, pidCode: await this.pidCodeFor(challenge, existing.pid), providerCode: challenge.providerCode ?? undefined };
   }
 
   /**

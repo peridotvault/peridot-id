@@ -3,12 +3,13 @@
 // Run: pnpm --filter @peridotvault/pid-sdk-js test
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 
 const POPUP_ORIGIN = "https://peridot.id";
 const DAPP_ORIGIN = "https://dapp.example";
 
 function popupMock() {
-  return { closed: false, close() { this.closed = true; }, postMessage() {} };
+  return { closed: false, close() { this.closed = true; }, postMessage() {}, location: { href: "" } };
 }
 
 /** Install a fake opener window; `openImpl` decides what window.open returns. */
@@ -122,21 +123,67 @@ test("loginTab: one params builder — origin, client_id, redirect_uri fallback"
     (...args) => (calls.push(args), win),
     async (w) => {
       const peridot = Peridot({ popupBaseUrl: POPUP_ORIGIN, clientId: "pidapp_test" });
+      // The tab opens synchronously (activation); the PKCE digest sets its URL.
       const p = peridot.auth.loginTab();
       assert.equal(calls.length, 1, "exactly one window.open");
-      const url = new URL(calls[0][0]);
+      for (let i = 0; i < 100 && !win.location.href; i++) await new Promise((r) => setTimeout(r, 10));
+      const url = new URL(win.location.href);
       assert.equal(url.searchParams.get("popup"), "login");
       assert.equal(url.searchParams.get("origin"), DAPP_ORIGIN);
       assert.equal(url.searchParams.get("client_id"), "pidapp_test");
       // No returnTo given: the app's own origin is the mint/landing target, so
       // a tab whose opener is gone still ends somewhere real.
       assert.equal(url.searchParams.get("redirect_uri"), DAPP_ORIGIN);
+      // Public client → the tab supplies an S256 challenge and returns the
+      // verifier for `exchange`.
+      const challenge = url.searchParams.get("code_challenge");
+      assert.match(challenge, /^[A-Za-z0-9_-]{43}$/);
       w.emit("message", {
         source: win,
         origin: POPUP_ORIGIN,
         data: { type: "pid-popup-result", ok: true, data: { pidCode: "abc" } },
       });
-      assert.deepEqual(await p, { pidCode: "abc" });
+      const result = await p;
+      assert.equal(result.pidCode, "abc");
+      assert.match(result.codeVerifier, /^[A-Za-z0-9_-]{43}$/);
+      assert.equal(createHash("sha256").update(result.codeVerifier).digest("base64url"), challenge);
+    },
+  );
+});
+
+test("exchange: reuses the loginTab verifier (public-client PKCE)", async () => {
+  const { Peridot } = await import("../dist/esm/index.js");
+  const win = popupMock();
+  let opened = 0;
+  await withOpener(
+    () => (opened += 1, win),
+    async (w) => {
+      const peridot = Peridot({ popupBaseUrl: POPUP_ORIGIN, clientId: "pidapp_test" });
+      const p = peridot.auth.loginTab();
+      for (let i = 0; i < 100 && !win.location.href; i++) await new Promise((r) => setTimeout(r, 10));
+      assert.equal(opened, 1);
+      w.emit("message", {
+        source: win,
+        origin: POPUP_ORIGIN,
+        data: { type: "pid-popup-result", ok: true, data: { pidCode: "abc" } },
+      });
+      const { pidCode, codeVerifier } = await p;
+
+      const savedFetch = globalThis.fetch;
+      let body;
+      globalThis.fetch = async (_url, init) => {
+        body = JSON.parse(init.body);
+        return new Response(JSON.stringify({ pid: "ifal@pid" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      };
+      try {
+        await peridot.auth.exchange(pidCode, DAPP_ORIGIN, "pidapp_test");
+      } finally {
+        globalThis.fetch = savedFetch;
+      }
+      assert.equal(body.codeVerifier, codeVerifier);
     },
   );
 });

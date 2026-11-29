@@ -570,7 +570,7 @@ export class AuthController {
     const { pid, redirectTo, clientId, provider, loginProviderCode } = await this.claimService.claim(ticketId, dto.handle);
     // A wallet that just claimed a PID inside an app is one metered login.
     if (clientId && authMethodFor(provider) === "wallet") await this.usage.recordWalletLogin(clientId, pid);
-    await this.authService.issueSession(res, pid, req.headers["user-agent"], undefined, authMethodFor(provider));
+    await this.authService.issueSession(res, pid, req.headers["user-agent"], undefined, loginProviderCode ?? authMethodFor(provider));
     clearClaimCookie(res, this.config);
     if (redirectTo) {
       const resolved = await this.ssoService.resolveReturnTo(redirectTo, clientId);

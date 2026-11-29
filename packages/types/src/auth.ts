@@ -2,6 +2,20 @@ export interface LoginResponse {
   url: string;
 }
 
+/**
+ * App login-method check shared by the API and the wallet UI, so the account
+ * picker greys out exactly what the server would reject. A legacy session with
+ * `method: "wallet"` (pre-connector-code) never matches: it must sign in again.
+ */
+export function loginMethodAllowed(
+  method: string | null | undefined,
+  enabled: readonly string[] | null | undefined,
+): boolean {
+  if (!method) return false;
+  if (!Array.isArray(enabled)) return true;
+  return enabled.includes(method);
+}
+
 export interface Session {
   id: string;
   /** App namespace of a first-party app session (`dashboard`); null/absent = the wallet's. */

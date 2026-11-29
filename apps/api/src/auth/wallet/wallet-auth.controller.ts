@@ -65,7 +65,9 @@ export class WalletAuthController {
       // first-party cookie to carry it to the claim step.
       return { ok: true, pendingClaim: true, claimTicket: result.ticketId };
     }
-    await this.authService.issueSession(res, result.pid, req.headers["user-agent"], undefined, "wallet");
+    // Store the connector, not the coarse class: an app can enable Phantom
+    // without MetaMask, and consent re-checks this value at code mint.
+    await this.authService.issueSession(res, result.pid, req.headers["user-agent"], undefined, result.providerCode ?? "wallet");
     return { ok: true, pid: result.pid, ...(result.pidCode ? { pidCode: result.pidCode } : {}) };
   }
 

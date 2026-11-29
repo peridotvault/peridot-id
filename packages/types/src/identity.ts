@@ -8,6 +8,8 @@ export interface Identity {
   status: IdentityStatus;
   role?: Role;
   createdAt: string;
+  /** Provider that authenticated the current session (`google` | `email` | `passkey` | `phantom` | `metamask`). */
+  method?: string | null;
 }
 
 /** Permanent ecosystem identity: `<handle>@pid` (e.g. `ifal@pid`).
@@ -63,6 +65,8 @@ export interface AccountView {
   displayName: string | null;
   avatarUrl: string | null;
   isActive: boolean;
+  /** Provider that authenticated this identity's session; null for legacy rows. */
+  method: string | null;
 }
 
 /** Pending post-auth PID claim (verified credential, no identity yet). */

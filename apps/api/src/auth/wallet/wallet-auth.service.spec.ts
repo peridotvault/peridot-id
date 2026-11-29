@@ -234,6 +234,7 @@ it("mints the SSO code for the app bound at challenge time", async () => {
     kind: "session",
     pid: "ifal@pid",
     pidCode: "code_1",
+    providerCode: "phantom",
   });
   expect(sso.issue).toHaveBeenCalledWith("ifal@pid", "https://app.example", {
     clientId: "pidapp_x",

@@ -110,7 +110,11 @@ export function usePidClaim(
     setBusy(true);
     setError(null);
     try {
-      const res = await peridot.auth.claim(h);
+      const res = await peridot.auth.claim(
+        h,
+        undefined,
+        ctx?.codeChallenge ?? sso?.codeChallenge,
+      );
       if (typeof window !== "undefined") {
         const url = new URL(window.location.href);
         url.searchParams.delete("claim");

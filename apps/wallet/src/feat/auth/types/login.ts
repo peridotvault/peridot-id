@@ -20,4 +20,6 @@ export interface LoginFlowFlags {
 export interface LoginSession {
   label: string;
   pid: string;
+  /** Provider the session authenticated with; null for legacy rows. */
+  method: string | null;
 }

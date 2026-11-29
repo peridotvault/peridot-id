@@ -17,6 +17,8 @@ export interface LoginContext {
    */
   redirectUri?: string;
   method?: string;
+  /** PKCE S256 challenge from the opener (public client); bound at code mint. */
+  codeChallenge?: string;
   /** First-party opener (PeridotID-owned page): authenticate + close, no pid_code. */
   firstParty?: boolean;
   /** First-party opener's session namespace — mint its own session cookies. */
@@ -38,6 +40,7 @@ export function readLoginContext(): LoginContext | null {
       origin: p.origin,
       ...(p.redirectUri ? { redirectUri: p.redirectUri } : {}),
       ...(p.clientId ? { clientId: p.clientId } : {}),
+      ...(p.codeChallenge ? { codeChallenge: p.codeChallenge } : {}),
       ...(p.method ? { method: p.method } : {}),
       ...(p.firstParty ? { firstParty: true } : {}),
       ...(p.sessionScope ? { sessionScope: p.sessionScope } : {}),
@@ -162,6 +165,7 @@ export async function deliverLoginCode(peridot: PeridotClient, ctx: LoginContext
     const { pidCode } = await peridot.auth.authorize({
       returnTo: ctx.redirectUri ?? ctx.origin,
       ...(ctx.clientId ? { clientId: ctx.clientId } : {}),
+      ...(ctx.codeChallenge ? { codeChallenge: ctx.codeChallenge } : {}),
     });
     pingWalletTabs();
     deliverLoginResult(ctx.origin, { ok: true, data: { pidCode } }, ctx.redirectUri);

@@ -69,6 +69,11 @@ interface OpenerOpts {
   path?: string;
   /** Extra query params (popup action, redirect_uri, method, …). */
   params?: Record<string, string | undefined>;
+  /**
+   * Window already opened synchronously by the caller (keeps the click's user
+   * activation across an async PKCE digest). It is navigated to the auth URL.
+   */
+  target?: Window;
   timeoutMs?: number;
 }
 
@@ -77,6 +82,8 @@ interface WindowOpts {
   mode?: "popup" | "tab";
   width?: number;
   height?: number;
+  /** Window the caller already opened synchronously; navigated to the URL. */
+  target?: Window;
 }
 
 /**
@@ -86,15 +93,21 @@ interface WindowOpts {
 function openWindow(url: string, timeoutMs: number, onGone: () => void, opts: WindowOpts = {}): { popup: Window; cancel: () => void } {
   requireBrowser();
   const { mode = "popup", width = 420, height = 640 } = opts;
-  let popup: Window | null;
-  if (mode === "tab") {
-    popup = window.open(url, "_blank");
+  let popup: Window;
+  if (opts.target) {
+    popup = opts.target;
+    popup.location.href = url;
+  } else if (mode === "tab") {
+    const opened = window.open(url, "_blank");
+    if (!opened) throw new PopupBlockedError();
+    popup = opened;
   } else {
     const left = Math.max(0, (window.screenX ?? 0) + ((window.innerWidth ?? width) - width) / 2);
     const top = Math.max(0, (window.screenY ?? 0) + ((window.innerHeight ?? height) - height) / 2);
-    popup = window.open(url, "peridot-popup", `width=${width},height=${height},left=${left},top=${top},popup=1`);
+    const opened = window.open(url, "peridot-popup", `width=${width},height=${height},left=${left},top=${top},popup=1`);
+    if (!opened) throw new PopupBlockedError();
+    popup = opened;
   }
-  if (!popup) throw new PopupBlockedError();
   let done = false;
   const cancel = () => {
     done = true;
@@ -169,15 +182,15 @@ export async function openPeridotPopup<T>(opts: OpenerOpts & { request: { action
  * PID" step for new users — and only closes once the user allows (code
  * delivered) or denies/cancels.
  */
-function loginFlow(opts: OpenerOpts, windowOpts: WindowOpts): Promise<{ pidCode?: string }> {
+function loginFlow(opts: OpenerOpts, windowOpts: WindowOpts): Promise<{ pidCode?: string; codeVerifier?: string }> {
   requireBrowser();
   const selfOrigin = window.location.origin;
   const { url, origin } = buildPopupUrl(opts);
-  return new Promise<{ pidCode?: string }>((resolve, reject) => {
+  return new Promise<{ pidCode?: string; codeVerifier?: string }>((resolve, reject) => {
     const onMessage = (e: MessageEvent): void => {
       if (e.source !== popup) return;
       if (e.origin !== origin && e.origin !== selfOrigin) return;
-      const msg = e.data as { type?: unknown } & Partial<PopupResult<{ pidCode?: string }>>;
+      const msg = e.data as { type?: unknown } & Partial<PopupResult<{ pidCode?: string; codeVerifier?: string }>>;
       if (msg?.type !== POPUP_RESULT) return;
       finish(() => {
         if (msg.ok) resolve(msg.data ?? {});
@@ -214,13 +227,13 @@ function loginFlow(opts: OpenerOpts, windowOpts: WindowOpts): Promise<{ pidCode?
  *
  * @deprecated use `openLoginTab`; this opens a tab.
  */
-export async function openLoginPopup(opts: OpenerOpts): Promise<{ pidCode?: string }> {
+export async function openLoginPopup(opts: OpenerOpts): Promise<{ pidCode?: string; codeVerifier?: string }> {
   return openLoginTab(opts);
 }
 
 /** Login in a normal new tab (opt-in, for apps that prefer a tab). */
-export async function openLoginTab(opts: OpenerOpts): Promise<{ pidCode?: string }> {
-  return loginFlow(opts, { mode: "tab" });
+export async function openLoginTab(opts: OpenerOpts): Promise<{ pidCode?: string; codeVerifier?: string }> {
+  return loginFlow(opts, { mode: "tab", target: opts.target });
 }
 
 /**
@@ -250,6 +263,8 @@ export interface PopupParams {
   method?: string;
   /** Registered app this login is for (binds the issued pid_code). */
   clientId?: string;
+  /** PKCE S256 challenge the opener generated (public clients); bound at code mint. */
+  codeChallenge?: string;
   /**
    * The app's `?redirect_uri=`: the exact URL the pid_code is minted for, and
    * the fallback landing page when this window has no opener to post to.
@@ -294,6 +309,8 @@ export function readPopupParams(): PopupParams | null {
       const method = q.get("method") ?? undefined;
       const clientId = q.get("client_id") ?? undefined;
       const redirectUri = parseRedirectUri(q.get("redirect_uri"));
+      const rawChallenge = q.get("code_challenge");
+      const codeChallenge = rawChallenge && /^[A-Za-z0-9_-]{43,128}$/.test(rawChallenge) ? rawChallenge : undefined;
       const firstParty = q.get("first_party") === "1";
       const sessionScope = q.get("session_scope") ?? undefined;
       const rawPid = q.get("expected_pid");
@@ -303,6 +320,7 @@ export function readPopupParams(): PopupParams | null {
         origin,
         ...(method ? { method } : {}),
         ...(clientId ? { clientId } : {}),
+        ...(codeChallenge ? { codeChallenge } : {}),
         ...(redirectUri ? { redirectUri } : {}),
         ...(firstParty ? { firstParty: true } : {}),
         ...(sessionScope ? { sessionScope } : {}),
@@ -391,7 +409,7 @@ export function postPopupResult(targetOrigin: string, result: PopupResult, opts?
  */
 export function deliverLoginResult(
   targetOrigin: string,
-  result: PopupResult<{ pidCode?: string }>,
+  result: PopupResult<{ pidCode?: string; codeVerifier?: string }>,
   redirectUri?: string,
 ): "opener" | "redirect" | "none" {
   requireBrowser();

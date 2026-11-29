@@ -60,6 +60,7 @@ export function ProfileMenu({
           accounts={menu.accounts}
           busy={menu.busy}
           error={menu.error}
+          allowedMethods={menu.allowedMethods}
           onSelect={menu.select}
           onAdd={menu.add}
           onProfile={onProfile}

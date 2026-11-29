@@ -701,13 +701,21 @@ describe("AuthService account switcher", () => {
 
   it("switches the active cookies from the target identity's own refresh cookie", async () => {
     const { service, res } = setup();
-    const a = await service.issueSession(res as never, A, "ua");
+    const a = await service.issueSession(res as never, A, "ua", undefined, "google");
     const req = { cookies: { pid_refresh: a.refreshToken, [accountRefreshCookieName(A)]: a.refreshToken } } as never;
 
     await service.switchAccount(req, res as never, A);
 
     const activeRefresh = (res.cookie as jest.Mock).mock.calls.filter(([n]) => n === "pid_refresh").pop()[1];
     expect(activeRefresh).toBe(a.refreshToken);
+  });
+
+  it("refuses to switch a legacy session with no recorded method (never guesses google)", async () => {
+    const { service, res } = setup();
+    const a = await service.issueSession(res as never, A, "ua");
+    const req = { cookies: { pid_refresh: a.refreshToken, [accountRefreshCookieName(A)]: a.refreshToken } } as never;
+
+    await expect(service.switchAccount(req, res as never, A)).rejects.toThrow(/no login method/);
   });
 
   it("keeps the identity's login method on the switched access token (consent mints from it)", async () => {

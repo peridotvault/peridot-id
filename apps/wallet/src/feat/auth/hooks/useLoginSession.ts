@@ -51,7 +51,7 @@ export function useLoginSession(
           // A session this tab created itself (flag survives the OAuth reload)
           // delivers without a second approval; a pre-existing one asks.
           if (flags.hadSessionAtOpen === null) flags.hadSessionAtOpen = !isExplicitLogin();
-          setSession({ label, pid: (me as { pid: string }).pid });
+          setSession({ label, pid: (me as { pid: string }).pid, method: (me as { method?: string | null }).method ?? null });
         }
       } catch {
         if (!cancelled) {

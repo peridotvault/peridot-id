@@ -25,8 +25,8 @@ export class IdentityController {
 
   @Get("me")
   @UseGuards(JwtAuthGuard)
-  me(@CurrentUser() user: AuthenticatedUser): Promise<Pick<Identity, "pid" | "status" | "role" | "createdAt">> {
-    return this.identityService.getMe(user.pid);
+  async me(@CurrentUser() user: AuthenticatedUser): Promise<Pick<Identity, "pid" | "status" | "role" | "createdAt"> & { method: string | null }> {
+    return { ...(await this.identityService.getMe(user.pid)), method: user.method ?? null };
   }
 
   @Get("credentials")
