@@ -8,24 +8,24 @@ Plans explicitly distinguish completed local work from unimplemented capabilitie
 
 | Document | Purpose |
 |---|---|
-| [Architecture](ARCHITECTURE.md) | System boundaries and repository layout |
-| [Technology stack](TECH_STACK.md) | Current technologies; web wallet uses React + Vite |
+| [Architecture and stack](ARCHITECTURE.md) | System boundaries, technologies and repository layout |
 | [Database](DATABASE.md) | Data model and identity invariants; verify against Prisma schema |
 | [Security](SECURITY.md) | Authentication, wallet trust boundaries and incident guidance |
 | [Fiat ledger](FIAT_LEDGER.md) | Active internal balance and accounting model |
 | [App payments](FIAT_PAYMENTS.md) | Checkout, payment events and refunds |
-| [Relying-party sessions](RP_SESSIONS.md) | App-backend session integration |
-| [Live2Dev integration](LIVE2DEV_INTEGRATION.md) | Existing app-specific integration reference |
+| [Relying-party sessions](RP_SESSIONS.md) | Session recipe and Live2Dev integration example |
 | [Smart wallet specification](prds/PRD_v5.md) | Wallet specification; current code and contract whitepaper settle implementation status |
 | [Contract whitepaper](../contracts/WHITEPAPER.md) | Canonical smart-account contract specification |
 
 ## Operations
 
+- [Network modes](NETWORK_MODES.md)
 - [Chain registry](CHAIN_REGISTRY.md)
 - [Relayer runbook](RELAYER_RUNBOOK.md)
 - [Relayer dashboards](RELAYER_DASHBOARDS.md)
-- [Payment provider operations — internal](PAYMENT_PROVIDER_OPERATIONS.md)
+- [Payment provider operations — internal](FIAT_LEDGER.md#payment-provider-operations-internal)
 - [Retired hosts](RETIRED_HOSTS.md)
+- [Database normalization audit](audits/2026-11-19-database-normalization.md)
 - [Security regression evidence](security/ant860-poc/README.md)
 - [Additional contract security evidence](security/ant868-b4-v5.md)
 
@@ -45,6 +45,12 @@ Do not maintain a second manual endpoint list or copy the SDK guide here.
 
 ## Historical material
 
-Eight superseded or task-specific documents were moved to [archive](archive/README.md).
-Their content remains available for traceability but is excluded from the active
+Historical specifications, decisions and a consolidated summary of superseded
+references live in [archive](archive/README.md). They are excluded from the active
 reading list. New implementation plans belong in `docs/plan/` as `.md` files.
+
+## Agent integration
+
+- [Implementation status, remaining stages and Binance developer setup](plan/07-agent-integration.md).
+- [Engineering PRD and acceptance criteria](plan/PRD-Agent-Integration.md):
+  requirements and audit baseline; the implementation plan tracks the selected delivery scope.

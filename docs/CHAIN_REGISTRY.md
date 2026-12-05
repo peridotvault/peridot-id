@@ -9,11 +9,20 @@ Clients discover everything via `GET /v1/chains` — no chain/RPC/program env.
 |---|---|---|---|
 | `solana-devnet` | `("solana", SOLANA_DEVNET_REFERENCE)` — legacy truncated-hash key, kept byte-stable | `https://api.devnet.solana.com` | `SOLANA_PROGRAM_ID` = `9oMG7e…ECce` default (fresh devnet program, ANT-68 Option B; re-seed heals stale rows via `update: { address }`; old program `CiwLJ1h…Xf6NT` left untouched on-chain as the rollback path) |
 | `solana-testnet` | `("solana", SOLANA_TESTNET_REFERENCE)` — live testnet genesis hash (verified 2026-10-18) | `https://api.testnet.solana.com` (or `SOLANA_TESTNET_RPC` env at seed time) | `SOLANA_TESTNET_PROGRAM_ID` = `D6TpM7…ALVsg3` default (or `SOLANA_TESTNET_PROGRAM_ID` env at seed time; verified live on testnet 2026-10-18, slot 453908238 — unchanged by ANT-70) |
+| `solana-mainnet` | `("solana", SOLANA_MAINNET_BETA_REFERENCE)` — mainnet-beta genesis hash `5eykt4…w2N9d` (verified 2026-12-03 via `getGenesisHash`) | `https://solana-rpc.publicnode.com` (the official mainnet-beta endpoint 403s every browser `Origin`) | none seeded — the mainnet program is not deployed, and the availability gate fails closed until it is |
 | `stellar-testnet` | `("stellar", STELLAR_TESTNET_REFERENCE)` — F1 `network_id` hex `cee0302d…ecd472` = `sha256("Test SDF Network ; September 2015")` (S1 §5.2, OQ-S1 proposed; if CTO picks the raw passphrase, re-key mechanically) | `https://horizon-testnet.stellar.org` (or `STELLAR_TESTNET_RPC` env at seed time) | `factory` contract = `STELLAR_FACTORY_ADDRESS` env at seed time (the §1 deployed factory, `versionLabel: "v1"`; row seeds without a contract until the deploy lands, re-seed heals rotations — no `program`-type row required for stellar) |
 
 `chain_accounts` FKs by chain **id**, so adding/renaming rows never orphans
 wallets. No schema migration is needed for a new chain — adding a chain is a
 data row (expand), and deactivation (not delete) is the contraction path.
+
+Mainnet rows mirror the test rows: `eip155` `56` / `42161` / `8453` / `143`
+(bsc, arbitrum-one, base, monad) and the `solana-mainnet` row above. Chain ids
+and the Solana genesis hash were confirmed against the live RPCs
+(`eth_chainId` / `getGenesisHash`), and every network exists on CoinGecko
+Onchain (`eth`, `bsc`, `arbitrum`, `base`, `solana`, `monad`; checked
+2026-12-03). No deployable contracts are seeded for them — nothing is deployed
+on mainnet yet, so the feature gates fail closed.
 
 ## Valid contract types per namespace
 

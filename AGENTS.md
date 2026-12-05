@@ -143,6 +143,9 @@ to the tunnel URL — localhost values never reach DOKU.
   clone has them (no user-scope plugin needed). `.claude/skills/*` are symlinks
   into `.agents/skills/*` — add a skill once, link it once.
 - Both apps ship shadcn-style primitives in the brand skin. Wallet:
+  `NumberField` is the design-system amount input (thousands grouped as typed,
+  `parseAmountInput` reads the value back); never a raw numeric `TextField`.
+  Full rule: `apps/wallet/AGENTS.md` → "Number inputs".
   `Button` (cva variant table) + `Dialog`/`Modal`/`BottomSheet` in
   `shared/components/ui`. Dashboard: `src/shared/ui/` (button, input,
   textarea, select, label, field, table, card, badge, segmented, switch);
@@ -191,7 +194,13 @@ to the tunnel URL — localhost values never reach DOKU.
 
 ## Verification
 
-- API: `pnpm --filter @peridotvault/pid-api exec jest` (318 tests).
+- API: `pnpm --filter @peridotvault/pid-api exec jest` (1.3k tests). Specs live in
+  `apps/api/tests/` (mirrored per module under `tests/unit/feature/<module>/`), never in `src/`.
+  Architecture: `node .agents/skills/frontend/scripts/validate-architecture.mjs apps/wallet`
+  (same for `apps/dashboard`) and `node .agents/skills/backend/scripts/validate-architecture.mjs apps/api`
+  (`npm ci --prefix .agents/skills/backend` first). All CI-enforced. `apps/api/src` layout:
+  `modules/<identity|profile|money|platform>/{api,schemas,services,repositories}/<domain>/`,
+  `shared/`, `integrations/`. A module never imports another module.
 - EVM: `forge test --root contracts/evm` (95: V4 owner/permission/adversarial + V3 hard-close pins);
   anvil loops `test/anvil-v4-e2e.mjs` + `test/anvil-v4-perm-e2e.mjs` + `test/anvil-v4-batch-e2e.mjs`.
 - Program: `PID_TREASURY=<key> cargo test` (76, incl. ANT-612 no-allowlist + ANT-863 B2 hard-close pins) +

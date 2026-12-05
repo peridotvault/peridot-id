@@ -121,9 +121,9 @@ Condition dispositions:
    issue (child of ANT-590).
 4. **Caps measure unrecovered losses, not normal gas** — confirmed in code:
    `absorbedLoss(attested, actual) = max(0, actual − attested)`
-   (`apps/api/src/relayer/relayer-events.ts`); correctly-attested or
+   (`apps/api/src/shared/relayer-events.ts`); correctly-attested or
    reimbursed gas books `0`; only positive absorbed feeds `recordAbsorbed`
-   (`apps/api/src/relayer/circuit-breaker.service.ts`) and `relayer.pnl`.
+   (`apps/api/src/modules/money/services/relayer/circuit-breaker.service.ts`) and `relayer.pnl`.
 5. **Auth / off-chain / non-sponsored unaffected** — confirmed: zero breaker
    references in `auth`/`credentials`/`session-keys`; `requireClosed` gates
    only sponsored broadcast paths (`account/activation`,

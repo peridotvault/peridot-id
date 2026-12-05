@@ -33,8 +33,11 @@ Non-custodial wallet model (WHITEPAPER.md §§1–2, 10–11):
 - EVM counterpart = CREATE2 `PeridotAccount` (same passkey model, RIP-7212-style verify)
   with V4 scoped P-256 session keys + constrained ERC-7579 + owner-only ERC-1271 (WHITEPAPER.md §10).
   Nothing in the permission layer ports to Solana (structurally different boundary).
-- Fee payer = client-held Ed25519 keypair on Solana; sponsored relayer on EVM.
-  The server holds no key material.
+- User passkeys authorize smart-account operations. Fee sponsorship is a separate
+  authority: the EVM backend loads a relayer signing key in
+  `apps/api/src/modules/money/services/account/evm-activation.service.ts`. Do not interpret
+  non-custodial user authority as absence of server-held relayer keys.
+  See [relayer operations](RELAYER_RUNBOOK.md).
 
 Repo:
 ```
@@ -48,3 +51,31 @@ packages/openapi / types / sdk-js / solana / evm / core
 
 Environments: local (solana-test-validator) · devnet (staging) · mainnet (production).
 `packages/solana` is the only package allowed to import `@solana/web3.js` (web3.js layering rule).
+
+## Technology stack
+
+- API: NestJS, TypeScript, Prisma, PostgreSQL, JWT and Passport Google OAuth.
+- Web wallet: React + Vite; native iOS/Android applications are not shipped.
+- Contracts: Rust + Pinocchio on Solana; Solidity + Foundry on EVM.
+- Client adapters: `@solana/web3.js` stays inside `packages/solana`;
+  `packages/evm` and `packages/core` provide EVM and permission builders.
+- API contracts: OpenAPI and shared TypeScript types/SDK.
+- Deployment: Docker and the [deployment runbook](../deploy/README.md);
+  [network modes](NETWORK_MODES.md) describes mainnet/testnet boundaries.
+- Local agent work adds OAuth authorization and a hand-written, stateless
+  MCP Streamable HTTP endpoint (`/mcp`, JSON-RPC JSON responses) without
+  `@modelcontextprotocol/sdk`. See the [agent implementation plan](plan/07-agent-integration.md).
+  This is local implementation status, not a deployment claim.
+
+The module list above is an overview. The full current registration is
+`apps/api/src/app.module.ts` (`AppModule`), including fiat, fees, administration,
+PID claims, session keys, experience, security events, and the local agent,
+OAuth and MCP modules. Database details belong in [DATABASE.md](DATABASE.md).
+
+`apps/api/src` follows the Arctis backend layout: one directory per module under
+`src/modules/<module>/{api,schemas,services,repositories}`, cross-cutting code in
+`src/shared/`, chain adapters in `src/integrations/`, and every spec under
+`apps/api/tests/` (mirrored per module in `tests/unit/feature/<module>/`). The four
+modules are `identity`, `profile`, `money` and `platform`. Module boundaries are
+enforced by `.agents/skills/backend/scripts/validate-architecture.mjs` in CI — a
+module never imports another module; shared capabilities go through `src/shared/`.

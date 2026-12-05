@@ -24,6 +24,7 @@
               "fiat",
               "apps",
               "sign-in-with-peridot-id",
+              "agent-integration",
               "embed-wallet",
               "leveling",
               "errors"

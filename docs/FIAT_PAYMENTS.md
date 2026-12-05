@@ -49,7 +49,7 @@ bank reversal or a guarantee that the payment provider revoked the URL.
 
 ## Limits
 
-The floor is a code constant (`apps/api/src/fiat/fiat-limits.ts`), identical for
+The floor is a code constant (`apps/api/src/modules/money/services/fiat/fiat-limits.ts`), identical for
 every app in production and sandbox: **Rp10.000 NET minimum**. There is no env
 var and no per-app override. Quotes expose `minimumIdr`. Rejections use HTTP 400:
 

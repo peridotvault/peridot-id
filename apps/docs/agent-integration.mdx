@@ -1,0 +1,138 @@
+---
+title: Agent integration
+description: Link a Binance Agent ID and let an MCP client read your identity
+---
+
+Agent integration connects two things that stay separate from your PeridotID
+sign-in and from your wallet's spending authority:
+
+1. **Agent ID link** — a Binance Agent ID holder address proves control by
+   signing an EIP-712 message. The name is owner-reported display metadata; it
+   is never resolved or verified by PeridotID.
+2. **MCP access** — an OAuth-capable MCP client (ChatGPT and similar) asks for
+   consent, and receives a narrowly scoped access token for `GET/POST /mcp`.
+
+Linking an Agent ID grants no spending power. MCP consent grants no spending
+power. Only a transaction signature moves funds.
+
+## Link an Agent ID
+
+### From the wallet
+
+Open the **Agents** tab → **Connect Agent**, paste the holder address and the
+name you claim, then have the holder's own agent sign the EIP-712 request through
+Binance Developer Mode:
+
+```bash
+baw sign-message preview --binanceChainId 56 --signType EIP712 --message '<exact eth_signTypedData_v4 JSON>'
+baw sign-message execute --requestId <requestId>
+```
+
+Paste `signature` and `signatureRecovery` back into the sheet (or the two joined
+as one 65-byte hex string). PeridotID never sees your Binance session, pairing
+code or keys — only the signed payload. Binance Agent ID is the only provider
+available right now.
+
+The link moves through:
+
+| Status | Meaning |
+|---|---|
+| `proof_verified` | Signature and on-chain holder balance verified. This is the link. |
+| `active` | The commitment was also published on chain as a public receipt (optional) |
+| `revoked` | Unlinked by the owner |
+
+The holder address must currently hold a positive Agent ID balance. A balance is
+public and proves nothing on its own; the signature is what binds the address to
+your PID.
+
+### From code
+
+```ts
+import { Peridot } from '@peridotvault/pid-sdk-js';
+
+const peridot = Peridot(); // uses the caller's session cookie
+const start = await peridot.agent.startLink({
+  reportedName: 'my-agent.ai',
+  holderAddress: '0x…',
+});
+// start.typedData is the exact EIP-712 payload to sign, unchanged.
+const link = await peridot.agent.finishLink({
+  challengeId: start.challengeId,
+  signature, // 64-byte hex from Binance, or one 65-byte hex blob
+  signatureRecovery, // required only for the 64-byte form ("00" | "01")
+  registryTxHash, // optional: publishes the commitment as a public receipt
+});
+```
+
+`startLink` issues a single-use request that expires in five minutes. The server
+re-reads holder status at a recorded block before accepting the signature, and
+accepts EOA and ERC-1271 signatures.
+
+## Connect an MCP client
+
+The API is an OAuth 2.1 authorization server and the MCP resource is
+`<API_URL>/mcp` (Streamable HTTP, JSON response mode, stateless). Connections
+start in the agent app's connector settings — the wallet's **Agents** tab lists
+what you authorized and lets you disconnect it.
+
+### Endpoints
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /.well-known/oauth-authorization-server` | Authorization-server metadata |
+| `GET /.well-known/oauth-protected-resource` | Resource metadata (discovered from the `/mcp` 401) |
+| `GET /oauth/authorize` | Browser entry; redirects to the consent screen |
+| `GET /oauth/consent/:requestId` | Renders the pending request for the signed-in owner |
+| `POST /oauth/authorize/consent` | Allow or deny, with the selected accounts |
+| `POST /oauth/token` | `authorization_code` and `refresh_token` grants |
+
+Clients must use PKCE `S256`, and every redirect URI must match a registered one
+exactly — there is no dynamic client registration.
+
+### Scopes
+
+| Scope | Allows |
+|---|---|
+| `wallet:read` | `peridot.get_identity` — PID, display name, credential providers, Agent ID status |
+| `agent:link` | `agent_id.link_start`, `agent_id.link_finish` |
+| `payments:read` | Reserved for the payment tools (not available yet) |
+
+### Tools
+
+| Tool | Scope | Read-only |
+|---|---|---|
+| `peridot.get_identity` | `wallet:read` | yes |
+| `agent_id.link_start` | `agent:link` | no |
+| `agent_id.link_finish` | `agent:link` | no |
+
+There is deliberately no tool that reads RPC, builds calldata, fetches a URL,
+runs SQL or signs an arbitrary message. Tool results are bounded, and a scope the
+grant does not carry is refused per call.
+
+### Access tokens
+
+Access tokens live 10 minutes and are bound to the resource URL as their
+audience, so they work only at `/mcp`. Revoking a connection in
+**Agents → AI agents (MCP) → Disconnect** kills its refresh family
+immediately; a live access token stops working at the next request.
+
+## Operator configuration
+
+| Variable | Purpose |
+|---|---|
+| `MCP_OAUTH_CLIENTS` | JSON array of `{ clientId, name, redirectUris }`; empty means every OAuth request fails closed |
+| `MCP_RESOURCE_URL` | Explicit public `/mcp` URL; defaults to `<API_URL>/mcp` |
+| `MCP_ACCESS_TTL` | Access token lifetime (default `10m`) |
+| `MCP_REFRESH_TTL` | Refresh token lifetime (default `30d`) |
+| `MCP_CONSENT_TTL` | Pending consent lifetime (default `10m`) |
+| `MCP_CODE_TTL` | Authorization code lifetime (default `60s`) |
+
+Register each client's exact redirect URI from its documentation. Plain `http`
+is accepted only for loopback hosts, so a local client works and a remote one
+cannot be downgraded.
+
+## Not available
+
+Name resolution, Agentic-Wallet-source payments, ERC-20 payments, a payment
+router, scheduled payments, and any tool that can move funds. The payment
+prepare/approve/receipt flow is a separate stage.
