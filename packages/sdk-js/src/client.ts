@@ -7,6 +7,7 @@ import { openPeridotPopup, PopupUnavailableError } from "./popup.js";
 import { detectEnv, resolvePeridotUrls, warnOnLegacyHost, type PeridotEnv } from "./env.js";
 import { PeridotAuth } from "./auth-client.js";
 import { PeridotIdentity } from "./identity-client.js";
+import { PeridotAgent } from "./agent-client.js";
 import { PeridotProfile } from "./profile-client.js";
 import { PeridotPasskey } from "./passkey-client.js";
 import { PeridotAdmin } from "./admin-client.js";
@@ -59,6 +60,7 @@ export interface PeridotOptions {
 export class PeridotClient {
   readonly auth: PeridotAuth;
   readonly identity: PeridotIdentity;
+  readonly agent: PeridotAgent;
   readonly profile: PeridotProfile;
   readonly passkey: PeridotPasskey;
   readonly wallet: PeridotWallet;
@@ -86,6 +88,7 @@ export class PeridotClient {
     configureCache(cache);
     this.auth = new PeridotAuth(this);
     this.identity = new PeridotIdentity(this);
+    this.agent = new PeridotAgent(this);
     this.profile = new PeridotProfile(this);
     this.passkey = new PeridotPasskey(this);
     this.wallet = new PeridotWallet(this, walletOptions);

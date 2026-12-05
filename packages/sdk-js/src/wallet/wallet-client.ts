@@ -56,6 +56,19 @@ interface ApiLike {
   post<T>(path: string, body?: unknown): Promise<{ ok: boolean; data: T | ApiError }>;
   /** Popup delegation (present on PeridotClient; absent on bare mocks). */
   popupRequest?<T>(action: string, payload?: unknown, opts?: { expectedPid?: string }): Promise<T>;
+  /** Network the client talks to (present on PeridotClient; absent on mocks). */
+  networkMode?(): "mainnet" | "testnet";
+}
+
+/**
+ * Registry Solana row for one network. A deployed API serves a single network,
+ * but local dev serves both from one registry — matching `isTestnet` is what
+ * keeps a mainnet client off devnet balances. Fallback: the first row, for
+ * registries that predate the `isTestnet` echo.
+ */
+export function pickSolanaChain(chains: Chain[], testnet: boolean): Chain | undefined {
+  const rows = (chains ?? []).filter((c) => c.namespace === "solana");
+  return rows.find((c) => c.isTestnet === testnet) ?? rows[0];
 }
 
 export type ActivationStatus =
@@ -294,6 +307,7 @@ function isApiError(v: unknown): v is ApiError {
 
 export class PeridotWallet {
   private adapterPromise: Promise<SolanaAdapter> | null = null;
+  private readAdapterPromise: Promise<SolanaAdapter> | null = null;
   private readonly feePayer: FeePayerManager;
   private readonly passkeySigner: PasskeySigner | undefined;
   private readonly historyStore: HistoryStore;
@@ -310,7 +324,7 @@ export class PeridotWallet {
     this.historyStore = options.historyStore ?? new LocalHistoryStore();
   }
 
-  /**
+ /**
    * Solana adapter, resolved once from the API chain registry (active `solana`
    * chain → first RPC URL + the `program` contract address). Chain/RPC config
    * lives in the DB registry, not in SDK options or env.
@@ -322,7 +336,7 @@ export class PeridotWallet {
         if (!res.ok || isApiError(res.data) || !Array.isArray(res.data)) {
           throw new Error("Failed to load the chain registry");
         }
-        const chain = (res.data as Chain[]).find((c) => c.namespace === "solana");
+        const chain = pickSolanaChain(res.data as Chain[], this.api.networkMode?.() === "testnet");
         const rpcUrl = chain?.rpcUrls?.[0];
         const program = chain?.contracts?.find((k) => k.type === "program")?.address;
         if (!chain || !rpcUrl) throw new Error("Solana chain is not configured");
@@ -331,6 +345,30 @@ export class PeridotWallet {
       })();
     }
     return this.adapterPromise;
+  }
+
+  /**
+   * Read-only adapter for an arbitrary address (linked external wallet).
+   * Balances need an RPC only — a chain with no PeridotID program yet still
+   * reports what a normal wallet holds.
+   */
+  private async solanaReads(): Promise<SolanaAdapter> {
+    if (!this.readAdapterPromise) {
+      this.readAdapterPromise = (async () => {
+        const res = await this.api.get<Chain[]>("/v1/chains");
+        if (!res.ok || isApiError(res.data) || !Array.isArray(res.data)) {
+          throw new Error("Failed to load the chain registry");
+        }
+        const chain = pickSolanaChain(res.data as Chain[], this.api.networkMode?.() === "testnet");
+        const rpcUrl = chain?.rpcUrls?.[0];
+        const program = chain?.contracts?.find((k) => k.type === "program")?.address;
+        if (!chain || !rpcUrl) throw new Error("Solana chain is not configured");
+        return program
+          ? new SolanaAdapter(new SolanaRpc(rpcUrl), new PublicKey(program))
+          : new SolanaAdapter(new SolanaRpc(rpcUrl));
+      })();
+    }
+    return this.readAdapterPromise;
   }
 
   /**
@@ -344,8 +382,7 @@ export class PeridotWallet {
     try {
       const res = await this.api.get<Chain[]>("/v1/chains");
       if (!res.ok || isApiError(res.data) || !Array.isArray(res.data)) return null;
-      const chain = (res.data as Chain[]).find((c) => c.namespace === "solana");
-      return chain?.reference ?? null;
+      return pickSolanaChain(res.data as Chain[], this.api.networkMode?.() === "testnet")?.reference ?? null;
     } catch {
       return null;
     }
@@ -689,6 +726,24 @@ export class PeridotWallet {
   /** SPL token balances held by the smart account (with their account/ATA addresses). */
   async tokens(): Promise<TokenBalance[]> {
     return (await this.solana()).getTokenBalancesOf(await this.smartAccountAddress());
+  }
+
+  /**
+   * Read-only assets of any Solana address — the linked external wallets the
+   * Home source picker shows next to the smart account. Never signs.
+   *
+   * shortcut: SPL discovery fails open to [] because keyless public mainnet
+   * RPCs (publicnode) answer `getTokenAccountsByOwner` with "Request blocked";
+   * the SOL balance still loads. Point the registry row at a keyed endpoint
+   * (Helius/QuickNode/Alchemy) to get mainnet token rows.
+   */
+  async solanaAssetsOf(address: string): Promise<{ balance: number; tokens: TokenBalance[] }> {
+    const solana = await this.solanaReads();
+    const [balance, tokens] = await Promise.all([
+      solana.getBalanceOf(address),
+      solana.getTokenBalancesOf(address).catch(() => [] as TokenBalance[]),
+    ]);
+    return { balance, tokens };
   }
 
   /**

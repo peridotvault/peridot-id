@@ -61,6 +61,7 @@ export { LocalHistoryStore, type HistoryStore } from "@peridotvault/pid-core";
 
 export * from "./env.js";
 export * from "./auth-client.js";
+export { PeridotAgent } from "./agent-client.js";
 export * from "./identity-client.js";
 export * from "./profile-client.js";
 export * from "./passkey-client.js";
