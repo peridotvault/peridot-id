@@ -100,7 +100,7 @@ export function Topup({ onDone }: { onDone: () => void }) {
             subtitle="Enter what you want credited — you pay that plus the fees shown below."
           />
           {gated && (
-            <div className="-mx-6 flex flex-col border-t border-secondary bg-secondary px-6 py-3">
+            <div className="-mx-6 flex flex-col border-t border-border bg-secondary px-6 py-3">
               <span className="font-sans text-sm font-semibold text-foreground">Disabled in Testnet Mode</span>
               <span className="font-sans text-sm leading-5 text-muted-foreground">
                 Real-money checkout is mainnet-only — switch back to Mainnet in Settings to top up.
@@ -155,7 +155,7 @@ export function Topup({ onDone }: { onDone: () => void }) {
           </div>
 
           <p className="text-xs text-muted-foreground">
-            Minimum top-up {fmtIdr(q.minimum.toString())} net. Verified apps pay a Rp0 PeridotID fee. Tap Check payment status after paying — your Saldo updates once confirmed.
+            Minimum top-up {fmtIdr(q.minimum.toString())} net. Verified apps pay a 0 IDR PeridotID fee. Tap Check payment status after paying — your Saldo updates once confirmed.
           </p>
         </div>
       </Section>

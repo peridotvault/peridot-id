@@ -43,6 +43,7 @@ export function AccountSwitcherModal({
           {accounts.map((a) => (
             <Pressable
               key={a.pid}
+              className="w-full text-left"
               onPress={() => onSelect(a.pid)}
               disabled={busy || a.isActive}
               accessibilityLabel={`Switch to ${a.pid}`}
@@ -51,7 +52,7 @@ export function AccountSwitcherModal({
                 {a.avatarUrl ? (
                   <img src={a.avatarUrl} alt="" className="h-9 w-9 rounded-md border border-border"  />
                 ) : (
-                  <div className="flex flex-col h-9 w-9 items-center justify-center rounded-md bg-muted" aria-label="No profile photo">
+                  <div className="flex flex-col h-9 w-9 items-center justify-center rounded-md bg-elevated" aria-label="No profile photo">
                     <span aria-hidden="true" className="font-sans text-base text-foreground">{(a.displayName ?? a.pid).slice(0, 1).toUpperCase()}</span>
                   </div>
                 )}

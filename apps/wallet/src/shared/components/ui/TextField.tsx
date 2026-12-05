@@ -6,7 +6,7 @@ import { flatten, type StyleProp } from "../../styles/stylesheet";
 // (the login email row opts out with `border-0 bg-transparent p-0`). 16px text
 // is the iOS no-auto-zoom floor.
 const FIELD_CLASS =
-  "rounded-md border border-border bg-surface px-3 py-3 font-sans text-base text-foreground [--placeholder:var(--color-muted-foreground)]";
+  "rounded-md border border-border bg-elevated px-3 py-3 font-sans text-base text-foreground [--placeholder:var(--color-muted-foreground)]";
 
 const KEYBOARD_TYPE: Record<string, { type?: string; inputMode?: InputHTMLAttributes<HTMLInputElement>["inputMode"] }> = {
   "email-address": { type: "email" },
@@ -16,7 +16,7 @@ const KEYBOARD_TYPE: Record<string, { type?: string; inputMode?: InputHTMLAttrib
   "phone-pad": { type: "tel" },
 };
 
-type TextFieldProps = Omit<InputHTMLAttributes<HTMLInputElement>, "style" | "onChange" | "type" | "autoCorrect"> & {
+export type TextFieldProps = Omit<InputHTMLAttributes<HTMLInputElement>, "style" | "onChange" | "type" | "autoCorrect"> & {
   style?: StyleProp;
   onChangeText?: (text: string) => void;
   placeholderTextColor?: string;

@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { Chain } from "@peridotvault/pid-types";
 import { API_BASE_URL } from "../app/config";
-import { beginNetworkTransition } from "../data/networkMode";
+import { beginNetworkTransition, getNetworkMode, subscribeNetworkMode } from "../data/networkMode";
 import {
   applyChainToggle,
   dismissSelectionNotice,
+  filterChainAccountsForNetwork,
   getCachedChains,
   getChainsVersion,
   getSelection,
   getSelectionNotice,
   refreshRegistryChains,
-  selectionLabel,
+  selectionLabelFor,
   setSelectionAll,
   setSelectionCustom,
   subscribeSelectedChains,
@@ -43,9 +44,12 @@ export function useSelectedChains(): {
   // Re-render when the registry list itself resolves (independent of the
   // selection/notice snapshots above).
   useSyncExternalStore(subscribeSelectedChains, getChainsVersion, getChainsVersion);
+  const mode = useSyncExternalStore(subscribeNetworkMode, getNetworkMode, getNetworkMode);
   const [chainsError, setChainsError] = useState<string | null>(null);
-  const chains = getCachedChains() ?? [];
-  const label = selectionLabel(selection);
+  // One registry can hold both networks (local dev); only the booted mode's
+  // rows are pickable, so a mainnet wallet never sees a test chain.
+  const chains = filterChainAccountsForNetwork(getCachedChains() ?? [], mode);
+  const label = selectionLabelFor(selection, chains);
 
   const load = useCallback(async (): Promise<void> => {
     try {
@@ -76,9 +80,12 @@ export function useSelectedChains(): {
     if (setSelectionCustom(chains)) beginNetworkTransition();
   }, []);
 
-  const toggle = useCallback((namespace: string, reference: string) => {
-    if (applyChainToggle(namespace, reference, API_BASE_URL)) beginNetworkTransition();
-  }, []);
+  const toggle = useCallback(
+    (namespace: string, reference: string) => {
+      if (applyChainToggle(namespace, reference, API_BASE_URL, chains)) beginNetworkTransition();
+    },
+    [chains],
+  );
 
   return {
     selection,

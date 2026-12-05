@@ -48,7 +48,7 @@ export function ActivityDetail({ tx, onDone }: { tx: WalletTransaction; onDone: 
           {tx.amount != null && <span className="font-mono text-2xl text-foreground">{fmtAmount(tx)}</span>}
 
         {tx.type === "ACTIVATION" && (
-          <div className="mt-3 flex flex-col border-t border-line py-3">
+          <div className="mt-3 flex flex-col py-3">
             <span className="font-sans text-sm leading-[19px] text-muted-foreground">
               Peridot paid the SOL to create your on-chain smart account (PDA). The activation
               cost — rent + network fee + margin — was reimbursed from your wallet to the
@@ -58,7 +58,7 @@ export function ActivityDetail({ tx, onDone }: { tx: WalletTransaction; onDone: 
         )}
         </SectionHead>
 
-        <div className="flex flex-col divide-y divide-line border-t border-line">
+        <div className="flex flex-col">
           <Field label="Status" value={String(tx.status)} />
           <Field label="Type" value={tx.type ?? "—"} />
           <Field label="Amount" value={fmtAmount(tx)} />

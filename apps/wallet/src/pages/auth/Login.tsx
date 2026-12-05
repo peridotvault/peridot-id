@@ -8,7 +8,7 @@ import type { AccountMenuModel } from "../../shared/components/shell/AccountMenu
 import { SsoConsentModal } from "../../feat/auth/components/SsoConsentModal";
 import { SigningScreen } from "../../feat/auth/components/SigningScreen";
 import { useAppInfo } from "../../feat/auth/hooks/useAppInfo";
-import { useProviderCatalog } from "../../feat/auth/hooks/useProviderCatalog";
+import { useProviderCatalog } from "../../shared/hooks/useProviderCatalog";
 import { useLoginSession } from "../../feat/auth/hooks/useLoginSession";
 import { usePidClaim } from "../../feat/auth/hooks/usePidClaim";
 import { useEmailSignIn } from "../../feat/auth/hooks/useEmailSignIn";

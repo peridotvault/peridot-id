@@ -13,6 +13,7 @@ export function Popover({
   anchor,
   label,
   className = "",
+  align = "right",
   children,
 }: {
   open: boolean;
@@ -22,6 +23,8 @@ export function Popover({
   /** Accessible name of the menu (scrim and panel). */
   label: string;
   className?: string;
+  /** Which edge of the anchor the panel lines up with. */
+  align?: "right" | "left";
   children: ReactNode;
 }) {
   const [pos, setPos] = useState<CSSProperties | null>(null);
@@ -31,19 +34,35 @@ export function Popover({
   useEffect(() => {
     if (open) {
       setMounted(true);
-      const rect = anchor.current?.getBoundingClientRect();
-      if (rect) {
-        setPos({
-          position: "fixed",
-          top: rect.bottom + 8,
-          right: Math.max(8, window.innerWidth - rect.right),
-        });
-      }
-      return;
+      // Room on both sides decides the side: a bottom tab bar anchor has no
+      // space below, so the panel flips above it instead of off-screen.
+      // Recomputed on resize/rotate while open.
+      const place = () => {
+        const rect = anchor.current?.getBoundingClientRect();
+        if (!rect) return;
+        const gap = 8;
+        const spaceBelow = window.innerHeight - rect.bottom - gap;
+        const spaceAbove = rect.top - gap;
+        const below = spaceBelow >= 320 || spaceBelow >= spaceAbove;
+        const maxHeight = Math.max(200, below ? spaceBelow : spaceAbove);
+        const shared = {
+          position: "fixed" as const,
+          maxHeight,
+          overflowY: "auto" as const,
+          ...(align === "left"
+            ? { left: Math.max(8, rect.left) }
+            : { right: Math.max(8, window.innerWidth - rect.right) }),
+        };
+        setPos(below ? { ...shared, top: rect.bottom + gap } : { ...shared, bottom: window.innerHeight - rect.top + gap });
+      };
+      place();
+      window.addEventListener("resize", place);
+      return () => window.removeEventListener("resize", place);
     }
+    setPos(null);
     const timer = setTimeout(() => setMounted(false), 140);
     return () => clearTimeout(timer);
-  }, [open, anchor]);
+  }, [open, anchor, align]);
 
   useEffect(() => {
     if (!open) return;

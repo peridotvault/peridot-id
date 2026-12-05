@@ -69,4 +69,24 @@ describe("buildDepositTargets", () => {
     assert.equal(targets[0].label, "Solana");
     assert.equal(targets[0].qrValue, "solana:So1");
   });
+
+  it("adds linked external wallets — the one address that works on mainnet", () => {
+    const targets = buildDepositTargets(
+      [],
+      [],
+      [
+        { id: "w1", namespace: "solana", address: "Ph4nt0m", providerCode: "phantom", linkedAt: "", lastLoginAt: null },
+        { id: "w2", namespace: "evm", address: "0xabc", providerCode: "metamask", linkedAt: "", lastLoginAt: null },
+        { id: "w3", namespace: "evm", address: "0xabc", providerCode: null, linkedAt: "", lastLoginAt: null },
+      ],
+    );
+    assert.deepEqual(
+      targets.map((t) => [t.label, t.sublabel, t.qrValue]),
+      [
+        ["Phantom", "SOL or SPL tokens", "solana:Ph4nt0m"],
+        ["MetaMask", "same address on every EVM chain", "0xabc"],
+      ],
+      "one card per address, brand-named, EVM not duplicated",
+    );
+  });
 });

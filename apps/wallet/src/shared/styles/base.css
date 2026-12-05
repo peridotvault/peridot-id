@@ -5,7 +5,7 @@
   color-scheme: dark;
   /* quiet, themed scrollbar (Firefox) */
   scrollbar-width: thin;
-  scrollbar-color: var(--color-muted) transparent;
+  scrollbar-color: var(--color-border) transparent;
 }
 
 html,
@@ -20,6 +20,13 @@ body {
   background: var(--color-background);
   color: var(--color-foreground);
   font-family: var(--font-sans);
+}
+
+/* Display face on headings only (landing rule): body copy, labels and data
+   stay in Manrope. */
+h1,
+h2 {
+  font-family: var(--font-display);
 }
 
 #root {
@@ -39,7 +46,7 @@ body {
 }
 
 *::-webkit-scrollbar-thumb {
-  background: var(--color-muted);
+  background: var(--color-border);
 }
 
 *::-webkit-scrollbar-thumb:hover {
@@ -152,6 +159,19 @@ textarea::placeholder {
   to {
     opacity: 1;
   }
+}
+
+@keyframes graph-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.graph-fade {
+  animation: graph-fade 0.5s ease-out both;
 }
 
 @keyframes sign-in-breathe {

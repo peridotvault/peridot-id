@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { BrandTop } from "../../../shared/components/shell/BrandTop";
 import { ProfileMenu } from "../../../shared/components/shell/ProfileMenu";
 import type { AccountMenuModel } from "../../../shared/components/shell/AccountMenu";
+import { CARD_CLASS } from "../../../shared/components/ui/Card";
 
 // Shared chrome for every app-facing ceremony on the PeridotID origin: scrim,
 // brand topbar (with the account popover when the flow has one) and one centered
@@ -51,7 +52,7 @@ export function ConsentShell({
         <div className="flex min-h-full w-full items-center justify-center p-6">
           <div
             className={`flex w-full max-w-[380px] flex-col gap-3 p-5 ${
-              seamless ? "" : "rounded-xl border border-border bg-surface"
+              seamless ? "" : CARD_CLASS
             }`}
           >
             {children}

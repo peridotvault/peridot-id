@@ -3,54 +3,61 @@
    Values mirror the PeridotVault marketing system (brand.md). The shadcn
    aliases below are the same palette under shadcn's names, dark only. */
 @theme {
-  /* Brand */
-  --color-primary: #349b65;
-  --color-primary-foreground: #0a0c0b;
-  --color-secondary: #349b6650;
-  --color-secondary-foreground: #e0e4e4;
-  --color-accent: #87ee83;
-  --color-accent-foreground: #0a0c0b;
+  /* Brand. Peridot base's rule (landing, marketing.css): the product is ink and
+     neutral grey, peridot green is a STATE accent only (ring, selection, active
+     marker, success, data lines). Primary actions are ink, never a green wash. */
+  --color-primary: #ededed;
+  --color-primary-foreground: #1c1c1c;
+  --color-secondary: #252525;
+  --color-secondary-foreground: #ededed;
+  --color-accent: #87e08b;
+  --color-accent-foreground: #151515;
 
-  /* Surfaces */
-  --color-background: #0d0f0e;
-  --color-surface: #060807;
-  --color-card: #060807;
-  --color-card-foreground: #e0e4e4;
-  --color-popover: #060807;
-  --color-popover-foreground: #e0e4e4;
-  --color-muted: #363636;
-  /* Solid step above the page (#0d0f0e) for controls that must read as a
-     filled surface: buttons, input rows. Opaque on purpose. */
-  --color-elevated: #1b1e1c;
+  /* Surfaces — the landing dark ramp (apps/peridotbase/apps/web/src/shared/
+     styles/marketing.css `.dark`): page #151515, panel #1e1e1e, control #252525.
+     Each step is one small step lighter, so panels read as raised, never sunken. */
+  --color-background: #151515;
+  /* Retired alias of --color-card; kept equal so nothing drifts. */
+  --color-surface: #1e1e1e;
+  --color-card: #1e1e1e;
+  --color-card-foreground: #ededed;
+  --color-popover: #1e1e1e;
+  --color-popover-foreground: #ededed;
+  --color-muted: #252525;
+  --color-elevated: #252525;
+  /* One hover fill for everything: translucent white, so a row on a panel and a
+     button on a control lift by the same perceived amount. */
+  --color-hover: #ffffff12;
 
-  /* Lines */
-  --color-border: #ffffff28;
-  --color-input: #ffffff28;
-  --color-line: #ffffff14;
+  /* Lines — the landing weights: borders 10%, rails/dividers 7%. */
+  --color-border: #ffffff1a;
+  --color-input: #ffffff1a;
+  --color-line: #ffffff12;
 
   /* Text */
-  --color-foreground: #e0e4e4;
-  --color-paragraph: #b5b5b5;
+  --color-foreground: #ededed;
+  --color-paragraph: #a0a0a0;
   --color-label: #ffffff60;
-  /* AA on the page surface and on --color-muted (parity with the dashboard;
-     the old #7d7d7d failed on muted). */
-  --color-muted-foreground: #a3a3a3;
+  --color-muted-foreground: #a0a0a0;
 
   /* Status */
   --color-danger: #ff5f57;
   --color-destructive: #ff5f57;
-  --color-destructive-foreground: #0d0f0e;
-  --color-success: #87ee83;
-  --color-ring: #87ee83;
+  --color-destructive-foreground: #151515;
+  --color-success: #87e08b;
+  --color-ring: #87e08b;
 
-  /* Radius scale, mirrored from the dashboard's peridotbase tokens so the two
-     apps read as one system: controls/inputs 8px, rows 10px, panels 14px.
-     Square corners were the old wallet look; only the classes in use emit. */
+  /* Radius scale, the same 0.625rem base the landing page uses
+     (--radius-sm|md|lg|xl = 6/8/10/14). */
   --radius-sm: 0.375rem;
   --radius-md: 0.5rem;
   --radius-lg: 0.625rem;
   --radius-xl: 0.875rem;
 
-  --font-sans: "Space Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  /* The landing page's type system (apps/web/src/shared/styles/marketing.css):
+     Manrope reads, Host Grotesk carries h1/h2, Source Code Pro carries money,
+     addresses and other changing figures. */
+  --font-sans: "Manrope", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Host Grotesk", "Manrope", system-ui, sans-serif;
+  --font-mono: "Source Code Pro", ui-monospace, monospace;
 }

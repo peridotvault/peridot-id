@@ -5,6 +5,7 @@ import { AsciiRidges } from "../../shared/components/ui/AsciiRidges";
 import { buttonVariants } from "../../shared/components/ui/Button";
 import { cn } from "../../shared/styles/cn";
 import { Globe, KeyRound, Plus, ReceiptText } from "../../shared/components/icons";
+import { Card } from "../../shared/components/ui/Card";
 
 // Public page (`/about`): no session, no wallet shell, no API calls — the same
 // bundle serves a signed-in user and a stranger who followed the footer link.
@@ -132,7 +133,7 @@ export function About() {
         </div>
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[200px] bg-gradient-to-t from-background to-transparent" />
         <div className="relative flex w-full flex-col items-center justify-center text-center">
-          <h1 className="mb-2 font-sans text-4xl leading-[1.1] text-muted-foreground md:text-5xl lg:text-7xl">Experience</h1>
+          <h1 className="mb-2 text-4xl leading-[1.1] text-muted-foreground md:text-5xl lg:text-7xl">Experience</h1>
           <span
             key={word}
             className="animate-[about-word_500ms_ease_both] font-sans text-4xl leading-[1.1] font-semibold text-foreground md:text-5xl lg:text-7xl"
@@ -152,14 +153,14 @@ export function About() {
       <div className="w-full min-w-0 overflow-x-auto px-4 pt-4 pb-8 sm:px-8">
         <div className="flex min-w-fit flex-row flex-nowrap justify-center gap-4">
           {CARDS.map(({ icon: Icon, header, subheader, body }) => (
-            <div key={header} className="flex w-[300px] shrink-0 flex-col gap-3 rounded-xl border border-border bg-surface p-6">
+            <Card key={header} className="flex w-[300px] shrink-0 flex-col gap-3 p-6">
               <Icon size={22} className="text-accent" aria-hidden />
               <div className="flex flex-col gap-1">
                 <span className="font-sans text-xs text-muted-foreground">{header}</span>
                 <span className="font-sans text-lg font-semibold text-foreground">{subheader}</span>
               </div>
               <p className="font-sans text-sm leading-relaxed text-paragraph">{body}</p>
-            </div>
+            </Card>
           ))}
         </div>
       </div>
@@ -176,7 +177,7 @@ export function About() {
             Everything you need to know about your PID, your passkey and your Rupiah balance.
           </p>
         </div>
-        <div className="mx-5 flex flex-1 flex-col divide-y divide-border">
+        <div className="mx-5 flex flex-1 flex-col">
           {FAQ.map(({ q, a }) => (
             <details key={q} className="group pb-6">
               <summary className="flex cursor-pointer list-none items-center gap-4 py-8 font-sans text-base font-medium text-foreground select-none md:text-lg [&::-webkit-details-marker]:hidden">

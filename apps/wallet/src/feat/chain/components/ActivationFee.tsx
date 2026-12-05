@@ -32,7 +32,7 @@ export function ActivationFee({
   if (quote) return <FeePanel quote={quote} assetSymbol={assetSymbol} decimals={decimals} />;
   const legacyLamports = "networkFeeLamports" in view ? String(view.networkFeeLamports) : null;
   return (
-    <div className="flex flex-col gap-1.5 border-t border-line py-3">
+    <div className="flex flex-col gap-1.5 py-3">
       <Label className="mb-1.5">Fee quote</Label>
       <span className="font-sans text-sm text-muted-foreground">
         {legacyLamports != null ? (

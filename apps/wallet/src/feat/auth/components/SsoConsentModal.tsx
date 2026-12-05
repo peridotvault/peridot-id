@@ -79,7 +79,7 @@ export function SsoConsentModal({
         }`}
       >
         <div className="overflow-hidden">
-          <div className="flex max-h-40 flex-col gap-2 overflow-y-auto border-t border-line pt-3">
+          <div className="flex max-h-40 flex-col gap-2 overflow-y-auto pt-3">
             <span className="font-sans text-xs font-medium text-muted-foreground">This app receives</span>
             {["Your PeridotID", "Display name and avatar", "Email from the sign-in method you used"].map((item) => (
               <span key={item} className="flex items-center gap-2 font-sans text-xs text-paragraph">
@@ -109,7 +109,7 @@ export function SsoConsentModal({
           <div className="flex items-center gap-2 py-1">
             <div
               className={`flex h-5 w-10 shrink-0 items-center rounded-sm border p-[2px] ${
-                open ? "justify-end border-accent bg-accent" : "justify-start border-border bg-surface"
+                open ? "justify-end border-accent bg-accent" : "justify-start border-border bg-elevated"
               }`}
             >
               <span aria-hidden className={`h-full w-3.5 shrink-0 rounded-sm ${open ? "bg-background" : "bg-muted-foreground"}`} />

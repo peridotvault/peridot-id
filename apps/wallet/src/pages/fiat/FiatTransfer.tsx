@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Section } from "../../shared/components/ui/Section";
 import { TextField } from "../../shared/components/ui/TextField";
+import { NumberField } from "../../shared/components/ui/NumberField";
 import type { FiatTransferInquiryView } from "@peridotvault/pid-sdk-js";
 import { usePeridot } from "../../shared/app/AppContext";
 import { PushHeader } from "../../shared/components/ui/PushHeader";
@@ -8,10 +9,7 @@ import { UIButton } from "../../shared/components/ui/UIButton";
 import { Label } from "../../shared/components/ui/Label";
 import { isNetworkSwitching, isTestnetMode } from "../../shared/data/networkMode";
 import { useNetworkMode } from "../../shared/hooks/useNetworkMode";
-
-function fmtIdr(units: string): string {
-  return `Rp${Number(units).toLocaleString("id-ID")}`;
-}
+import { fmtIdr } from "../../shared/data/fiat";
 
 /** Map API failures to user-facing copy. */
 function friendly(e: unknown): string {
@@ -144,7 +142,7 @@ export function FiatTransfer({ onDone }: { onDone: () => void }) {
         <Section className="border-t-0">
           <div className="flex flex-col gap-4 px-6 py-6">
             <PushHeader onBack={cancel} title="Review transfer" />
-            <div className="flex flex-col divide-y divide-line border-t border-line">
+            <div className="flex flex-col">
               <Row label="To" value={inquiry.beneficiaryPid} />
               <Row label="They receive" value={fmtIdr(inquiry.netIdr)} />
               <Row label="Service fee" value={fmtIdr(inquiry.feeIdr)} />
@@ -165,7 +163,7 @@ export function FiatTransfer({ onDone }: { onDone: () => void }) {
           <PushHeader onBack={onDone} title="Transfer" />
           <p className="text-sm text-muted-foreground">Send from your balance to any PeridotID user. The fee is quoted from the amount you enter.</p>
           {gated && (
-            <div className="-mx-6 flex flex-col border-t border-secondary bg-secondary px-6 py-3">
+            <div className="-mx-6 flex flex-col border-t border-border bg-secondary px-6 py-3">
               <span className="font-sans text-sm font-semibold text-foreground">Disabled in Testnet Mode</span>
               <span className="font-sans text-sm leading-5 text-muted-foreground">
                 Fiat transfers move real money — switch back to Mainnet in Settings to send.
@@ -176,7 +174,7 @@ export function FiatTransfer({ onDone }: { onDone: () => void }) {
           <Label htmlFor="fiat-to">Recipient PID</Label>
           <TextField id="fiat-to" aria-label="Recipient PID" className="[--placeholder:var(--color-muted-foreground)]" value={to} onChangeText={setTo} autoCapitalize="none" placeholder="live2dev@pid"  />
           <Label htmlFor="fiat-amount">Amount (IDR)</Label>
-          <TextField id="fiat-amount" aria-label="Amount (IDR)" className="[--placeholder:var(--color-muted-foreground)]" value={amount} onChangeText={setAmount} keyboardType="numeric" placeholder="100000"  />
+          <NumberField id="fiat-amount" aria-label="Amount (IDR)" decimals={0} className="[--placeholder:var(--color-muted-foreground)]" value={amount} onChangeText={setAmount} placeholder="100,000"  />
           <Label htmlFor="fiat-note">Note (optional)</Label>
           <TextField id="fiat-note" aria-label="Note (optional)" className="[--placeholder:var(--color-muted-foreground)]" value={remark} onChangeText={setRemark} placeholder="What this is for"  />
           <p className="text-xs text-muted-foreground">Recipient must have a PeridotID account.</p>

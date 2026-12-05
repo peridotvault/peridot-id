@@ -8,7 +8,12 @@ import { cachedRead, clearApiCache } from "../data/apiCache";
 // shell share one vocabulary; the router JSX stays in App.
 export type Screen =
   | "login"
+  | "consent"
   | "home"
+  | "coin-detail"
+  | "insight"
+  | "money"
+  | "agents"
   | "send"
   | "receive"
   | "swap"
@@ -25,7 +30,6 @@ export type Screen =
   | "activity"
   | "activity-detail"
   | "fiat-detail"
-  | "fiat-account"
   | "fiat-transfer"
   | "fiat-ledger-detail";
 

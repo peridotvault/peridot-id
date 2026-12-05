@@ -6,7 +6,7 @@ import { UIButton } from "../../../shared/components/ui/UIButton";
 import { ArrowRight, Mail, Wallet } from "../../../shared/components/icons";
 import { detectWallets, discoverWallets, type WalletConnector } from "@peridotvault/pid-sdk-js";
 import { useEffect, useMemo, useState } from "react";
-import type { CatalogProvider } from "../hooks/useProviderCatalog";
+import type { CatalogProvider } from "../../../shared/hooks/useProviderCatalog";
 import { AuthHeading } from "./AuthHeading";
 import { ConsentShell } from "./ConsentShell";
 import { PageFooter } from "../../../shared/components/shell/PageFooter";
@@ -162,7 +162,7 @@ export function LoginOptions({
           {allows("email") && (
             // A <label>, not a div: the whole row is the click target natively,
             // so it is one control for focus and for UI sounds.
-            <label htmlFor="login-email-inline" className="flex min-h-13 cursor-text items-center gap-2.5 rounded-lg border border-border bg-elevated px-5 focus-within:border-foreground">
+            <label htmlFor="login-email-inline" className="flex min-h-13 cursor-text items-center gap-2.5 rounded-md border border-border bg-elevated px-5 focus-within:border-foreground">
               <Mail size={16} className="shrink-0 text-muted-foreground" />
               {/* outline-none! : base.css focus ring is unlayered, plain utilities lose to it */}
               <TextField
@@ -238,23 +238,27 @@ export function LoginOptions({
         title="Continue with Wallet"
         onClose={() => setWalletSheet(false)}
         center
-        className="max-w-[343px] rounded-xl border-line bg-card"
+        className="max-w-[343px] rounded-xl border border-border bg-popover"
       >
         <span className="font-sans text-xs text-muted-foreground">Pick a browser wallet to sign in.</span>
         <div className="flex flex-col gap-2">
-          {visibleWallets.map((wallet) => (
-            <UIButton
-              key={`${wallet.kind}:${wallet.namespace}`}
-              title={byCode.get(wallet.kind)?.name ?? wallet.label}
-              onPress={() => {
-                setWalletSheet(false);
-                onWallet(wallet);
-              }}
-              disabled={busy}
-              align="left"
-              className="border-line bg-elevated hover:bg-muted"
-            />
-          ))}
+          {visibleWallets.map((wallet) => {
+            const provider = byCode.get(wallet.kind);
+            return (
+              <UIButton
+                key={`${wallet.kind}:${wallet.namespace}`}
+                title={provider?.name ?? wallet.label}
+                onPress={() => {
+                  setWalletSheet(false);
+                  onWallet(wallet);
+                }}
+                disabled={busy}
+                align="left"
+                icon={provider ? <CatalogIcon provider={provider} fallback={<Wallet size={16} />} /> : <Wallet size={16} />}
+                className="border-line bg-elevated hover:bg-hover"
+              />
+            );
+          })}
         </div>
       </BottomSheet>
     </div>

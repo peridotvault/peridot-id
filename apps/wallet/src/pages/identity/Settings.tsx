@@ -23,11 +23,9 @@ interface Props {
   goAppConnections: () => void;
   onDone: () => void;
   onLogout: () => void;
-  /** Rendered as the Settings tab root: no back button (nothing to pop). */
-  tabRoot?: boolean;
 }
 
-export function Settings({ goChains, goPasskeys, goSessions, goConnected, goAppConnections, onDone, onLogout, tabRoot = false }: Props) {
+export function Settings({ goChains, goPasskeys, goSessions, goConnected, goAppConnections, onDone, onLogout }: Props) {
   const { peridot } = usePeridot();
   const [passkeys, setPasskeys] = useState<Authority[]>([]);
   const [credentials, setCredentials] = useState<IdentityCredential[]>([]);
@@ -96,15 +94,13 @@ export function Settings({ goChains, goPasskeys, goSessions, goConnected, goAppC
 
   return (
     <div className="flex flex-col">
-      {!tabRoot && (
-        <Section className="border-t-0">
-          <SectionHead className="pb-0 pt-4">
-            <BackButton onPress={onDone} />
-          </SectionHead>
-        </Section>
-      )}
+      <Section className="border-t-0">
+        <SectionHead className="pb-0 pt-4">
+          <BackButton onPress={onDone} />
+        </SectionHead>
+      </Section>
 
-      <Section className={tabRoot ? "border-t-0" : ""}>
+      <Section>
         <SectionHead>
           <h1 className="text-xl font-semibold text-foreground">Settings</h1>
         </SectionHead>
@@ -176,7 +172,7 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
       <SectionHead className="pb-0 pt-4">
         <Label className="font-semibold">{title}</Label>
       </SectionHead>
-      <div className="flex flex-col divide-y divide-line">{children}</div>
+      <div className="flex flex-col">{children}</div>
     </Section>
   );
 }
@@ -193,7 +189,7 @@ function Row({
   onPress: () => void;
 }) {
   return (
-    <ListRow onPress={onPress} accessibilityLabel={label} hairline={false}>
+    <ListRow onPress={onPress} accessibilityLabel={label}>
       <RowTile>
         <Icon size={18} className="text-foreground" />
       </RowTile>

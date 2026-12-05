@@ -5,11 +5,7 @@ import { PushHeader } from "../../shared/components/ui/PushHeader";
 import { DetailRow } from "../../shared/components/ui/DetailRow";
 import { UIButton } from "../../shared/components/ui/UIButton";
 import type { FiatLedgerItem } from "../../shared/data/fiat";
-import { ledgerStatusLabel } from "../../shared/data/fiat";
-
-function fmtIdr(units: string): string {
-  return `Rp${Number(units).toLocaleString("id-ID")}`;
-}
+import { fmtIdr, ledgerStatusLabel } from "../../shared/data/fiat";
 
 function fmtDate(iso: string): string {
   return new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" });
@@ -62,7 +58,7 @@ export function FiatLedgerDetail({ item: initial, onDone }: { item: FiatLedgerIt
           <span className="font-mono text-2xl text-foreground">{sign}{fmtIdr(amount)}</span>
         </SectionHead>
 
-        <div className="flex flex-col divide-y divide-line border-t border-line">
+        <div className="flex flex-col">
           <DetailRow label="Status" value={ledgerStatusLabel(tx.status)} />
           {tx.counterpartyPid && <DetailRow label={incoming ? "From" : "To"} value={tx.counterpartyPid} />}
           <DetailRow label={incoming ? "Credited" : "Debited"} value={fmtIdr(tx.amountIdr)} />

@@ -3,7 +3,6 @@ import { Pressable } from "../../shared/components/ui/Pressable";
 import { Section, SectionHead } from "../../shared/components/ui/Section";
 import type { PeridotClient } from "@peridotvault/pid-sdk-js";
 import { usePeridot } from "../../shared/app/AppContext";
-import { UIButton } from "../../shared/components/ui/UIButton";
 import { ensureChainRows } from "../../feat/chain/utils/chainRows";
 import { play, startLoop, stopLoop } from "../../shared/sfx/player";
 
@@ -63,9 +62,10 @@ function stepStatusLabel(status: StepStatus): string {
 
 /**
  * Post-auth provisioning stepper (login + PID-claim funnel).
- * Runs identity → wallet with visible progress; every step is idempotent,
- * failures show an inline Retry, and "Continue to home" is always available
- * so a provider outage never traps the user.
+ * Runs identity → passkey → wallet with visible progress; every step is
+ * idempotent and failures show an inline Retry. There is no skip: an OAuth or
+ * wallet login has no signing authority until a passkey exists, so the screen
+ * leaves only when every step succeeded.
  */
 export function Provisioning({ onContinue }: { onContinue: () => void }) {
   const { peridot } = usePeridot();
@@ -105,12 +105,13 @@ export function Provisioning({ onContinue }: { onContinue: () => void }) {
           if (!(await run(step.key, step !== STEPS[STEPS.length - 1]))) return;
         }
         play("complete");
+        onContinue();
       } finally {
         stopLoop("provisioning");
       }
     })();
     return () => stopLoop("provisioning");
-  }, [run]);
+  }, [run, onContinue]);
 
   return (
     <div className="flex flex-1 flex-col">
@@ -122,7 +123,7 @@ export function Provisioning({ onContinue }: { onContinue: () => void }) {
       </Section>
 
       <Section>
-        <div className="flex flex-col divide-y divide-line">
+        <div className="flex flex-col">
             {STEPS.map((step) => {
               const st = states[step.key];
               return (
@@ -151,10 +152,6 @@ export function Provisioning({ onContinue }: { onContinue: () => void }) {
               );
             })}
           </div>
-
-        <div className="px-6 py-4">
-          <UIButton title="Continue to home" onPress={onContinue} variant="primary" />
-        </div>
       </Section>
     </div>
   );

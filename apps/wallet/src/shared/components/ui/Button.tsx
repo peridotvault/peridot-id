@@ -14,12 +14,14 @@ export const buttonVariants = cva(
   {
     variants: {
       variant: {
+        // The landing page's button table: only the primary action is filled
+        // (ink), everything else is an outline that tints on hover.
         outline:
-          "border-border bg-elevated text-foreground hover:bg-muted disabled:text-muted-foreground",
+          "border-border bg-transparent text-foreground hover:bg-hover disabled:border-line disabled:text-muted-foreground",
         primary:
-          "border-foreground bg-foreground text-background hover:brightness-95 disabled:border-muted disabled:bg-muted disabled:text-background",
+          "border-transparent bg-primary text-primary-foreground hover:bg-primary/80 disabled:border-line disabled:bg-muted disabled:text-muted-foreground",
         danger:
-          "border-danger bg-elevated text-danger hover:bg-muted disabled:border-line disabled:text-muted-foreground",
+          "border-transparent bg-danger/10 text-danger hover:bg-danger/20 disabled:bg-transparent disabled:text-muted-foreground",
       },
       align: {
         // Every button is the same 52px row, icon or not (login page columns).

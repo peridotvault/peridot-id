@@ -1,26 +1,24 @@
 import { useCallback, useEffect, useState } from "react";
 import { Pressable } from "../../shared/components/ui/Pressable";
 import { Section, SectionHead } from "../../shared/components/ui/Section";
-import { ChevronRight, RefreshCw } from "../../shared/components/icons";
+import { ChevronRight, RefreshCw, Settings } from "../../shared/components/icons";
 import type { AccountView, Profile as ProfileData } from "@peridotvault/pid-types";
 import { usePeridot } from "../../shared/app/AppContext";
 import { AccountSwitcherModal } from "../../shared/components/shell/AccountSwitcherModal";
 import { ListRow, RowTile } from "../../shared/components/ui/ListRow";
-import { PushHeader } from "../../shared/components/ui/PushHeader";
 import { progressWidth, xpProgressLabel } from "../../feat/identity/utils/level";
 
 export function Profile({
-  onDone,
   onLogout,
   goEditProfile,
+  goSettings,
   onSwitched,
   onAddAccount,
 }: {
-  /** Push root: the header's back arrow pops the stack. */
-  onDone: () => void;
   /** Kept for per-account sign-out inside the switcher modal. */
   onLogout: () => void;
   goEditProfile: () => void;
+  goSettings: () => void;
   /** Account switch completed — the app re-bootstraps onto the new identity. */
   onSwitched: () => void;
   /** Start signing in another identity without leaving the current one. */
@@ -92,14 +90,14 @@ export function Profile({
   return (
     <div className="flex flex-col">
       <Section className="border-t-0">
-        <SectionHead className="pb-0">
-          <PushHeader onBack={onDone} title="Profile" />
+        <SectionHead className="pb-0 pt-10">
+          <h1 className="text-xl font-semibold text-foreground">Profile</h1>
         </SectionHead>
       </Section>
 
       <Section>
-        <div className="flex flex-col divide-y divide-line">
-          <ListRow onPress={goEditProfile} hairline={false}>
+        <div className="flex flex-col">
+          <ListRow onPress={goEditProfile}>
             {profile?.avatarUrl ? (
               <img src={profile.avatarUrl} alt="" className="h-9 w-9 shrink-0 rounded-md border border-line" />
             ) : (
@@ -111,11 +109,19 @@ export function Profile({
             <ChevronRight size={16} className="text-muted-foreground" />
           </ListRow>
 
-          <ListRow onPress={openAccounts} hairline={false}>
+          <ListRow onPress={openAccounts}>
             <RowTile>
               <RefreshCw size={18} className="text-foreground" />
             </RowTile>
             <span className="flex-1 font-sans text-base font-medium text-foreground">Switch Account</span>
+            <ChevronRight size={16} className="text-muted-foreground" />
+          </ListRow>
+
+          <ListRow onPress={goSettings}>
+            <RowTile>
+              <Settings size={18} className="text-foreground" />
+            </RowTile>
+            <span className="flex-1 font-sans text-base font-medium text-foreground">Settings</span>
             <ChevronRight size={16} className="text-muted-foreground" />
           </ListRow>
         </div>

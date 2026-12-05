@@ -1,4 +1,47 @@
-import type { TokenBalance, TokenInfo } from "@peridotvault/pid-solana";
+import type { TokenMarket } from "../../../shared/data/market";
+import type { Currency, Rates } from "../../../shared/data/currency";
+
+/** Native SOL has no mint; this key is both the row id and the group id. */
+export const SOL_COIN_KEY = "solana:SOL";
+// Native SOL has no mint to look up; this is CoinGecko's canonical mark.
+export const SOL_IMAGE = "https://coin-images.coingecko.com/coins/images/4128/large/solana.png";
+
+/**
+ * One balance at one chain + provider. `coinKey` is the grouping identity: the
+ * same coin on another chain or in another wallet collapses into one row.
+ */
+export interface AssetHolding {
+  coinKey: string;
+  /** Market lookup key for this balance (mint, or the native pseudo-mint). */
+  mint: string;
+  amount: string;
+  decimals: number;
+  provider: string;
+  providerImage?: string;
+  chain: string;
+  chainImage?: string;
+  symbol?: string;
+  name?: string;
+  image?: string;
+  /** Group-wide price override (SOL comes from the FX rates, not the market). */
+  priceUsd?: number;
+  pinned?: boolean;
+}
+
+/** A single chain + provider leg inside a coin row. */
+export interface CoinHolding {
+  key: string;
+  provider: string;
+  providerImage?: string;
+  chain: string;
+  chainImage?: string;
+  amount: string;
+  raw: string;
+  decimals: number;
+  valueUsd: number | null;
+  /** Share of this coin's combined value (0..1); null when unpriced. */
+  allocation: number | null;
+}
 
 export interface Coin {
   key: string;
@@ -8,6 +51,24 @@ export interface Coin {
   amount: string;
   raw: string;
   decimals: number;
+  /** USD per whole token; undefined when no market data. */
+  priceUsd?: number;
+  /** The raw market quote this row was built from (market cap, volume). */
+  market?: TokenMarket;
+  /** One leg per chain/provider; the row expands to list them. */
+  holdings: CoinHolding[];
+}
+
+/**
+ * What the Insight screen needs from Home's loaded portfolio: the same coins,
+ * total and rates Home paints, so the two screens can never disagree.
+ */
+export interface InsightSnapshot {
+  coins: Coin[];
+  /** Display-currency total (Home's calcTotal), not USD. */
+  total: number;
+  currency: Currency;
+  rates: Rates | null;
 }
 
 export function fmtBalance(units: string, decimals: number): string {
@@ -16,28 +77,100 @@ export function fmtBalance(units: string, decimals: number): string {
   return n.toLocaleString("en-US", { maximumFractionDigits: 4 });
 }
 
+/**
+ * Address slug of a coin for /token/<slug>: the coin identity WITHOUT the
+ * source prefix (`evm:`, `solana:`), because a row can hold legs from several
+ * chains and providers. `evm:ethereum` → `ethereum`, `solana:SOL` → `sol`,
+ * an SPL mint stays the mint.
+ */
+export function coinSlug(key: string): string {
+  const cut = key.indexOf(":");
+  return (cut === -1 ? key : key.slice(cut + 1)).toLowerCase();
+}
+
+/** CoinGecko id behind a coin group (SOL and EVM natives only; SPL has none). */
+export function historyId(coinKey: string): string | null {
+  if (coinKey === SOL_COIN_KEY) return "solana";
+  return coinKey.startsWith("evm:") ? coinKey.slice(4) : null;
+}
+
 export function shortMint(mint: string): string {
   return `${mint.slice(0, 4)}…${mint.slice(-4)}`;
 }
 
-export function buildCoins(solLamports: number, tokens: (TokenBalance & Partial<TokenInfo>)[]): Coin[] {
-  return [
-    { key: "sol", symbol: "SOL", name: "Solana", amount: fmtBalance(String(solLamports), 9), raw: String(solLamports), decimals: 9 },
+/** Token contract behind a coin row; null for a native coin (none exists). */
+export function contractOf(coinKey: string): string | null {
+  return coinKey.startsWith("solana:") && coinKey !== SOL_COIN_KEY ? coinKey.slice(7) : null;
+}
+
+/**
+ * Home list: one coin row per `coinKey` (same coin on other chains/providers
+ * merges), SOL first. Metadata comes from the curated registry first, the
+ * market lookup second (any mint, not only registry rows).
+ */
+export function buildCoins(
+  holdings: AssetHolding[],
+  market?: Map<string, TokenMarket>,
+  solPriceUsd?: number,
+): Coin[] {
+  const groups = new Map<string, Coin & { totalRaw: bigint }>();
+  for (const h of holdings) {
     // Phantom hides empty token accounts — zero-balance rows are dust, not assets.
     // Exception: registry-pinned rows (e.g. USDC) always render as entry points.
-    ...tokens
-      .filter((t) => t.amount !== "0" || t.pinned)
-      .map((t) => {
-        const symbol = t.symbol ?? shortMint(t.mint);
-        return {
-          key: t.mint,
-          symbol,
-          name: t.name ?? symbol,
-          image: t.image,
-          amount: fmtBalance(t.amount, t.decimals),
-          raw: t.amount,
-          decimals: t.decimals,
-        };
-      }),
-  ];
+    if (h.amount === "0" && !h.pinned) continue;
+    const quote = market?.get(h.mint);
+    // CoinGecko is the primary source for label + logo + price; the curated
+    // registry only fills gaps (and still decides visibility).
+    const priceUsd =
+      h.priceUsd ?? quote?.priceUsd ?? (h.coinKey === SOL_COIN_KEY ? solPriceUsd : undefined);
+    const units = Number(h.amount) / 10 ** h.decimals;
+    let group = groups.get(h.coinKey);
+    if (!group) {
+      const symbol = quote?.symbol ?? h.symbol ?? shortMint(h.mint);
+      group = {
+        key: h.coinKey,
+        symbol,
+        name: quote?.name ?? h.name ?? symbol,
+        image: quote?.image ?? h.image,
+        amount: "0",
+        raw: "0",
+        decimals: h.decimals,
+        priceUsd,
+        market: quote,
+        holdings: [],
+        totalRaw: 0n,
+      };
+      groups.set(h.coinKey, group);
+    }
+    group.totalRaw += BigInt(h.amount);
+    group.holdings.push({
+      key: `${h.provider}:${h.chain}`,
+      provider: h.provider,
+      providerImage: h.providerImage,
+      chain: h.chain,
+      chainImage: h.chainImage,
+      amount: fmtBalance(h.amount, h.decimals),
+      raw: h.amount,
+      decimals: h.decimals,
+      valueUsd: priceUsd === undefined ? null : units * priceUsd,
+      allocation: null,
+    });
+  }
+
+  const coins = [...groups.values()].map((g) => ({
+    ...g,
+    raw: g.totalRaw.toString(),
+    amount: fmtBalance(g.totalRaw.toString(), g.decimals),
+    holdings: g.holdings,
+  }));
+  for (const coin of coins) {
+    const total = coin.holdings.reduce((sum, h) => sum + (h.valueUsd ?? 0), 0);
+    for (const h of coin.holdings) {
+      h.allocation = coin.priceUsd !== undefined && total > 0 && h.valueUsd !== null ? h.valueUsd / total : null;
+    }
+  }
+  // SOL first (existing Home order); the rest keep discovery order.
+  const sol = coins.findIndex((c) => c.key === SOL_COIN_KEY);
+  if (sol > 0) coins.unshift(...coins.splice(sol, 1));
+  return coins.map(({ totalRaw: _totalRaw, ...coin }) => coin);
 }

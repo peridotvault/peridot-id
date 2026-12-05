@@ -90,9 +90,9 @@ export function Sessions({ onDone }: { onDone: () => void }) {
           </div>
         )}
 
-        <div className="flex flex-col divide-y divide-line">
+        <div className="flex flex-col">
           {sessions.map((se) => (
-            <ListRow key={se.id} hairline={false}>
+            <ListRow key={se.id}>
               <RowTile>
                 <Monitor size={16} className="text-foreground" />
               </RowTile>

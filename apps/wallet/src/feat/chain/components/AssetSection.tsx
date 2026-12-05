@@ -1,100 +1,102 @@
-import { useState, type ReactNode } from "react";
-import { Pressable } from "../../../shared/components/ui/Pressable";
-import { Section } from "../../../shared/components/ui/Section";
-import { ChainSelect } from "./ChainSelect";
+import { type ReactNode } from "react";
+import { ListRow } from "../../../shared/components/ui/ListRow";
+import { Section, SectionTitle } from "../../../shared/components/ui/Section";
 import type { NftItem } from "@peridotvault/pid-solana";
 import type { Coin } from "../utils/coins";
+import { formatAmount, type Currency, type Rates } from "../../../shared/data/currency";
+import { priceInCurrency } from "../../../shared/data/market";
+import { CoinIcon } from "./CoinHoldings";
 
-// Asset group: Tokens/Items tabs on the left, chain picker on the right, then
-// the lists. One block — Total Balance stays the first thing on Home. TabButton
-// stays here (not shared): Home's bare-text underline variant differs from
-// Activity's boxed pill.
+// Home assets: Tokens and NFTs are two Sections, so the one rail that
+// separates them is the Section top border — rows inside a Section carry no
+// lines of their own. A token row links to its coin detail (wallets,
+// allocations, balances), every row, so the list reads the same whatever the
+// user holds.
 export function AssetSection({
-  tab,
-  onTabChange,
   coins,
   nfts,
   busy,
   notice,
+  currency,
+  rates,
+  onOpenCoin,
 }: {
-  tab: "tokens" | "items";
-  onTabChange: (tab: "tokens" | "items") => void;
   coins: Coin[];
   nfts: NftItem[];
   busy: boolean;
-  /** Replaces the list body; the tabs and chain picker stay visible. */
+  /** Replaces the token list body; the section heading stays. */
   notice?: ReactNode;
+  currency: Currency;
+  rates: Rates | null;
+  onOpenCoin: (coin: Coin) => void;
 }) {
   return (
-    <Section>
-      <div className="flex flex-row items-center justify-between gap-4 px-6 pb-2 pt-4">
-        <div className="flex items-center gap-5">
-          <TabButton label="Tokens" active={tab === "tokens"} onPress={() => onTabChange("tokens")} />
-          <TabButton label="Items" active={tab === "items"} onPress={() => onTabChange("items")} />
+    <>
+      <Section>
+        <div className="px-6 pb-2 pt-4">
+          <SectionTitle>Tokens</SectionTitle>
         </div>
-        <ChainSelect />
-      </div>
-      {notice ? (
-        <div className="px-6 py-4">{notice}</div>
-      ) : tab === "tokens" ? (
-        <div className="flex flex-col divide-y divide-line">
-          {coins.length === 0 && !busy && (
-            <p className="px-6 py-3 text-xs text-muted-foreground">No assets yet — receive SOL to your address to get started.</p>
-          )}
-          {coins.map((coin) => (
-            <div key={coin.key} className="flex items-center gap-3 px-6 py-3">
-              <CoinIcon symbol={coin.symbol} image={coin.image} />
-              <div className="flex flex-col flex-1">
-                <span className="font-sans text-base font-semibold text-foreground">{coin.symbol}</span>
-                {coin.key !== "sol" && (
-                  <span className="font-sans text-xs text-muted-foreground">
-                    {coin.name !== coin.symbol ? coin.name : `${coin.key.slice(0, 4)}…${coin.key.slice(-4)}`}
-                  </span>
-                )}
+        {notice ? (
+          <div className="px-6 py-4">{notice}</div>
+        ) : (
+          <div className="flex flex-col">
+            {coins.length === 0 && !busy && (
+              <p className="px-6 py-3 text-xs text-muted-foreground">No assets yet — receive SOL to your address to get started.</p>
+            )}
+            {coins.map((coin) => {
+              const price = coin.priceUsd === undefined ? null : priceInCurrency(coin.priceUsd, currency, rates);
+              const value = price === null ? null : price * (Number(coin.raw) / 10 ** coin.decimals);
+              return (
+                <ListRow
+                  key={coin.key}
+                  onPress={() => onOpenCoin(coin)}
+                  accessibilityLabel={`${coin.name}: wallets, allocations and balances`}
+                >
+                  <CoinIcon symbol={coin.symbol} image={coin.image} />
+                  <div className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate font-sans text-base font-semibold text-foreground">{coin.name}</span>
+                    <span className="truncate font-mono text-xs text-muted-foreground">
+                      {price === null ? "—" : formatAmount(price, currency)}
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 flex-col items-end gap-0.5">
+                    <span className="font-mono text-base font-medium text-foreground">
+                      {value === null ? "—" : formatAmount(value, currency)}
+                    </span>
+                    <span className="font-mono text-xs text-muted-foreground">{coin.amount}</span>
+                  </div>
+                </ListRow>
+              );
+            })}
+          </div>
+        )}
+      </Section>
+
+      {/* A notice means the selection has no account at all — there is nothing
+          to list under it either. */}
+      {!notice && (
+        <Section>
+          <div className="px-6 pb-2 pt-4">
+            <SectionTitle>NFTs</SectionTitle>
+          </div>
+          <div className="flex flex-col">
+            {nfts.length === 0 && !busy && (
+              <p className="px-6 py-3 text-xs text-muted-foreground">No NFTs yet — SPL collectibles in this wallet appear here.</p>
+            )}
+            {nfts.map((nft) => (
+              <div key={nft.mint} className="flex items-center gap-3 px-6 py-3">
+                <div className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate font-sans text-base font-semibold text-foreground">{nft.name ?? "Unnamed item"}</span>
+                  <span className="truncate font-sans text-xs text-muted-foreground">{nft.mint.slice(0, 4)}…{nft.mint.slice(-4)}</span>
+                </div>
               </div>
-              <span className="font-mono text-base font-medium text-foreground">{coin.amount}</span>
-            </div>
-          ))}
-        </div>
-      ) : (
-        <div className="flex flex-col divide-y divide-line">
-          {nfts.length === 0 && !busy && (
-            <p className="px-6 py-3 text-xs text-muted-foreground">No items yet — SPL collectibles in this wallet appear here.</p>
-          )}
-          {nfts.map((nft) => (
-            <div key={nft.mint} className="flex items-center gap-3 px-6 py-3">
-              <div className="flex flex-col flex-1">
-                <span className="font-sans text-base font-semibold text-foreground">{nft.name ?? "Unnamed item"}</span>
-                <span className="font-sans text-xs text-muted-foreground">{nft.mint.slice(0, 4)}…{nft.mint.slice(-4)}</span>
-              </div>
-            </div>
-          ))}
-          {nfts.length > 0 && (
-            <p className="px-6 py-3 text-xs text-muted-foreground">SPL collectibles only — Token-2022 and compressed NFTs need a DAS RPC.</p>
-          )}
-        </div>
+            ))}
+            {nfts.length > 0 && (
+              <p className="px-6 py-3 text-xs text-muted-foreground">SPL collectibles only — Token-2022 and compressed NFTs need a DAS RPC.</p>
+            )}
+          </div>
+        </Section>
       )}
-    </Section>
-  );
-}
-
-function TabButton({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
-  return (
-    <Pressable onPress={onPress} accessibilityState={{ selected: active }}>
-      <span className={`pb-1 font-sans text-sm font-medium ${active ? "border-b border-foreground text-foreground" : "text-muted-foreground"}`}>{label}</span>
-    </Pressable>
-  );
-}
-
-// Logo with initial-letter fallback (broken/offline images degrade to the letter).
-function CoinIcon({ symbol, image }: { symbol: string; image?: string }) {
-  const [failed, setFailed] = useState(false);
-  if (image && !failed) {
-    return <img src={image} alt="" loading="lazy" onError={() => setFailed(true)} className="h-9 w-9 rounded-full" />;
-  }
-  return (
-    <div aria-hidden className="flex h-9 w-9 items-center justify-center rounded-full bg-muted">
-      <span className="font-sans text-sm font-semibold text-muted-foreground">{symbol.slice(0, 1).toUpperCase()}</span>
-    </div>
+    </>
   );
 }

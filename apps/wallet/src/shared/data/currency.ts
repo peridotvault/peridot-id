@@ -53,6 +53,9 @@ export interface Rates {
   /** USDC/SPL-stablecoin unit prices for the breakdown total. */
   usdcIdr: number;
   usdcUsd: number;
+  /** SOL market cap + 24h volume (coin detail "Market details"). */
+  solMarketCapUsd?: number;
+  solVolumeUsd24h?: number;
 }
 
 let cached: { at: number; rates: Rates } | null = null;
@@ -61,7 +64,7 @@ let inflight: Promise<Rates | null> | null = null;
 async function fetchFresh(): Promise<Rates | null> {
   try {
     const res = await fetch(
-      "https://api.coingecko.com/api/v3/simple/price?ids=solana,usd-coin&vs_currencies=idr,usd",
+      "https://api.coingecko.com/api/v3/simple/price?ids=solana,usd-coin&vs_currencies=idr,usd&include_market_cap=true&include_24hr_vol=true",
     );
     if (!res.ok) return null;
     const j = (await res.json()) as Record<string, Record<string, number>>;
@@ -70,12 +73,16 @@ async function fetchFresh(): Promise<Rates | null> {
     const usdcIdr = Number(j?.["usd-coin"]?.idr);
     const usdcUsd = Number(j?.["usd-coin"]?.usd);
     if (!Number.isFinite(solIdr) || !Number.isFinite(solUsd)) return null;
+    const solCap = Number(j?.solana?.usd_market_cap);
+    const solVolume = Number(j?.solana?.usd_24h_vol);
     return {
       solIdr,
       solUsd,
       usdcIdr: Number.isFinite(usdcIdr) ? usdcIdr : 0,
       usdcUsd: Number.isFinite(usdcUsd) ? usdcUsd : 0,
       idrPerUsd: Number.isFinite(usdcIdr) && usdcIdr > 0 ? usdcIdr : 16000,
+      solMarketCapUsd: Number.isFinite(solCap) ? solCap : undefined,
+      solVolumeUsd24h: Number.isFinite(solVolume) ? solVolume : undefined,
     };
   } catch {
     return null;
@@ -112,11 +119,73 @@ export function formatTotal(total: number, currency: Currency): string {
     : `${total.toLocaleString("en-US", { maximumFractionDigits: 2 })} USD`;
 }
 
-/** Split total into symbol + integer + fraction for mixed-size display (always 2 decimals). */
-export function formatTotalParts(total: number, currency: Currency): { prefix: string; int: string; frac: string } {
-  if (!Number.isFinite(total)) return { prefix: "", int: "—", frac: "" };
+const SUBSCRIPT = ["₀", "₁", "₂", "₃", "₄", "₅", "₆", "₇", "₈", "₉"];
+function subscriptDigits(n: number): string {
+  return String(n)
+    .split("")
+    .map((d) => SUBSCRIPT[Number(d)])
+    .join("");
+}
+
+/**
+ * Money that can be tiny (token unit price, per-holding value). No scientific
+ * notation: below one unit it keeps significant digits, and past three leading
+ * zeros it uses the compact zero-subscript form (0.0₄5835). IDR is a suffix
+ * (`12.345,67 IDR`), USD a symbol prefix (`$12.34`). Non-finite → "--".
+ */
+export function formatAmount(value: number, currency: Currency): string {
+  if (!Number.isFinite(value)) return "--";
+  const sign = value < 0 ? "-" : "";
+  const prefix = currency === "IDR" ? sign : `${sign}$`;
+  const suffix = currency === "IDR" ? " IDR" : "";
+  const abs = Math.abs(value);
+  if (abs === 0) return `${prefix}0${suffix}`;
+  if (abs >= 1) {
+    const digits = currency === "IDR" ? 0 : 2;
+    return `${prefix}${abs.toLocaleString(currency === "IDR" ? "id-ID" : "en-US", { maximumFractionDigits: digits })}${suffix}`;
+  }
+  const fraction = abs.toFixed(12).split(".")[1]?.replace(/0+$/, "") ?? "";
+  const zeros = fraction.match(/^0*/)?.[0].length ?? 0;
+  const mantissa = fraction.slice(zeros, zeros + 4).replace(/0+$/, "");
+  // Nothing survives 12 decimals: a range beats printing "<0.000000001" as 0.
+  if (!mantissa) return `${prefix}<0.000000001${suffix}`;
+  if (zeros >= 3) {
+    const sep = currency === "IDR" ? "," : ".";
+    return `${prefix}0${sep}0${subscriptDigits(zeros)}${mantissa}${suffix}`;
+  }
+  return `${prefix}${abs.toLocaleString(currency === "IDR" ? "id-ID" : "en-US", { maximumFractionDigits: 6 })}${suffix}`;
+}
+
+/**
+ * House rule: no trailing zero decimals — `formatFixed(1.5, 2)` is "1.5",
+ * `formatFixed(12, 2)` is "12", never "1.50"/"12.00". Non-finite → "—".
+ */
+export function formatFixed(value: number, digits: number): string {
+  if (!Number.isFinite(value)) return "—";
+  return String(Number(value.toFixed(digits)));
+}
+
+/**
+ * Market-scale money in the locale's own compact form (`27,91 M IDR`,
+ * `$27.91B`) — market cap and volume are noise in full digits.
+ */
+export function formatCompact(value: number, currency: Currency): string {
+  if (!Number.isFinite(value)) return "—";
+  const n = new Intl.NumberFormat(currency === "IDR" ? "id-ID" : "en-US", {
+    notation: "compact",
+    maximumFractionDigits: 2,
+  }).format(value);
+  return currency === "IDR" ? `${n} IDR` : `$${n}`;
+}
+
+/** Split total into prefix + integer + fraction + suffix for mixed-size display. */
+export function formatTotalParts(
+  total: number,
+  currency: Currency,
+): { prefix: string; int: string; frac: string; suffix: string } {
+  if (!Number.isFinite(total)) return { prefix: "", int: "—", frac: "", suffix: "" };
   const parts = new Intl.NumberFormat(currency === "IDR" ? "id-ID" : "en-US", {
-    minimumFractionDigits: 2,
+    minimumFractionDigits: 0,
     maximumFractionDigits: 2,
   }).formatToParts(total);
   let int = "";
@@ -127,5 +196,11 @@ export function formatTotalParts(total: number, currency: Currency): { prefix: s
     else if (p.type === "fraction") frac = p.value;
     else if (p.type === "decimal") decimal = p.value;
   }
-  return { prefix: currency === "IDR" ? "Rp" : "$", int, frac: `${decimal}${frac}` };
+  // House rule: no trailing zero decimals — Intl already omits a zero fraction.
+  return {
+    prefix: currency === "IDR" ? "" : "$",
+    int,
+    frac: frac ? `${decimal}${frac}` : "",
+    suffix: currency === "IDR" ? " IDR" : "",
+  };
 }

@@ -14,16 +14,23 @@ Implemented values live in `apps/wallet/src/shared/styles/tokens.css` +
 | Token | Value | Use |
 | --- | --- | --- |
 | `--background` | `#0d0f0e` | Main canvas |
-| `--surface`, `--card` | `#060807` | Secondary surfaces |
+| `--card`, `--popover` (`--surface` alias) | `#1b1f1d` | Panels and overlays — one step **up** from the canvas |
+| `--elevated`, `--muted` | `#2a2e2c` | The interactive step: filled controls, switch track, selected tab |
+| `--hover` | `#ffffff12` | The one hover fill (translucent, lifts any surface equally) |
 | `--foreground` | `#e0e4e4` | Primary text |
 | `--paragraph` | `#b5b5b5` | Body copy |
 | `--primary` | `#349b65` | Primary brand green |
 | `--secondary` | `#349b6650` | Translucent green accents |
 | `--accent` | `#87ee83` | Emphasis, hover, focus ring, success |
-| `--border` | `#ffffff28` | Component borders |
-| `--line` | `#ffffff14` | Decorative rails and dividers |
+| `--border` | `#ffffff1a` | Component borders |
+| `--input` | `#ffffff26` | Input/field boundaries |
+| `--line` | `#ffffff0f` | Decorative rails and dividers |
 | `--label` | `#ffffff60` | Decorative details; check contrast before use as text |
-| `--muted` / `--muted-foreground` | `#363636` / `#7d7d7d` | Muted surfaces and text |
+| `--muted-foreground` | `#a3a3a3` | Muted text |
+
+The ramp is the peridotbase dark ramp (`peridotbase/apps/peridotbase/packages/ui/src/styles/tokens.css`):
+page → panel → control, each one small step lighter (+~15 per channel, the
+zinc steps that ramp uses), never a jump and never darker than the canvas.
 
 Use semantic utilities (`bg-background`, `text-foreground`, `text-paragraph`,
 `border-line`). Do not use `--line` for a control boundary or focus indicator.
@@ -31,18 +38,27 @@ Check text contrast against the real surface.
 
 ## Typography
 
-- **Display and body:** Space Grotesk (Google Fonts `<link>` in each
-  `index.html`).
-- **Money and changing figures:** JetBrains Mono — saldo, nominal transaksi,
+- **Body and UI:** Manrope (Google Fonts `<link>` in each `index.html`).
+- **Display (`h1`/`h2`) and the wordmark:** Host Grotesk. Headings only —
+  never body copy, labels or data.
+- **Money and changing figures:** Source Code Pro — saldo, nominal transaksi,
   alamat/ID. Never set balances in the display face.
-- **Level chips:** Space Grotesk semibold — levels use the same face as the UI;
+- This is the landing page's type system
+  (`peridotbase/apps/peridotbase/apps/web/src/shared/styles/marketing.css`):
+  Manrope reads, Host Grotesk carries display, Source Code Pro carries data.
+- **Level chips:** Manrope semibold — levels use the same face as the UI;
   there is no badge-only typeface.
-- One `h1` per screen; keep heading hierarchy.
+- **Never uppercase.** No `uppercase` / `text-transform` on labels, headings,
+  tabs, badges or buttons, and no copy written in CAPS. Acronyms (NFT, IDR,
+  SOL, PID) keep their own case; everything else is sentence case.
+- **Section headings:** `SectionTitle` (`shared/components/ui/Section.tsx`) —
+  `text-base font-semibold` on an `h2`, one step above a `Label`
+  (`text-xs`, muted). One `h1` per screen; keep heading hierarchy.
 
 ## Logo
 
 - `apps/*/public/logo/logo-text.svg` — the horizontal lockup (peridot mark +
-  PID wordmark). Used by the wallet header (`HomeHeader`), the loader/splash
+  PID wordmark). Used by the wallet header (`TopBar`), the loader/splash
   (`BrandMark`, `apps/wallet/index.html`) and the auth mastheads. White
   wordmark: only place it on the dark background.
 - `apps/*/public/logo/logo.png` — the square mark; favicon and app icon only.
@@ -53,7 +69,37 @@ Check text contrast against the real surface.
 Flat surfaces, thin borders, dark only — the dashboard pins `class="dark"` on
 `<html>`; there is no light theme or toggle.
 
-- `apps/wallet`: square corners (radius 0).
+Four surface roles, no others (the drift guard is `Card.tsx` in the wallet):
+
+| Role | Fill | Border | Radius | Use |
+| --- | --- | --- | --- | --- |
+| Page | `bg-background` | — | — | screen canvas, sticky shells, nav rails |
+| Panel | `bg-card` | `border-border` | `rounded-lg` | grouped content: cards, list containers, fee/detail blocks |
+| Overlay | `bg-popover` | `border-border` | `rounded-xl` | modals, sheets, popovers |
+| Control | `bg-elevated` | `border-border` | `rounded-md` | inputs, selects, buttons, nav tiles, switches |
+| Hover | `bg-hover` | — | same as the element | every hover fill: rows, buttons, tabs, menu items |
+| Selected | `bg-elevated` | — | same as the element | active tab / switch track |
+
+- Panels are the `Card` component (`apps/wallet/src/shared/components/ui/Card.tsx`)
+  or its exported `CARD_CLASS` when the class list must be composed as a string.
+  Never hand-roll a fifth panel look.
+- Rows inside a panel: `divide-y divide-line`, hover `hover:bg-muted/40`.
+  Rows and chips are `rounded-lg`; nothing is `rounded-full` except token and
+  chain logos.
+- Buttons follow the landing variant table (`shared/components/ui/Button.tsx`):
+  `outline` is transparent + `border-border` + `hover:bg-hover`; `primary` is
+  the ink fill (`bg-primary text-primary-foreground`, hover `bg-primary/80`);
+  `danger` is `bg-danger/10 text-danger` + `hover:bg-danger/20`. Only the
+  primary action is filled — never a green button.
+- Rails separate **sections**, never rows: `Section` owns the one
+  `border-t border-line`; a `ListRow`/`DetailRow`/card inside a section draws
+  no line of its own (no `divide-y`, no `border-t border-line`). Grouping
+  inside a section comes from spacing and the hover tint, not a rule.
+- `bg-surface` is retired — it was a duplicate of `bg-card` and the source of
+  the inconsistent panels. There is exactly one hover fill, `bg-hover`
+  (`#ffffff12`): translucent, so a row on a panel and a button on a control
+  lift by the same amount. `bg-muted` is no fill at all: `--muted-foreground`
+  is text, the switch track is `bg-elevated`.
 - `apps/dashboard`: the peridotbase radius scale (`--radius: 0.625rem`);
   controls `rounded-sm` (6px), panels `rounded-xl` (14px), admin shell is a
   224px labelled sidebar (`w-56`, icon + text rows, `rounded-md` hover/active).

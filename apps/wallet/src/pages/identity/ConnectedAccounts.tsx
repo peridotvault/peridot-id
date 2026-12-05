@@ -48,6 +48,7 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
     try {
       const address = await wallet.connect();
       const challenge = await peridot.auth.walletLinkChallenge({
+        providerCode: wallet.kind,
         namespace: wallet.namespace,
         reference: wallet.reference,
         address,
@@ -127,10 +128,10 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
       <Section>
         {justUnlinked && <span className="block px-6 py-3 font-sans text-sm text-success">Account unlinked.</span>}
 
-        <div className="flex flex-col divide-y divide-line">
+        <div className="flex flex-col">
           {credentials.map((c) => (
             <div key={c.id} className="flex flex-col">
-              <ListRow hairline={false}>
+              <ListRow>
                 <RowTile>
                   <Link2 size={16} className="text-foreground" />
                 </RowTile>

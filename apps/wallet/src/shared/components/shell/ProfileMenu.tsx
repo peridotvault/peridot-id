@@ -15,6 +15,9 @@ export function ProfileMenu({
   label,
   menu,
   onProfile,
+  onAvatarPress,
+  compact = false,
+  active = false,
   variant = "avatar",
 }: {
   displayName: string | null;
@@ -25,6 +28,12 @@ export function ProfileMenu({
   menu: AccountMenuModel;
   /** Profile row in the menu; omit when the screen is the profile itself. */
   onProfile?: () => void;
+  /** Overrides the avatar press (e.g. the tab bar: navigate first, menu on re-press). */
+  onAvatarPress?: () => void;
+  /** Bare avatar, no level chip (phone dock). */
+  compact?: boolean;
+  /** Dock variant: the avatar is the selected tab. */
+  active?: boolean;
   /** "text" = the signed-out login page: no avatar to show, just the list. */
   variant?: "avatar" | "text";
 }) {
@@ -37,7 +46,7 @@ export function ProfileMenu({
           onPress={menu.open ? menu.closeMenu : menu.openMenu}
           accessibilityLabel={label ?? "Accounts"}
         >
-          <div className="flex items-center gap-1 rounded-lg border border-line px-3 py-2 hover:bg-surface">
+          <div className="flex items-center gap-1 rounded-md border border-border bg-elevated px-3 py-2 hover:bg-hover">
             <span className="font-sans text-sm text-foreground">{label ?? "Accounts"}</span>
             <ChevronDown
               size={14}
@@ -52,7 +61,9 @@ export function ProfileMenu({
           avatarUrl={avatarUrl}
           level={level}
           label={label}
-          onProfile={menu.open ? menu.closeMenu : menu.openMenu}
+          compact={compact}
+          active={active}
+          onProfile={onAvatarPress ?? (menu.open ? menu.closeMenu : menu.openMenu)}
         />
       )}
       <Popover open={menu.open} onClose={menu.closeMenu} anchor={anchor} label="Accounts">

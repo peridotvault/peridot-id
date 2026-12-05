@@ -1,4 +1,4 @@
-import type { Chain, ChainAccount } from "@peridotvault/pid-types";
+import type { Chain, ChainAccount, LinkedWallet } from "@peridotvault/pid-types";
 
 export interface DepositTarget {
   key: string;
@@ -17,15 +17,28 @@ const EVM_LABELS: Record<string, { label: string; asset: string }> = {
   "84532": { label: "Base Sepolia", asset: "ETH" },
 };
 
+/** Wallet brand → card label ("phantom" | "metamask"; older rows have none). */
+const WALLET_LABELS: Record<string, string> = { phantom: "Phantom", metamask: "MetaMask" };
+
+/** Brand label for a linked wallet (fallback: its chain namespace). */
+export function walletBrandLabel(code: string | null | undefined, namespace: "solana" | "evm"): string {
+  return WALLET_LABELS[code ?? ""] ?? (namespace === "solana" ? "Solana wallet" : "EVM wallet");
+}
+
 function registryRow(chains: Chain[], namespace: string, reference: string): Chain | undefined {
   return chains.find((c) => c.namespace === namespace && c.reference === reference);
 }
 
-/** Deposit cards for the wallet's smart-account rows. `chains` is the
- *  registry list (optional — labels fall back to the built-in table). */
-export function buildDepositTargets(accounts: ChainAccount[], chains: Chain[] = []): DepositTarget[] {
+/** Deposit cards for the wallet's smart-account rows plus every linked
+ *  external wallet. `chains` is the registry list (optional — labels fall back
+ *  to the built-in table). */
+export function buildDepositTargets(
+  accounts: ChainAccount[],
+  chains: Chain[] = [],
+  wallets: LinkedWallet[] = [],
+): DepositTarget[] {
   const rows = (accounts ?? []).filter((c) => c.accountType === "smart_account");
-  return rows.map((c, i) => {
+  const targets = rows.map((c, i) => {
     if (c.chainNamespace === "solana") {
       return {
         key: `solana-${i}`,
@@ -45,4 +58,21 @@ export function buildDepositTargets(accounts: ChainAccount[], chains: Chain[] = 
       qrValue: c.address,
     };
   });
+  // Linked external wallets (Phantom/MetaMask): the address is real on every
+  // network, including mainnet where no PeridotID program/contract exists yet.
+  // An EVM address is identical on every EVM chain, so it gets one card.
+  const seen = new Set<string>();
+  for (const w of wallets ?? []) {
+    if (seen.has(w.address)) continue;
+    seen.add(w.address);
+    const name = walletBrandLabel(w.providerCode, w.namespace);
+    targets.push({
+      key: `wallet-${w.namespace}-${w.address}`,
+      label: name,
+      sublabel: w.namespace === "solana" ? "SOL or SPL tokens" : "same address on every EVM chain",
+      address: w.address,
+      qrValue: w.namespace === "solana" ? `solana:${w.address}` : w.address,
+    });
+  }
+  return targets;
 }

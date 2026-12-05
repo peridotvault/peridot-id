@@ -105,12 +105,12 @@ export function Approve({ popup, onNeedAuth }: { popup: PopupParams; onNeedAuth?
         />
       ) : req.phase === "failed" ? (
         <>
-          <h1 className="self-start text-left font-sans text-xl font-semibold text-foreground">Approve request</h1>
+          <h1 className="self-start text-left text-xl font-semibold text-foreground">Approve request</h1>
           <UIButton title="Close" sfx="action" onPress={() => void req.deny(req.expectedPid ? "wrong_account" : "access_denied")} />
         </>
       ) : (
         <>
-          <h1 className="self-start text-left font-sans text-xl font-semibold text-foreground">Approve request</h1>
+          <h1 className="self-start text-left text-xl font-semibold text-foreground">Approve request</h1>
           <p role="status" className="text-xs text-muted-foreground">{PHASE_HINT[req.phase] ?? ""}</p>
         </>
       )}

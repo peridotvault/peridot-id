@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { StyleSheet, flatten } from "./shared/styles/stylesheet";
 import { Peridot, BrowserPasskeySigner } from "@peridotvault/pid-sdk-js";
 import { readPopupParams } from "@peridotvault/pid-sdk-js";
-import { API_BASE_URL } from "./shared/app/config";
+import { API_BASE_URL, BOOT_NETWORK_MODE } from "./shared/app/config";
 import { clearApiCache } from "./shared/data/apiCache";
 import { AppContext } from "./shared/app/AppContext";
 import { readEmbedParams, createEmbedClient } from "./feat/embed/utils/embedClient";
@@ -13,6 +13,7 @@ import { AppColumn } from "./shared/components/shell/AppColumn";
 import { InfoRail } from "./shared/components/shell/InfoRail";
 import { useStartupGate } from "./shared/hooks/useStartupGate";
 import { useSessionBootstrap, type Screen } from "./shared/hooks/useSessionBootstrap";
+import { Consent } from "./pages/auth/Consent";
 import { useSessionSync } from "./shared/hooks/useSessionSync";
 import { LoadingScreen } from "./shared/components/shell/LoadingScreen";
 import { readSsoParams } from "./feat/auth/utils/sso";
@@ -20,12 +21,12 @@ import { UIButton } from "./shared/components/ui/UIButton";
 import { TabBar, type TabKey } from "./shared/components/shell/TabBar";
 import { useThreeColumn } from "./shared/hooks/useThreeColumn";
 import { useWideLayout } from "./shared/hooks/useWideLayout";
-import { ProfileSlot } from "./shared/components/shell/ProfileSlot";
 import { TopBar } from "./shared/components/shell/TopBar";
 import type { WalletTransaction } from "@peridotvault/pid-types";
 import type { FiatItem, FiatLedgerItem } from "./shared/data/fiat";
+import { coinSlug, type Coin, type InsightSnapshot } from "./feat/chain/utils/coins";
 import { pages } from "./pages/route";
-import { pathOf, screenOf } from "./shared/app/routes";
+import { coinPath, coinSlugOf, pathOf, screenOf } from "./shared/app/routes";
 import { installInteractionSounds, installSoundUnlock, play, stopAllSounds } from "./shared/sfx/player";
 
 // The shell renders pages; the registry owns which page is which screen.
@@ -34,13 +35,16 @@ const {
   approve: Approve,
   provisioning: Provisioning,
   home: Home,
+  "coin-detail": CoinDetail,
+  insight: Insight,
+  money: Money,
+  agents: Agents,
   activity: Activity,
   "activity-detail": ActivityDetail,
   send: Send,
   receive: Receive,
   swap: Swap,
   topup: Topup,
-  "fiat-account": FiatAccount,
   "fiat-detail": FiatDetail,
   "fiat-ledger-detail": FiatLedgerDetail,
   "fiat-transfer": FiatTransfer,
@@ -81,21 +85,34 @@ export default function App() {
   // Built in-state (not module scope): any 401 outside /v1/auth/* kicks back
   // to login instead of stranding the app on a dead session. Idempotent —
   // the login screen makes no auto-auth calls outside SSO, so no loops.
-  const [peridot] = useState(() =>
-    embedParams
-      ? createEmbedClient(API_BASE_URL)
-      : Peridot({
-          baseUrl: API_BASE_URL,
-          // Chains/RPC resolved from the API registry.
-          // First-party origin: inline ceremonies are legitimate here (this IS the
-          // trusted DOM). Third-party dapps omit the signer and use the popup.
-          passkeySigner: new BrowserPasskeySigner(),
-          onUnauthorized: () => {
-            session.setStepUp(false);
-            setScreen("login");
-          },
-        }),
-  );
+  const [peridot] = useState(() => {
+    if (embedParams) return createEmbedClient(API_BASE_URL);
+    // A 401 usually only means the 15m access token aged out while the refresh
+    // cookie is still good — refreshing keeps the user on the screen they were
+    // on. One refresh at a time: a burst of 401s must not fan out into parallel
+    // rotations (each rotation revokes the previous refresh token).
+    let refreshing: Promise<true | "step-up" | false> | null = null;
+    return Peridot({
+      baseUrl: API_BASE_URL,
+      // Same network as the API origin, so the SDK resolves the matching
+      // Solana registry row (mainnet rows on mainnet, test rows on testnet).
+      env: BOOT_NETWORK_MODE === "testnet" ? "sandbox" : "production",
+      // Chains/RPC resolved from the API registry.
+      // First-party origin: inline ceremonies are legitimate here (this IS the
+      // trusted DOM). Third-party dapps omit the signer and use the popup.
+      passkeySigner: new BrowserPasskeySigner(),
+      onUnauthorized: () => {
+        refreshing ??= peridot.auth.refresh().catch(() => false as const).finally(() => {
+          refreshing = null;
+        });
+        void refreshing.then((res) => {
+          if (res === true) return;
+          session.setStepUp(res === "step-up");
+          setScreen("login");
+        });
+      },
+    });
+  });
   // Feed the delegated bearer into the client once the parent sends it.
   useEffect(() => {
     if (embed.bearer) peridot.setBearer(embed.bearer);
@@ -127,29 +144,40 @@ export default function App() {
   // (?popup=, ?redirect_uri=, ?pid_code=) that must survive untouched.
   const urlOwned = !popupRequest && !embedParams && !loginContext;
   const [deepLink] = useState(() => (urlOwned ? screenOf(window.location.pathname) : null));
+  // A shared /token/<slug> link: the coin needs Home's loaded balances, so the
+  // slug waits here until Home reports that coin exists, then the detail opens.
+  const [pendingCoinSlug, setPendingCoinSlug] = useState<string | null>(() =>
+    urlOwned ? coinSlugOf(window.location.pathname) : null,
+  );
   const deepApplied = useRef(false);
   useEffect(() => {
     if (deepApplied.current || !deepLink || !session.authed) return;
     deepApplied.current = true;
-    if (screen === "home") setScreen(deepLink);
+    // Insight needs Home's snapshot, so a shared /insight link opens it as the
+    // overlay over Home instead of as a tab root of its own.
+    if (deepLink === "insight") setStack(["insight"]);
+    else if (screen === "home") setScreen(deepLink);
   }, [deepLink, session.authed, screen]);
   useEffect(() => {
     if (!urlOwned || session.bootstrapping) return;
     if (!session.authed) {
-      // Signed out: a deep link has nothing to show.
-      if (window.location.pathname !== "/") window.history.replaceState({}, "", "/");
+      // Signed out: a deep link has nothing to show — except a consent link,
+      // whose `?request=` is the pending authorization and must survive login.
+      if (window.location.pathname !== "/" && window.location.pathname !== "/consent") {
+        window.history.replaceState({}, "", "/");
+      }
       return;
     }
-    const path = pathOf(screen);
-    if (window.location.pathname !== path) window.history.pushState({ screen }, "", path);
-  }, [screen, session.authed, session.bootstrapping, urlOwned]);
+  }, [session.authed, session.bootstrapping, urlOwned]);
   useEffect(() => {
     if (!urlOwned) return;
     const onPop = () => {
       const next = screenOf(window.location.pathname);
-      if (!next) return;
-      setStack([]);
-      setScreen(next);
+      const slug = coinSlugOf(window.location.pathname);
+      if (!next && !slug) return;
+      setStack(next === "insight" ? ["insight"] : []);
+      setPendingCoinSlug(slug);
+      setScreen(next === "insight" ? "home" : next ?? "home");
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
@@ -158,6 +186,9 @@ export default function App() {
   const [activityTx, setActivityTx] = useState<WalletTransaction | null>(null);
   const [fiatItem, setFiatItem] = useState<FiatItem | null>(null);
   const [ledgerItem, setLedgerItem] = useState<FiatLedgerItem | null>(null);
+  const [coin, setCoin] = useState<Coin | null>(null);
+  // Home publishes the loaded portfolio for Insight (same values, no re-read).
+  const [insightSnapshot, setInsightSnapshot] = useState<InsightSnapshot | null>(null);
 
   // Overlay stack: pushes render as opaque overlays over the sm content box
   // instead of replacing the tab root beneath (chrome stays visible). pop()
@@ -174,9 +205,27 @@ export default function App() {
     setStack([]);
     setScreen(t);
   }, []);
+  // Address bar: the tab root owns the path, except a pushed coin detail, which
+  // gets /token/<key> so the link is shareable. Leaving it rewrites the entry
+  // (replace) so Back does not return to a detail with no payload.
+  useEffect(() => {
+    if (!urlOwned || session.bootstrapping || !session.authed) return;
+    const isCoin = stack[stack.length - 1] === "coin-detail" && coin !== null;
+    const isInsight = stack[stack.length - 1] === "insight";
+    const path = isCoin ? coinPath(coinSlug(coin.key)) : isInsight ? "/insight" : pathOf(screen);
+    // A shared /token/<slug> link is still loading its balances: keep the
+    // address until Home opens the coin (or the user leaves the tab).
+    const stillLoadingLink =
+      !isCoin && screen === "home" && stack.length === 0 && pendingCoinSlug !== null;
+    if (stillLoadingLink && window.location.pathname === coinPath(pendingCoinSlug)) return;
+    if (window.location.pathname === path) return;
+    if (isCoin || isInsight) window.history.pushState({ screen }, "", path);
+    else window.history.replaceState({ screen }, "", path);
+  }, [coin, pendingCoinSlug, screen, session.authed, session.bootstrapping, stack, urlOwned]);
+
   // Persistent shell chrome (top bar + tab bar/sidebar) mounts on tab roots
   // only — pushes render chromeless, as before.
-  const isTabRoot = screen === "home" || screen === "activity" || screen === "settings";
+  const isTabRoot = screen === "home" || screen === "money" || screen === "activity" || screen === "agents" || screen === "profile";
   const three = useThreeColumn();
   // Same breakpoint as the tab bar: past it the sidebar carries the brand and
   // the profile, so the phone header is gone rather than stacked on top.
@@ -217,6 +266,14 @@ export default function App() {
     [push],
   );
 
+  const openCoin = useCallback(
+    (item: Coin) => {
+      setCoin(item);
+      push("coin-detail");
+    },
+    [push],
+  );
+
   const openLedgerDetail = useCallback(
     (item: FiatLedgerItem) => {
       setLedgerItem(item);
@@ -238,18 +295,22 @@ export default function App() {
         return <Receive onDone={pop} />;
       case "swap":
         return <Swap onDone={pop} />;
+      case "insight":
+        return <Insight onDone={pop} snapshot={insightSnapshot} />;
       case "topup":
         return <Topup onDone={pop} />;
       case "passkey":
         return <Passkey onDone={pop} />;
-      case "profile":
+      case "settings":
         return (
-          <Profile
+          <Settings
+            goChains={() => push("chains")}
+            goPasskeys={openPasskey}
+            goSessions={() => push("sessions")}
+            goConnected={() => push("connected")}
+            goAppConnections={() => push("app-connections")}
             onDone={pop}
             onLogout={logout}
-            goEditProfile={() => push("edit-profile")}
-            onSwitched={switchDone}
-            onAddAccount={() => setScreen("login")}
           />
         );
       case "edit-profile":
@@ -270,8 +331,14 @@ export default function App() {
         ) : (
           <NullOverlayFallback label="Activity detail" onClose={pop} />
         );
-      case "fiat-account":
-        return <FiatAccount onDone={pop} goSend={() => push("fiat-transfer")} goTopup={() => push("topup")} />;
+      case "coin-detail":
+        // Same rule as every detail push: a missing payload never strands a
+        // bare overlay — fallback with a working Close that pops the stack.
+        return coin ? (
+          <CoinDetail coin={coin} onDone={pop} />
+        ) : (
+          <NullOverlayFallback label="Coin detail" onClose={pop} />
+        );
       case "fiat-detail":
         return fiatItem ? (
           <FiatDetail item={fiatItem} onDone={pop} />
@@ -366,11 +433,15 @@ export default function App() {
             loginContext={loginContext}
             stepUp={session.stepUp}
           />
+        ) : screen === "consent" ? (
+          // MCP client consent: full-bleed like login, because the visitor may
+          // have arrived with no session and must authenticate first.
+          <Consent />
         ) : (
           <AppColumn
             top={
               isTabRoot && !wide ? (
-                <TopBar onProfile={() => push("profile")} onSwitched={switchDone} refreshKey={`${screen}-${epoch}`} />
+                <TopBar onAddProvider={() => push("connected")} showSource={screen === "home"} />
               ) : undefined
             }
             side={
@@ -379,21 +450,14 @@ export default function App() {
                   current={screen}
                   go={goTab}
                   variant={three ? "rail" : "auto"}
-                  footer={
-                    three ? undefined : (
-                      <ProfileSlot
-                        onProfile={() => push("profile")}
-                        onSwitched={switchDone}
-                        refreshKey={`${screen}-${epoch}`}
-                      />
-                    )
-                  }
+                  refreshKey={`${screen}-${epoch}`}
+                  onSwitched={switchDone}
                 />
               ) : undefined
             }
             info={
               isTabRoot && three ? (
-                <InfoRail onProfile={() => push("profile")} onSwitched={switchDone} refreshKey={`${screen}-${epoch}`} />
+                <InfoRail onProfile={() => goTab("profile")} onSwitched={switchDone} refreshKey={`${screen}-${epoch}`} />
               ) : undefined
             }
             overlay={isTabRoot ? renderOverlay() : undefined}
@@ -411,25 +475,34 @@ export default function App() {
                   goSend={() => push("send")}
                   goReceive={() => push("receive")}
                   goSwap={() => push("swap")}
-                  goBuy={() => push("topup")}
-                  goTransfer={() => push("fiat-transfer")}
-                  goRupiah={() => push("fiat-account")}
+                  goInsight={() => push("insight")}
+                  onSnapshot={setInsightSnapshot}
                   goPasskeys={openPasskey}
+                  goAddProvider={() => push("connected")}
+                  onOpenCoin={openCoin}
+                  pendingCoinSlug={pendingCoinSlug}
+                  onCoinOpened={() => setPendingCoinSlug(null)}
+                />
+              )}
+              {screen === "money" && (
+                <Money
+                  goSend={() => push("fiat-transfer")}
+                  goTopup={() => push("topup")}
+                  onSelectFiat={openFiatDetail}
+                  onSelectLedger={openLedgerDetail}
                 />
               )}
               {screen === "activity" && (
                 <Activity onSelect={openActivityDetail} onSelectFiat={openFiatDetail} onSelectLedger={openLedgerDetail} />
               )}
-              {screen === "settings" && (
-                <Settings
-                  goChains={() => push("chains")}
-                  goPasskeys={openPasskey}
-                  goSessions={() => push("sessions")}
-                  goConnected={() => push("connected")}
-                  goAppConnections={() => push("app-connections")}
-                  onDone={() => goTab("home")}
+              {screen === "agents" && <Agents />}
+              {screen === "profile" && (
+                <Profile
                   onLogout={logout}
-                  tabRoot
+                  goEditProfile={() => push("edit-profile")}
+                  goSettings={() => push("settings")}
+                  onSwitched={switchDone}
+                  onAddAccount={() => setScreen("login")}
                 />
               )}
               {screen === "provisioning" && <Provisioning onContinue={() => goTab("home")} />}

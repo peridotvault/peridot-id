@@ -55,7 +55,7 @@ export function SigningScreen({
         )}
       </div>
       {origin ? <AppOriginBadge origin={origin} /> : null}
-      <h1 className="text-center font-sans text-xl font-semibold text-foreground">{heading}</h1>
+      <h1 className="text-center text-xl font-semibold text-foreground">{heading}</h1>
       {pending ? (
         // II's redirect view credits the provider here instead of a subtitle,
         // so the app's origin badge above stays the only domain on screen.

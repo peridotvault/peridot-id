@@ -19,6 +19,7 @@ import { formatFeeAmount, shortfallBaseUnits, shortfallMessage, type NormalizedF
 import { formatCountdown, useQuoteCountdown } from "../hooks/useQuoteCountdown";
 import { AmountRow } from "../../../shared/components/ui/AmountRow";
 import { Label } from "../../../shared/components/ui/Label";
+import { Card } from "../../../shared/components/ui/Card";
 
 export function FeePanel({
   quote,
@@ -55,7 +56,7 @@ export function FeePanel({
     quote.protocolFeeBps != null ? `Service fee (${quote.protocolFeeBps / 100}%)` : "Service fee";
 
   return (
-    <div className="flex flex-col gap-2 rounded-lg border border-line bg-card px-4 py-3">
+    <Card className="flex flex-col gap-2 px-4 py-3">
       <Label>Fee quote</Label>
       <div className="flex flex-col gap-1">
         <AmountRow label="Network fee" value={fmt(quote.networkFee)} />
@@ -91,6 +92,6 @@ export function FeePanel({
           })}
         </p>
       )}
-    </div>
+    </Card>
   );
 }

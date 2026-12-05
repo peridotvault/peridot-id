@@ -57,7 +57,7 @@ export function BottomSheet({
       />
       <div
         className={cn(
-          "flex flex-col absolute left-0 right-0 mx-auto max-h-[75%] w-full max-w-[576px] gap-3 overflow-y-auto bg-surface p-5",
+          "flex flex-col absolute left-0 right-0 mx-auto max-h-[75%] w-full max-w-[576px] gap-3 overflow-y-auto bg-background p-5",
           center
             ? "top-1/2 -translate-y-1/2 rounded-xl border border-border"
             : "bottom-0 self-center rounded-t-xl border-t border-border pb-7",

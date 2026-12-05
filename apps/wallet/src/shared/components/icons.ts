@@ -9,6 +9,8 @@ export {
   ArrowRight,
   ArrowUpRight,
   Banknote,
+  Bot,
+  ChartLine,
   Check,
   ChevronDown,
   ChevronRight,

@@ -18,7 +18,7 @@ export function AppLogo({
 
   return (
     <div
-      className={`flex ${size === "md" ? "h-20 w-20" : "h-10 w-10"} shrink-0 items-center justify-center overflow-hidden rounded-xl border border-line bg-surface`}
+      className={`flex ${size === "md" ? "h-20 w-20" : "h-10 w-10"} shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border bg-card`}
     >
       {src ? (
         <img

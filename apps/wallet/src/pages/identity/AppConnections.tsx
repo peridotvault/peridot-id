@@ -80,12 +80,12 @@ export function AppConnections({ onDone }: { onDone: () => void }) {
       <Section>
         {justRevoked && <span className="block px-6 py-3 font-sans text-sm text-success">Site disconnected.</span>}
 
-        <div className="flex flex-col divide-y divide-line">
+        <div className="flex flex-col">
           {grants.map((g) => {
             const host = hostOf(g.origin);
             const label = g.name ?? host;
             return (
-              <ListRow key={g.id} hairline={false}>
+              <ListRow key={g.id}>
                 <RowTile>
                   <Link2 size={16} className="text-foreground" />
                 </RowTile>

@@ -26,7 +26,7 @@ export function AuthHeading({
   return (
     <div className="flex flex-col items-center gap-2">
       {origin ? <AppOriginBadge origin={origin} /> : null}
-      <h1 className={`${pos} font-sans text-xl font-semibold text-foreground`}>{title}</h1>
+      <h1 className={`${pos} text-xl font-semibold text-foreground`}>{title}</h1>
       {subtitle ? (
         <span className={`${pos} font-sans text-sm text-paragraph`}>{subtitle}</span>
       ) : null}

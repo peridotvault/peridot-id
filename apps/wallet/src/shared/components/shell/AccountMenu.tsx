@@ -51,16 +51,17 @@ export function AccountMenu({
         return (
         <Pressable
           key={a.pid}
+          className="w-full text-left"
           onPress={() => onSelect(a.pid)}
           disabled={busy || !eligible}
           accessibilityRole="menuitem"
           accessibilityLabel={eligible ? `Switch to ${a.pid}` : `${a.pid} cannot sign in to this app`}
         >
-          <div className={`flex w-full items-center gap-3 rounded-md p-2 hover:bg-muted/40 ${eligible ? "" : "opacity-50"}`}>
+          <div className={`flex w-full items-center gap-3 rounded-md p-2 hover:bg-hover ${eligible ? "" : "opacity-50"}`}>
             {a.avatarUrl ? (
               <img src={a.avatarUrl} alt="" className="h-8 w-8 rounded-md border border-line" />
             ) : (
-              <div className="flex h-8 w-8 items-center justify-center rounded-md border border-line bg-muted" aria-hidden="true">
+              <div className="flex h-8 w-8 items-center justify-center rounded-md border border-line bg-elevated" aria-hidden="true">
                 <span className="font-sans text-sm text-foreground">{(a.displayName ?? a.pid).slice(0, 1).toUpperCase()}</span>
               </div>
             )}
@@ -78,16 +79,16 @@ export function AccountMenu({
       })}
 
       {onProfile && (
-        <Pressable onPress={onProfile} accessibilityRole="menuitem" accessibilityLabel="Profile">
-          <div className="flex w-full items-center gap-3 rounded-md p-2 hover:bg-muted/40">
+        <Pressable className="w-full text-left" onPress={onProfile} accessibilityRole="menuitem" accessibilityLabel="Profile">
+          <div className="flex w-full items-center gap-3 rounded-md p-2 hover:bg-hover">
             <User size={16} className="text-muted-foreground" aria-hidden="true" />
             <span className="font-sans text-sm text-foreground">Profile</span>
           </div>
         </Pressable>
       )}
       {onAdd && (
-        <Pressable onPress={onAdd} disabled={busy} accessibilityRole="menuitem" accessibilityLabel="Add account">
-          <div className="flex w-full items-center gap-3 rounded-md p-2 hover:bg-muted/40">
+        <Pressable className="w-full text-left" onPress={onAdd} disabled={busy} accessibilityRole="menuitem" accessibilityLabel="Add account">
+          <div className="flex w-full items-center gap-3 rounded-md p-2 hover:bg-hover">
             <Plus size={16} className="text-muted-foreground" aria-hidden="true" />
             <span className="font-sans text-sm text-foreground">Add account</span>
           </div>

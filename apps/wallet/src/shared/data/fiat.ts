@@ -50,9 +50,9 @@ export function sumIdr(a: string, b: string): string {
   return (BigInt(a || "0") + BigInt(b || "0")).toString();
 }
 
-/** Whole-IDR units → display ("100000" → "Rp100.000"). */
+/** Whole-IDR units → display ("100000" → "100.000 IDR"). */
 export function fmtIdr(units: string): string {
-  return `Rp${Number(units).toLocaleString("id-ID")}`;
+  return `${Number(units).toLocaleString("id-ID")} IDR`;
 }
 
 /** One combined fee line: quoted transfer fee, else PeridotID + gateway sum. */

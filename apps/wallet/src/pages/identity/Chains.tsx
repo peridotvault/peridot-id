@@ -9,6 +9,7 @@ import { isChainSelected } from "../../shared/data/selectedChains";
 import { useNetworkMode } from "../../shared/hooks/useNetworkMode";
 import { useSelectedChains } from "../../shared/hooks/useSelectedChains";
 import { play } from "../../shared/sfx/player";
+import { Card } from "../../shared/components/ui/Card";
 
 // Chain selection (ANT-625 FR1): master All-chains row + one row per registry
 // chain. Lives on its own page — Settings keeps a single "Chains" row in the
@@ -55,7 +56,7 @@ export function Chains({ onDone }: { onDone: () => void }) {
 
       <Section>
         <div className="px-6 pb-4 pt-2">
-          <div className="divide-y divide-line overflow-hidden rounded-lg border border-border bg-background">
+          <Card className="overflow-hidden">
             <ToggleRow
               icon={FlaskConical}
               label="Testnet"
@@ -64,7 +65,7 @@ export function Chains({ onDone }: { onDone: () => void }) {
               onPress={toggleNetwork}
               className="px-4"
             />
-          </div>
+          </Card>
 
           <p className="mt-4 font-sans text-xs text-muted-foreground">
             {sel.selection.mode === "all"
@@ -76,7 +77,7 @@ export function Chains({ onDone }: { onDone: () => void }) {
             <p role="status" className="mt-2 font-sans text-sm text-muted-foreground">{sel.notice}</p>
           )}
 
-          <div className="mt-3 divide-y divide-line overflow-hidden rounded-lg border border-border bg-background">
+          <Card className="mt-3 overflow-hidden">
             <ToggleRow
               icon={LayoutGrid}
               label="All chains"
@@ -90,6 +91,7 @@ export function Chains({ onDone }: { onDone: () => void }) {
               <ToggleRow
                 key={`${c.namespace}:${c.reference}`}
                 icon={LayoutGrid}
+                logoUrl={c.logoUrl}
                 label={c.name}
                 hint={`${c.namespace}:${c.reference.slice(0, 8)}${c.reference.length > 8 ? "…" : ""}`}
                 testnet={c.isTestnet}
@@ -101,7 +103,7 @@ export function Chains({ onDone }: { onDone: () => void }) {
                 className="px-4"
               />
             ))}
-          </div>
+          </Card>
 
           {sel.chainsError && (
             <div className="mt-2">

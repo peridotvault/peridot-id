@@ -149,7 +149,7 @@ function ActivityHeader({
       <div className="flex items-center justify-between">
         <h1 className="text-xl font-semibold text-foreground">Activity</h1>
         <Pressable onPress={onRefresh} disabled={busy} accessibilityLabel="Refresh activity">
-          <div className="flex h-9 w-9 items-center justify-center rounded-md border border-border bg-surface">
+          <div className="flex h-9 w-9 items-center justify-center rounded-md border border-border bg-elevated">
             <RefreshCw size={16} className="text-foreground" />
           </div>
         </Pressable>
@@ -167,10 +167,11 @@ function ActivityHeader({
 function TabButton({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
   return (
     <Pressable
+      className="w-full text-left"
       onPress={onPress}
       accessibilityState={{ selected: active }}
     >
-      <Cell className={`flex w-full items-center justify-center rounded-md py-2.5 ${active ? "bg-secondary" : "bg-background hover:bg-surface"}`}>
+      <Cell className={`flex w-full items-center justify-center rounded-md py-2.5 ${active ? "bg-secondary" : "hover:bg-hover"}`}>
         <span className={`font-sans text-sm font-medium ${active ? "text-foreground" : "text-muted-foreground"}`}>{label}</span>
       </Cell>
     </Pressable>

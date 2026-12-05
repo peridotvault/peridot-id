@@ -11,7 +11,7 @@ src/
   App.tsx             # shell/composer — wires pages registry + providers + TabBar
   pages/
     route.tsx         # root registry: one entry per screen (imports ./<domain>/<Page>)
-    <domain>/         # auth|home|chain|fiat|activity|identity|embed — page files
+    <domain>/         # auth|home|agents|chain|fiat|activity|identity|embed — page files
                       # plus that group's route.tsx (registry for the group).
                       # Flat: no deeper subfolders. Route-private helpers live
                       # in-file. Never screen→screen imports.
@@ -24,6 +24,7 @@ src/
                       # currency.ts (IDR/USD pref + CoinGecko), fiat.ts
                       # (FiatItem/FiatLedgerItem + labels + sumIdr),
                       # format.ts (fmtDate feed helper, used by 2 feats),
+                      # numberInput.ts (grouped amount format/parse),
                       # networkMode.ts (testnet store; view: hooks/useNetworkMode)
     app/              # AppContext.tsx (SDK provider + usePeridot()),
                       # config.ts (mainnet/testnet API bases + boot mode),
@@ -33,11 +34,13 @@ src/
                       # (openExternalUrl, guards via safeUrl.ts), safeUrl.ts
     components/
       ui/             # generic primitives: Pressable, UIButton, TextField,
+                      # NumberField (grouped amount input),
+                      # Sparkline (price/value chart, Home + coin detail),
                       # Modal, BottomSheet, ScrollArea, BackButton,
                       # PushHeader, AsciiRidges(*), Section/SectionHead,
                       # CellGrid, BrandMark
       shell/          # app chrome: TabBar (bottom|sidebar|rail), TopBar,
-                      # BrandTop, ProfileButton, HomeHeader, InfoRail,
+                      # BrandTop, ProfileButton, InfoRail,
                       # AppColumn, LoadingScreen, AccountSwitcherModal
       icons.ts        # lucide barrel (deep per-icon imports only)
     hooks/            # session bootstrap/sync, startup gate, networkMode
@@ -83,10 +86,12 @@ no `feat/activity`)
 - `auth`: Login, Provisioning, Approve
 - `home`: Home (dashboard aggregate; all route-private code in-file)
 - `chain`: Send, Receive, Swap, Activation
-- `fiat`: Topup, FiatTransfer, FiatDetail, FiatLedgerDetail, FiatAccount
+- `fiat`: Money (tab root: IDR balance, actions, ledger feed), Topup,
+  FiatTransfer, FiatDetail, FiatLedgerDetail
 - `activity`: Activity, ActivityDetail
 - `identity`: Profile, EditProfile, ConnectedAccounts, Passkey,
   Sessions, AppConnections, Settings (profile+settings+security merged)
+- `agents`: Agents (tab root: Agent ID attachment + MCP client connections)
 - `embed`: EmbedConnect (iframe entry, shell-routed — not in tab nav)
 
 ## Guards (CI, `rg`-style like the other repo guards)
@@ -121,6 +126,49 @@ done
   (`feat/auth/utils/knownPrograms.ts`) BEFORE any passkey ceremony.
   New direct `execute` calls without the gate are a spec violation.
 
+## Surfaces (one contract, no drift)
+
+`brand.md` § "Surfaces and shape" owns the table; this is the enforceable part.
+
+- Page `bg-background` (#151515) · panel `bg-card` (#1e1e1e) +
+  `border-border` + `rounded-lg` · overlay `bg-popover` + `border-border` +
+  `rounded-xl` · control `bg-elevated` (#252525) + `border-border` +
+  `rounded-md`. That ramp is the peridotbase landing one — do not invent a
+  fifth step.
+- New panels use `shared/components/ui/Card.tsx` (`<Card>` or `CARD_CLASS` when
+  the class list is composed as a string). Never hand-roll a panel.
+- Buttons: `outline` transparent + `border-border` + `hover:bg-hover`,
+  `primary` ink `bg-primary`/`text-primary-foreground` (hover `/80`), `danger`
+  `bg-danger/10`. Only the primary action is filled; green is a state accent
+  (ring, active marker, success, data lines), never a button fill.
+- Rails separate sections only: `Section` (`shared/components/ui/Section.tsx`)
+  owns `border-t border-line`. Inside a section there are no row lines —
+  `ListRow` has no hairline prop, `DetailRow`/cards add no `border-t`/
+  `divide-y`. The one exception is the coin detail tree rail (a 1px branch
+  per leg in column 1, no rounded corner) because those rows are children of
+  one token.
+  Guard: `rg -n "divide-y|hairline" apps/wallet/src` must print
+  nothing.
+- `bg-surface` is retired (duplicate of `bg-card`). One hover fill only:
+  `hover:bg-hover` (`--color-hover` #ffffff12). `bg-muted` is never a fill;
+  selected states are `bg-elevated`.
+- Guard: `rg -n "bg-surface|hover:bg-muted" apps/wallet/src` must print
+  nothing, and no bordered container may be filled with `bg-background`.
+
+## Number inputs (one rule)
+
+Every field that takes an amount is `shared/components/ui/NumberField.tsx` —
+never a raw `TextField` with `keyboardType="numeric"`. It groups thousands while
+the user types (`1,234,567.89`; comma groups, dot is the decimal) and hands back
+the same grouped string; read the number with `parseAmountInput()` from
+`shared/data/numberInput.ts`. IDR/whole-unit fields pass `decimals={0}`. Text
+fields (address, note, email, OTP) stay `TextField`.
+
+- Topup keeps its own `digitsOnly`/`groupDigits` (id-ID dot grouping, integer
+  Checkout amounts) — migrating it to `NumberField` is the one open exception.
+- Guard-worthy: a new numeric input that bypasses `NumberField` is a spec
+  violation; the formatter has tests in `test/numberInput.test.mjs`.
+
 ## Done (Phase 1)
 
 - `feat/chain/hooks/useActivationGate.ts` — single activation gate
@@ -137,7 +185,7 @@ done
 - Home → `pages/home/Home.tsx` (route assembly: `useHomeData`, `calcTotal`,
   `TotalBalanceSection`, `QuickActions`, `SendChoiceModal` in-file — no
   single feat owns them) over `feat/chain/{utils/coins,components/AssetSection}`
-  + `feat/fiat/components/FiatAccountActions` (tap DOKU card → Rupiah page).
+  + `feat/fiat/components/FiatAccountActions` (now on the Money tab).
 - Activity → `pages/activity/Activity.tsx` composes `feat/chain/hooks/useChainHistory`
   + `feat/fiat/hooks/useFiatHistory` (merge + tab header inline — composition
   is the page's job) over `feat/chain/components/ChainRow` and
@@ -199,9 +247,13 @@ done
   that must sit inside a custom container (login email row) opts out with
   `border-0 bg-transparent p-0`.
 - Mapping used everywhere: hint `text-xs text-muted-foreground`, error
-  `text-sm text-danger`, label `text-xs font-medium uppercase tracking-[0.6px]
-  text-muted-foreground`, title `text-xl font-semibold`, mono `font-mono
-  text-sm`. No arbitrary `text-[13px]`; radius stays md/lg/xl per control.
+  `text-sm text-danger`, label `text-xs font-medium text-muted-foreground`,
+  section title `<SectionTitle>` (`text-base font-semibold`, `h2`), screen
+  title `text-xl font-semibold`, mono `font-mono text-sm`. No arbitrary
+  `text-[13px]`; radius stays md/lg/xl per control.
+- Never uppercase: no `uppercase` utility and no CAPS copy (acronyms keep
+  their own case). Guard: `rg -n "uppercase" apps/wallet/src` must print
+  nothing.
 - Inline `style` survives only for things classes cannot express: Pressable
   `flexDirection` (its base inline style is `column`), dynamic tints
   (`color + "22"`), computed widths (level bar), QR colors, disabled opacity.

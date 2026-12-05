@@ -1,37 +1,39 @@
 import { StyleSheet } from "./stylesheet";
 
-// PeridotID brand theme — mirrors the PeridotVault marketing system (brand.md):
-// peridot green on near-black, Space Grotesk, square corners.
+// PeridotID brand theme — mirrors the peridotbase landing dark ramp
+// (apps/peridotbase/apps/web/src/shared/styles/marketing.css): ink + neutral
+// grey surfaces, peridot green as a state accent only.
 
 export const theme = {
   colors: {
-    background: "#0d0f0e",
-    surface: "#060807",
-    card: "#060807",
-    cardForeground: "#e0e4e4",
-    popover: "#060807",
-    popoverForeground: "#e0e4e4",
-    muted: "#363636",
-    elevated: "#1b1e1c",
-    border: "#ffffff28",
-    input: "#ffffff28",
-    line: "#ffffff14",
-    foreground: "#e0e4e4",
-    paragraph: "#b5b5b5",
+    background: "#151515",
+    surface: "#1e1e1e",
+    card: "#1e1e1e",
+    cardForeground: "#ededed",
+    popover: "#1e1e1e",
+    popoverForeground: "#ededed",
+    muted: "#252525",
+    elevated: "#252525",
+    hover: "#ffffff12",
+    border: "#ffffff1a",
+    input: "#ffffff1a",
+    line: "#ffffff12",
+    foreground: "#ededed",
+    paragraph: "#a0a0a0",
     label: "#ffffff60",
-    mutedForeground: "#a3a3a3",
-    primary: "#349b65",
-    primaryForeground: "#0a0c0b",
-    secondary: "#349b6650",
-    secondaryForeground: "#e0e4e4",
-    accent: "#87ee83",
-    accentForeground: "#0a0c0b",
-    ring: "#87ee83",
+    mutedForeground: "#a0a0a0",
+    primary: "#ededed",
+    primaryForeground: "#1c1c1c",
+    secondary: "#252525",
+    secondaryForeground: "#ededed",
+    accent: "#87e08b",
+    accentForeground: "#151515",
+    ring: "#87e08b",
     danger: "#ff5f57",
     dangerTint: "#2a1413",
     destructive: "#ff5f57",
-    destructiveForeground: "#0d0f0e",
-    success: "#87ee83",
+    destructiveForeground: "#151515",
+    success: "#87e08b",
   },
   spacing: 16,
   // Radius lives in tokens.css (`--radius-sm|md|lg|xl` = 6/8/10/14), the
@@ -44,12 +46,14 @@ export const theme = {
   fonts: {
     // Single variable families (Google Fonts <link> in index.html) — weight
     // comes from fontWeight at each call site, not the family name.
-    sans: "'Space Grotesk', system-ui, -apple-system, sans-serif",
-    sansMedium: "'Space Grotesk', system-ui, -apple-system, sans-serif",
-    sansSemiBold: "'Space Grotesk', system-ui, -apple-system, sans-serif",
-    sansBold: "'Space Grotesk', system-ui, -apple-system, sans-serif",
-    // Money and other changing figures — tabular by nature.
-    mono: "'JetBrains Mono', ui-monospace, monospace",
+    sans: "'Manrope', system-ui, -apple-system, sans-serif",
+    sansMedium: "'Manrope', system-ui, -apple-system, sans-serif",
+    sansSemiBold: "'Manrope', system-ui, -apple-system, sans-serif",
+    sansBold: "'Manrope', system-ui, -apple-system, sans-serif",
+    // Landing rule: Host Grotesk carries h1/h2 only, never body copy.
+    display: "'Host Grotesk', 'Manrope', system-ui, sans-serif",
+    // Money and other changing figures — monospace by nature.
+    mono: "'Source Code Pro', ui-monospace, monospace",
   },
 };
 

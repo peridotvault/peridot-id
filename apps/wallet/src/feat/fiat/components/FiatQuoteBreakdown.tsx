@@ -38,6 +38,7 @@ export function FiatQuoteBreakdown({
             {quote.paymentMethods.map((m) => (
               <Pressable
                 key={m.key}
+                className="w-full text-left"
                 onPress={() => onMethod(m.key)}
                 accessibilityLabel={`Pay with ${m.label}`}
               >

@@ -105,7 +105,7 @@ export function PopupReview({
       {details}
 
       {summary && (
-        <div className="flex flex-col gap-1 border-t border-line pt-3">
+        <div className="flex flex-col gap-1 pt-3">
           <span className="font-sans text-xs font-medium text-muted-foreground">Requested action</span>
           <p className="line-clamp-3 select-text break-words font-mono text-xs text-paragraph">{summary}</p>
           {longSummary && (
@@ -120,7 +120,7 @@ export function PopupReview({
       )}
 
       {unknown && (
-        <div className="flex flex-col gap-1 border-t border-line pt-3">
+        <div className="flex flex-col gap-1 pt-3">
           <span className="font-sans text-xs font-medium text-muted-foreground">Unknown program</span>
           <span className="select-text break-all font-mono text-xs text-paragraph">{unknown.description.target}</span>
           <Pressable onPress={copyTarget} accessibilityRole="button" accessibilityLabel="Copy program address">
@@ -151,7 +151,7 @@ export function PopupReview({
       )}
 
       {invalid && (
-        <div role="alert" className="flex flex-col gap-1 border-t border-line pt-3">
+        <div role="alert" className="flex flex-col gap-1 pt-3">
           <p className="text-sm text-danger">Cannot approve this request</p>
           <p className="font-sans text-xs text-paragraph">{invalid.reason}</p>
         </div>

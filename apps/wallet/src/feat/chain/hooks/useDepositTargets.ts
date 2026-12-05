@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { ApiError, ChainAccount } from "@peridotvault/pid-types";
+import type { ApiError, ChainAccount, LinkedWallet } from "@peridotvault/pid-types";
 import type { PeridotClient } from "@peridotvault/pid-sdk-js";
 import { buildDepositTargets } from "../utils/depositTargets";
 import { ensureChainRows } from "../utils/chainRows";
@@ -34,6 +34,9 @@ import {
 // the dashboard after this wallet was provisioned only gets its row then.
 export function useDepositTargets(peridot: PeridotClient) {
   const [accounts, setAccounts] = useState<ChainAccount[]>([]);
+  // Linked external wallets: their own addresses receive on every network,
+  // mainnet included (no PeridotID contract needed).
+  const [wallets, setWallets] = useState<LinkedWallet[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const mode = useSyncExternalStore(subscribeNetworkMode, getNetworkMode, getNetworkMode);
@@ -55,7 +58,11 @@ export function useDepositTargets(peridot: PeridotClient) {
     setLoading(true);
     setError(null);
     try {
-      const acc = await ensureChainRows(peridot);
+      const [acc, linked] = await Promise.all([
+        ensureChainRows(peridot),
+        peridot.auth.wallets().catch(() => []),
+      ]);
+      setWallets(Array.isArray(linked) ? linked : []);
       if ("statusCode" in acc) {
         const e = acc as ApiError;
         setAccounts([]);
@@ -104,9 +111,9 @@ export function useDepositTargets(peridot: PeridotClient) {
     const visible = solanaAvailable
       ? accounts
       : accounts.filter((a) => a.chainNamespace !== "solana");
-    return buildDepositTargets(visible, getCachedChains() ?? []);
+    return buildDepositTargets(visible, getCachedChains() ?? [], wallets);
     // chainsVersion is a render trigger: getCachedChains() is not reactive.
-  }, [accounts, solanaAvailable, chainsVersion]);
+  }, [accounts, wallets, solanaAvailable, chainsVersion]);
 
   return { targets, reload: load, loading, error };
 }

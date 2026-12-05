@@ -607,7 +607,7 @@ export const AsciiRidgesGL: React.FC<AsciiRidgesProps> = (props) => {
           bottom: 0,
           pointerEvents: "none",
           background:
-            "linear-gradient(to bottom, #0d0f0e 0%, transparent 25%, transparent 80%, #0d0f0e 100%)",
+            "linear-gradient(to bottom, #151515 0%, transparent 25%, transparent 80%, #151515 100%)",
         }}
       />
     </div>
@@ -858,7 +858,7 @@ const AsciiRidges2D: React.FC<AsciiRidgesProps> = (props) => {
           bottom: 0,
           pointerEvents: "none",
           background:
-            "linear-gradient(to bottom, #0d0f0e 0%, transparent 25%, transparent 80%, #0d0f0e 100%)",
+            "linear-gradient(to bottom, #151515 0%, transparent 25%, transparent 80%, #151515 100%)",
         }}
       />
     </div>

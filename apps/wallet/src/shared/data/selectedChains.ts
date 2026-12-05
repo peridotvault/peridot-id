@@ -424,9 +424,17 @@ export function toggleChainSelection(
 
 /** UI entry point: sanitize against last-known rows, apply the toggle, and
  *  surface guard notices. Unknown-row toggles refresh the list first (the
- *  hook passes the configured API origin). Returns true when written. */
-export function applyChainToggle(namespace: string, reference: string, configuredBaseUrl?: string): boolean {
-  const registry = cachedChains ?? [];
+ *  hook passes the configured API origin).
+ *
+ *  `registry` lets the caller scope the list (the hook passes the rows of the
+ *  active network): a mainnet toggle then never writes test refs into the
+ *  custom set. Returns true when written. */
+export function applyChainToggle(
+  namespace: string,
+  reference: string,
+  configuredBaseUrl?: string,
+  registry: Chain[] = cachedChains ?? [],
+): boolean {
   const { selection: clean } = sanitizeSelection(mem, registry);
   const { selection, notice: guardNotice, changed } = toggleChainSelection(clean, registry, namespace, reference);
   if (!changed) {

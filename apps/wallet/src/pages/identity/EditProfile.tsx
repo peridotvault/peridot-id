@@ -65,14 +65,14 @@ export function EditProfile({ onDone }: { onDone: () => void }) {
         {profile?.avatarUrl ? (
           <img src={profile.avatarUrl} alt="" className="h-16 w-16 self-center rounded-md border border-line"  />
         ) : (
-          <div className="flex h-16 w-16 items-center justify-center self-center rounded-md border border-line bg-surface" aria-label="No profile photo">
+          <div className="flex h-16 w-16 items-center justify-center self-center rounded-md border border-line bg-card" aria-label="No profile photo">
             <span aria-hidden="true" className="font-sans text-3xl text-foreground">{(profile?.displayName ?? "?").slice(0, 1).toUpperCase()}</span>
           </div>
         )}
 
         {pid ? <span className="mt-3 block text-center font-sans text-sm text-muted-foreground">@{pid} · permanent, cannot be changed</span> : null}
 
-        <div className="mt-4 flex flex-col gap-1.5 border-t border-line pt-4">
+        <div className="mt-4 flex flex-col gap-1.5 pt-4">
           <Label>Display Name</Label>
           <TextField className="[--placeholder:var(--color-muted-foreground)]" value={displayName} onChangeText={setDisplayName} placeholder="Display name"  />
         </div>

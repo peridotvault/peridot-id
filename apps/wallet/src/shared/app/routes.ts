@@ -6,7 +6,12 @@ import type { Screen } from "../hooks/useSessionBootstrap";
 // carry, so a cold load of one lands on its list instead.
 const PATH: Record<Screen, string> = {
   login: "/",
+  consent: "/consent",
   home: "/",
+  "coin-detail": "/",
+  insight: "/insight",
+  money: "/money",
+  agents: "/agents",
   provisioning: "/setup",
   send: "/send",
   receive: "/receive",
@@ -14,10 +19,9 @@ const PATH: Record<Screen, string> = {
   topup: "/topup",
   activity: "/activity",
   "activity-detail": "/activity",
-  "fiat-account": "/rupiah",
-  "fiat-detail": "/rupiah",
-  "fiat-ledger-detail": "/rupiah",
-  "fiat-transfer": "/rupiah/send",
+  "fiat-detail": "/money",
+  "fiat-ledger-detail": "/money",
+  "fiat-transfer": "/money/send",
   passkey: "/passkeys",
   chains: "/chains",
   settings: "/settings",
@@ -32,23 +36,47 @@ const PATH: Record<Screen, string> = {
 // order would decide the winner). Unknown paths return null, never a guess.
 const SCREEN_BY_PATH: Record<string, Screen> = {
   "/": "home",
+  "/money": "money",
+  "/agents": "agents",
+  "/consent": "consent",
   "/setup": "provisioning",
   "/send": "send",
   "/receive": "receive",
   "/swap": "swap",
   "/topup": "topup",
   "/activity": "activity",
-  "/rupiah": "fiat-account",
-  "/rupiah/send": "fiat-transfer",
+  "/insight": "insight",
+  "/rupiah": "money",
+  "/money/send": "fiat-transfer",
   "/passkeys": "passkey",
   "/chains": "chains",
-  "/settings": "settings",
+  "/settings": "profile",
   "/profile": "profile",
   "/profile/edit": "edit-profile",
   "/sessions": "sessions",
   "/connected": "connected",
   "/apps": "app-connections",
 };
+
+// Coin detail carries the coin's slug in the address (/token/ethereum), so the
+// link is shareable and reads as the token, not its source. The shell parses it
+// back on load and on Back.
+const COIN_PATH = "/token/";
+
+/** Address of a coin detail screen. */
+export function coinPath(slug: string): string {
+  return COIN_PATH + encodeURIComponent(slug);
+}
+
+/** Coin slug of a /token/<slug> address, or null when the path is not one. */
+export function coinSlugOf(pathname: string): string | null {
+  if (!pathname.startsWith(COIN_PATH)) return null;
+  try {
+    return decodeURIComponent(pathname.slice(COIN_PATH.length).replace(/\/+$/, "")).toLowerCase() || null;
+  } catch {
+    return null; // malformed escape: treat as no coin, never throw
+  }
+}
 
 /** URL for a screen (shared paths collapse to the same address). */
 export function pathOf(screen: Screen): string {

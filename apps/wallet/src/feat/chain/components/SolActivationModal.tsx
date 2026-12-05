@@ -7,6 +7,8 @@ import { ActivationFee } from "./ActivationFee";
 import type { useActivationGate } from "../hooks/useActivationGate";
 import type { DepositTarget } from "../utils/depositTargets";
 import { isSolanaAvailable, subscribeNetworkMode } from "../../../shared/data/networkMode";
+import { formatFixed } from "../../../shared/data/currency";
+import { Card } from "../../../shared/components/ui/Card";
 
 type Gate = ReturnType<typeof useActivationGate>;
 
@@ -38,7 +40,7 @@ export function SolActivationModal({
   return (
     <Modal visible={target !== null} transparent animationType="fade" onRequestClose={onClose}>
       <div className="flex flex-col flex-1 items-center justify-center bg-black/70 p-6">
-        <div className="flex flex-col w-full max-w-[360px] gap-3 rounded-xl border border-border bg-surface p-5">
+        <Card className="flex flex-col w-full max-w-[360px] gap-3 p-5">
           <span className="font-sans text-base font-semibold">{target?.label}</span>
           {target && (
             <div className="flex flex-col mb-2 self-center bg-foreground p-3">
@@ -48,13 +50,13 @@ export function SolActivationModal({
           <span className="select-text font-mono text-sm text-foreground">{target?.address}</span>
           {!gate.isActive && (
             <span className={gate.balanceSol < gate.requiredSol ? "font-sans text-xs text-danger" : "text-xs text-muted-foreground"}>
-              Balance: {gate.balanceSol.toFixed(4)} SOL{gate.balanceSol < gate.requiredSol ? ` — top up to at least ${gate.requiredSol.toFixed(4)} SOL` : ""}.
+              Balance: {formatFixed(gate.balanceSol, 4)} SOL{gate.balanceSol < gate.requiredSol ? ` — top up to at least ${formatFixed(gate.requiredSol, 4)} SOL` : ""}.
             </span>
           )}
           {!gate.isActive && !gate.ready && (
             <p className="text-xs text-muted-foreground">
               {gate.st === "insufficient"
-                ? `Need at least ${gate.requiredSol.toFixed(4)} SOL to cover the first-send setup (you have ${gate.balanceSol.toFixed(4)}).`
+                ? `Need at least ${formatFixed(gate.requiredSol, 4)} SOL to cover the first-send setup (you have ${formatFixed(gate.balanceSol, 4)}).`
                 : gate.st === "activating"
                   ? "Setting up on-chain…"
                   : "Send SOL to this address first."}
@@ -75,7 +77,7 @@ export function SolActivationModal({
             onPress={() => target && onCopy(target.key, target.address)}
           />
           <UIButton title="Close" onPress={onClose} sfx="close" />
-        </div>
+        </Card>
       </div>
     </Modal>
   );

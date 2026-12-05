@@ -16,7 +16,7 @@ import type { DepositTarget } from "../../feat/chain/utils/depositTargets";
 export function Receive({ onDone }: { onDone: () => void }) {
   const { peridot } = usePeridot();
   const { targets, reload, loading, error } = useDepositTargets(peridot);
-  const { solanaAvailable } = useNetworkMode();
+  const { solanaAvailable, testnet } = useNetworkMode();
   const [selectedSol, setSelectedSol] = useState<DepositTarget | null>(null);
   const gate = useActivationGate(peridot);
   const { copiedKey, copy } = useCopyAddress();
@@ -34,8 +34,9 @@ export function Receive({ onDone }: { onDone: () => void }) {
   // Never claim "not initialized" on an empty list: the account can exist and
   // still have no row (no registered passkey, no deployable contract pair, or
   // a chain selection that excludes every row).
-  const emptyHint =
-    getSelection().mode === "custom"
+  const emptyHint = !testnet
+    ? "Mainnet isn't live yet — no PeridotID program or contracts are deployed there, and this identity has no linked wallet. Turn on Testnet in Settings → Chains for your existing addresses, or link Phantom/MetaMask in Profile → Connected accounts."
+    : getSelection().mode === "custom"
       ? "No deposit addresses for the chains you selected — change them in Settings → Chains."
       : !gate.hasPasskey
         ? "Add a passkey (Profile → Passkey) to create your deposit addresses."
@@ -62,7 +63,7 @@ export function Receive({ onDone }: { onDone: () => void }) {
           {!loading && !error && targets.length === 0 && <p className="text-xs text-muted-foreground">{emptyHint}</p>}
 
           {!solanaAvailable && (
-            <p className="text-xs text-muted-foreground">Solana deposits are available in Testnet Mode. EVM addresses below work as usual.</p>
+            <p className="text-xs text-muted-foreground">PeridotID Solana deposits are available in Testnet Mode. Linked wallet addresses above/below work on every network.</p>
           )}
 
           <DepositCardList

@@ -6,11 +6,7 @@ import { PushHeader } from "../../shared/components/ui/PushHeader";
 import { DetailRow } from "../../shared/components/ui/DetailRow";
 import { UIButton } from "../../shared/components/ui/UIButton";
 import type { FiatItem } from "../../shared/data/fiat";
-import { fiatStatusLabel } from "../../shared/data/fiat";
-
-function fmtIdr(units: string): string {
-  return `Rp${Number(units).toLocaleString("id-ID")}`;
-}
+import { fiatStatusLabel, fmtIdr } from "../../shared/data/fiat";
 
 function fmtDate(iso: string | null): string {
   if (!iso) return "—";
@@ -54,7 +50,7 @@ export function FiatDetail({ item: initial, onDone }: { item: FiatItem; onDone: 
         <span className="font-mono text-2xl text-foreground">{fmtIdr(tx.netIdr ?? tx.grossIdr)}</span>
 
         {awaitingPayment && (
-          <div className="mt-3 flex flex-col gap-3 border-t border-line pt-3">
+          <div className="mt-3 flex flex-col gap-3 pt-3">
             <span className="font-sans text-sm leading-[19px] text-muted-foreground">Waiting for payment — complete it, then come back and check status.</span>
             {tx.paymentUrl && (
               <UIButton
@@ -67,7 +63,7 @@ export function FiatDetail({ item: initial, onDone }: { item: FiatItem; onDone: 
         )}
         </SectionHead>
 
-        <div className="flex flex-col divide-y divide-line border-t border-line">
+        <div className="flex flex-col">
           <DetailRow label="Status" value={fiatStatusLabel(item.kind, tx.providerStatus)} />
           {tx.feeIdr && <DetailRow label="Service fee" value={fmtIdr(tx.feeIdr)} />}
           <DetailRow label="Created" value={fmtDate(item.createdAt)} />

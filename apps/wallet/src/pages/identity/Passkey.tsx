@@ -93,10 +93,10 @@ export function Passkey({ onDone }: { onDone: () => void }) {
           )}
         </div>
 
-        <div className="flex flex-col divide-y divide-line">
+        <div className="flex flex-col">
           {authorities.map((a) => (
             <div key={a.id} className="flex flex-col">
-              <ListRow hairline={false}>
+              <ListRow>
                 <RowTile>
                   <KeyRound size={16} className="text-foreground" />
                 </RowTile>

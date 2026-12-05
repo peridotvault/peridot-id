@@ -264,6 +264,19 @@ describe("store writes + registry refresh", () => {
     assert.equal(JSON.parse(memStore.getItem(SELECTED_CHAINS_KEY)).mode, "custom");
   });
 
+  it("applyChainToggle scoped to one network never writes the other's refs", async () => {
+    const mixed = [
+      { namespace: "solana", reference: "Main111", name: "Solana", isTestnet: false },
+      { namespace: "eip155", reference: "1", name: "Ethereum", isTestnet: false },
+      { namespace: "solana", reference: "Dev111", name: "Solana Devnet", isTestnet: true },
+    ];
+    stubFetch(mixed);
+    await refreshRegistryChains();
+    const mainnetRows = filterChainAccountsForNetwork(mixed, "mainnet");
+    assert.equal(applyChainToggle("solana", "Main111", undefined, mainnetRows), true);
+    assert.deepEqual(getSelection(), { version: 1, mode: "custom", chains: [{ namespace: "eip155", reference: "1" }] });
+  });
+
   it("registry failure rejects (AC9 — caller shows retry, no silent switch)", async () => {
     globalThis.fetch = async () => ({ ok: false, status: 500, json: async () => ({}) });
     await assert.rejects(refreshRegistryChains(), /unavailable/);
