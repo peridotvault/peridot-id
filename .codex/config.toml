@@ -1,0 +1,6 @@
+# Official Binance EXCHANGE MCP. This is not the Web3 Agentic Wallet / Agent ID.
+# OAuth is completed by each developer in their client; no credentials belong here.
+[mcp_servers.binance-exchange]
+url = "https://agent.binance.com/mcp/agentic"
+enabled = true
+default_tools_approval_mode = "prompt"
