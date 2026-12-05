@@ -15,7 +15,6 @@ export function ProviderCreate({ client }: { client: PeridotClient }) {
   const [name, setName] = useState("");
   const [category, setCategory] = useState<"web2" | "web3">("web2");
   const [protocol, setProtocol] = useState<ProviderMeta["protocol"]>("oauth");
-  const [imageUrl, setImageUrl] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -29,7 +28,6 @@ export function ProviderCreate({ client }: { client: PeridotClient }) {
           name: name.trim(),
           category,
           protocol,
-          ...(imageUrl.trim() ? { imageUrl: imageUrl.trim() } : {}),
         }),
         "Creating provider",
       );
@@ -73,11 +71,8 @@ export function ProviderCreate({ client }: { client: PeridotClient }) {
                 ))}
               </select>
             </label>
-            <label className="text-xs sm:col-span-2">
-              Icon URL (https or same-origin path)
-              <input className={FIELD} value={imageUrl} onChange={(e) => setImageUrl(e.target.value)} placeholder="https://cdn.example.com/discord.png" />
-            </label>
           </div>
+          <p className="mt-2 text-xs text-muted-foreground">Add the icon after creating the provider — pick a brand icon or upload an image.</p>
           {error && <p role="alert" className={`mt-3 text-sm ${ERROR}`}>{error}</p>}
           <div className="mt-3 flex flex-wrap items-center gap-3">
             <MiniButton variant="solid" onClick={() => void submit()} disabled={busy || !code.trim() || !name.trim()}>

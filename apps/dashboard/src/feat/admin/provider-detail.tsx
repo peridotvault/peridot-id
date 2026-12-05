@@ -4,11 +4,13 @@ import type { PeridotClient } from "@peridotvault/pid-sdk-js";
 import { unwrap } from "../../shared/api";
 import { Card, ERROR, FIELD, MUTED, SECTION_LABEL, WARN, MiniButton } from "../../shared/ui/kit";
 import { PageHeader } from "../../shared/ui/page-header";
+import { ProviderIcon } from "../../shared/ui/provider-icon";
 import { readiness, type AdminProvider, type ChainFamilyRow } from "./provider-utils";
 
 /** One provider: display, availability, OAuth client, per-family chain policy. */
 export function ProviderDetail({ client, code }: { client: PeridotClient; code: string }) {
   const [row, setRow] = useState<AdminProvider | null>(null);
+  const [icons, setIcons] = useState<Array<{ code: string; label: string; url: string }>>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -32,6 +34,32 @@ export function ProviderDetail({ client, code }: { client: PeridotClient; code: 
       setRow(unwrap(await client.patch<AdminProvider>(`/v1/admin/providers/${code}`, body), "Saving provider"));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not save provider");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const loadIcons = useCallback(async () => {
+    try {
+      setIcons(unwrap(await client.get<Array<{ code: string; label: string; url: string }>>("/v1/providers/icons"), "Loading icons"));
+    } catch {
+      setIcons([]);
+    }
+  }, [client]);
+
+  useEffect(() => {
+    void loadIcons();
+  }, [loadIcons]);
+
+  const uploadIcon = async (file: File) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const form = new FormData();
+      form.append("icon", file);
+      setRow(unwrap(await client.postForm<AdminProvider>(`/v1/admin/providers/${code}/icon`, form), "Uploading icon"));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not upload icon");
     } finally {
       setBusy(false);
     }
@@ -66,7 +94,7 @@ export function ProviderDetail({ client, code }: { client: PeridotClient; code: 
         {row && (
           <>
             <Card>
-              <EditMetadata row={row} busy={busy} onSave={patch} />
+              <EditMetadata row={row} busy={busy} icons={icons} onSave={patch} onUploadIcon={uploadIcon} />
             </Card>
 
             {row.protocol === "oauth" && (
@@ -97,20 +125,25 @@ export function ProviderDetail({ client, code }: { client: PeridotClient; code: 
 function EditMetadata({
   row,
   busy,
+  icons,
   onSave,
+  onUploadIcon,
 }: {
   row: AdminProvider;
   busy: boolean;
+  icons: Array<{ code: string; label: string; url: string }>;
   onSave: (body: Record<string, unknown>) => Promise<void>;
+  onUploadIcon: (file: File) => Promise<void>;
 }) {
   const [name, setName] = useState(row.name);
-  const [imageUrl, setImageUrl] = useState(row.imageUrl ?? "");
 
-  // Reflect the saved row (trimmed name, cleared icon) without remounting.
+  // Reflect the saved row (trimmed name) without remounting.
   useEffect(() => {
     setName(row.name);
-    setImageUrl(row.imageUrl ?? "");
-  }, [row.code, row.name, row.imageUrl]);
+  }, [row.code, row.name]);
+
+  const defaultIconUrl = icons.find((icon) => icon.code === row.code)?.url ?? null;
+  const isDefaultIcon = defaultIconUrl !== null && row.imageUrl === defaultIconUrl;
 
   return (
     <div>
@@ -123,14 +156,59 @@ function EditMetadata({
           Display name
           <input className={FIELD} value={name} onChange={(e) => setName(e.target.value)} />
         </label>
-        <label className="text-xs">
-          Icon URL
-          <input className={FIELD} value={imageUrl} onChange={(e) => setImageUrl(e.target.value)} />
+      </div>
+      <div className="mt-3">
+        <p className="text-xs">Icon</p>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <ProviderIcon provider={row} size={32} />
+          {isDefaultIcon ? (
+            <span className={`text-xs ${MUTED}`}>Default icon</span>
+          ) : row.imageUrl ? (
+            <MiniButton onClick={() => void onSave({ imageUrl: null })} disabled={busy}>
+              Use default
+            </MiniButton>
+          ) : (
+            <span className={`text-xs ${MUTED}`}>No icon — the initial letter is shown.</span>
+          )}
+        </div>
+        {icons.length > 0 && (
+          <>
+            <p className={`mt-3 text-xs ${MUTED}`}>Pick an icon</p>
+            <div className="mt-1 flex flex-wrap items-center gap-1">
+              {icons.map((icon) => (
+                <button
+                  key={icon.code}
+                  type="button"
+                  title={icon.label}
+                  aria-label={`Use ${icon.label} icon`}
+                  disabled={busy || icon.url === row.imageUrl}
+                  onClick={() => void onSave({ imageUrl: icon.url })}
+                  className="rounded-md border border-transparent p-0.5 transition-colors hover:border-line hover:bg-muted/40 disabled:opacity-40"
+                >
+                  <ProviderIcon provider={{ name: icon.label, imageUrl: icon.url }} size={32} />
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+        <label className="mt-3 block text-xs">
+          Upload image <span className={MUTED}>(PNG/JPEG/WebP ≤ 512KB)</span>
+          <input
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            disabled={busy}
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = "";
+              if (file) void onUploadIcon(file);
+            }}
+            className={`${FIELD} file:mr-2 file:rounded-sm file:border file:border-line file:bg-muted file:px-2 file:py-1 file:text-xs`}
+          />
         </label>
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <MiniButton
-          onClick={() => void onSave({ name: name.trim(), imageUrl: imageUrl.trim() || null })}
+          onClick={() => void onSave({ name: name.trim() })}
           disabled={busy || !name.trim()}
         >
           Save display

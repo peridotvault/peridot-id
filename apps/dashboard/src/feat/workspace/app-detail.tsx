@@ -47,7 +47,7 @@ const KEY_TABS: { key: KeysTab; label: string }[] = [
 ];
 
 function fmtIdr(units: string): string {
-  return `Rp${Number(units).toLocaleString("id-ID")}`;
+  return `${Number(units).toLocaleString("id-ID")} IDR`;
 }
 
 /** Client-side origin check lives in ./origins (exported for unit tests). */
@@ -465,7 +465,7 @@ export function AppDetail({
                     Instant test money for this sandbox workspace. No checkout required, no real funds.
                     {dailyRemaining !== null
                       ? ` ${fmtIdr(String(dailyRemaining))} remaining today.`
-                      : " Daily cap Rp100.000 per identity."}
+                      : " Daily cap 100.000 IDR per identity."}
                   </p>
                   {faucetError && <p role="alert" className={`mt-2 text-xs ${ERROR}`}>{faucetError}</p>}
                   <div className="mt-2 flex flex-col gap-2 sm:flex-row">
@@ -894,7 +894,7 @@ export function AppDetail({
                   <Card>
                     <p className={SECTION_LABEL}>App fees</p>
                     <p className={`mt-1 text-xs ${MUTED}`}>
-                      Stacked on top of the global PeridotID fee (0.1%, min Rp100, no cap) and credited to this app&apos;s account.
+                      Stacked on top of the global PeridotID fee (0.1%, min 100 IDR, no cap) and credited to this app&apos;s account.
                       Enabled operations apply when the movement is initiated through this app.
                     </p>
                     <div className="mt-3 grid gap-2">

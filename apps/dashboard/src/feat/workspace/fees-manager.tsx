@@ -10,7 +10,7 @@ import { ChainFeesManager } from "./chain-fees-manager";
 import { PageHeader } from "../../shared/ui/page-header";
 
 function fmtIdr(units: string): string {
-  return `Rp${Number(units).toLocaleString("id-ID")}`;
+  return `${Number(units).toLocaleString("id-ID")} IDR`;
 }
 
 interface RateDraft {

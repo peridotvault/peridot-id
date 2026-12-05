@@ -1,5 +1,5 @@
 // Allowed-origin input handling (ANT-346 M9). Mirrors the server's
-// normalizeOrigin (apps/api/src/auth/apps.service.ts): bare http(s) origins
+// normalizeOrigin (apps/api/src/modules/identity/services/auth/apps.service.ts): bare http(s) origins
 // only — no path, query, or fragment. The client normalizes + validates before
 // PATCHing so typos fail fast with a readable message; the server allowlist
 // stays authoritative and re-validates everything.
