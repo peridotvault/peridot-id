@@ -49,6 +49,12 @@ enum ChainAccountStatus {
   insufficient
 }
 
+enum AgentLinkStatus {
+  proof_verified
+  active
+  revoked
+}
+
 model Identity {
   // Permanent ecosystem PID: `<handle>@pid` (e.g. `ifal@pid`). App-supplied,
   // user-chosen once at onboarding. Immutable (PK), never reused or reassigned
@@ -57,42 +63,47 @@ model Identity {
   pid       String         @id
   status    IdentityStatus @default(active)
   role      Role           @default(user)
-  createdAt DateTime @db.Timestamptz(3)       @default(now())
-  updatedAt DateTime @db.Timestamptz(3)       @updatedAt
-  deletedAt DateTime? @db.Timestamptz(3)
+  createdAt DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime       @updatedAt @db.Timestamptz(3)
+  deletedAt DateTime?      @db.Timestamptz(3)
 
   // Back-refs below are Prisma-mandatory declarations (a relation needs both
   // sides); they cost nothing at runtime. Convention: never `include` from
   // Identity — query the child delegate directly (see docs/DATABASE.md).
   // Auth & profile.
-  loginEvents LoginEvent[]
-  profile     Profile?
-  credentials IdentityCredential[]
-  devices     Device[]
-  challenges  CredentialChallenge[]
+  loginEvents              LoginEvent[]
+  profile                  Profile?
+  credentials              IdentityCredential[]
+  devices                  Device[]
+  challenges               CredentialChallenge[]
   // Wallet (1 identity = 1 personal wallet).
-  chainAccounts ChainAccount[]
-  authorities   Authority[]
-  intents       Intent[]
-  transactions  Transaction[]
+  chainAccounts            ChainAccount[]
+  authorities              Authority[]
+  intents                  Intent[]
+  transactions             Transaction[]
   // Platform: third-party apps, audit log.
-  securityEvents SecurityEvent[]
-  pidApps        PidApp[]
+  securityEvents           SecurityEvent[]
+  pidApps                  PidApp[]
+  // Agent integration (docs/plan/07-agent-integration.md): Agent ID attachment
+  // proves control of an external holder address. Never a login credential and
+  // never authority over the PeridotID smart account.
+  agentLinks               AgentIdentityLink[]
+  agentLinkChallenges      AgentLinkChallenge[]
   // Relayer hardening (ANT-581 H2): at-most-once broadcast ledger.
-  relayerBroadcasts RelayerBroadcast[]
+  relayerBroadcasts        RelayerBroadcast[]
   // Money rails: the active fiat ledger is in Postgres. Provider account and
   // transaction models also retain the frozen legacy rail (docs/FIAT_LEDGER.md).
   fiatProviderAccounts     FiatProviderAccount[]
   fiatProviderTransactions FiatProviderTransaction[]
-  fiatLedgerEntries    FiatLedgerEntry[]
+  fiatLedgerEntries        FiatLedgerEntry[]
   // XP & Leveling (ANT-89 M1): derived state + append-only XP journal.
   // Unlike money, XP is non-financial reputation — pid FKs below Cascade so
   // account deletion cleans XP rows instead of blocking it (fiat Restricts).
-  xpState            UserXpState?
-  xpLedgerEntries    XpLedgerEntry[]
-  xpTaskCompletions  XpTaskCompletion[]
-  xpSuspiciousEvents XpSuspiciousActivity[]
-  xpOrgQuota         XpOrgQuota?
+  xpState                  UserXpState?
+  xpLedgerEntries          XpLedgerEntry[]
+  xpTaskCompletions        XpTaskCompletion[]
+  xpSuspiciousEvents       XpSuspiciousActivity[]
+  xpOrgQuota               XpOrgQuota?
 
   @@map("identities")
 }
@@ -104,27 +115,32 @@ model Profile {
   displayName String?
   avatarUrl   String?
   locale      String?
-  createdAt   DateTime @db.Timestamptz(3) @default(now())
-  updatedAt   DateTime @db.Timestamptz(3) @updatedAt
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
 
   @@map("profiles")
 }
 
 model IdentityCredential {
-  id             String    @id @default(uuid())
-  pid            String
-  identity       Identity  @relation(fields: [pid], references: [pid], onDelete: Cascade)
-  provider       String
+  id               String           @id @default(uuid())
+  pid              String
+  identity         Identity         @relation(fields: [pid], references: [pid], onDelete: Cascade)
+  provider         String
   credentialDomain CredentialDomain @relation(fields: [provider], references: [code], onDelete: Restrict)
-  providerUserId String
+  providerUserId   String
+  // Wallet brand behind a wallet credential ("phantom" | "metamask"): the
+  // `provider` above is only the chain domain (solana/evm). Null on web2
+  // credentials and on wallets linked before the column existed.
+  providerCode     String?
+  loginProvider    LoginProvider?   @relation(fields: [providerCode], references: [code], onDelete: Restrict)
   // Globally unique per non-null email (one email = one PID). Case-insensitive
   // enforcement lives in a raw-SQL functional index (see migration
   // 20261023_identity_credential_email_lower_uniq): UNIQUE lower(email) WHERE
   // email IS NOT NULL — Prisma cannot express it here. Claim flow maps the
   // P2002 violation to 409 (ANT-233 F3).
-  email          String?
-  linkedAt       DateTime @db.Timestamptz(3)  @default(now())
-  lastLoginAt    DateTime? @db.Timestamptz(3)
+  email            String?
+  linkedAt         DateTime         @default(now()) @db.Timestamptz(3)
+  lastLoginAt      DateTime?        @db.Timestamptz(3)
 
   @@unique([provider, providerUserId])
   @@index([pid])
@@ -141,8 +157,8 @@ model Device {
   // pre-existing rows, treated as "google" (shorter cap). Preserved across
   // refresh rotations, which keep the same device.
   authMethod String?
-  lastSeenAt DateTime @db.Timestamptz(3)  @default(now())
-  createdAt  DateTime @db.Timestamptz(3)  @default(now())
+  lastSeenAt DateTime  @default(now()) @db.Timestamptz(3)
+  createdAt  DateTime  @default(now()) @db.Timestamptz(3)
   sessions   Session[]
 
   @@index([pid])
@@ -158,8 +174,8 @@ model Session {
   scope       String?
   rotatedFrom String?
   revokedAt   DateTime? @db.Timestamptz(3)
-  expiresAt   DateTime @db.Timestamptz(3)
-  createdAt   DateTime @db.Timestamptz(3)  @default(now())
+  expiresAt   DateTime  @db.Timestamptz(3)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
 
   @@index([deviceId])
   @@map("sessions")
@@ -180,9 +196,9 @@ model CredentialChallenge {
   challenge         String
   approvalChallenge String?
   isAdditional      Boolean   @default(false)
-  expiresAt         DateTime @db.Timestamptz(3)
+  expiresAt         DateTime  @db.Timestamptz(3)
   consumedAt        DateTime? @db.Timestamptz(3)
-  createdAt         DateTime @db.Timestamptz(3)  @default(now())
+  createdAt         DateTime  @default(now()) @db.Timestamptz(3)
 
   @@index([pid])
   @@map("credential_challenges")
@@ -197,24 +213,24 @@ model CredentialChallenge {
 // from ChainAccount (the identity's own on-chain smart account — an external
 // wallet is a login credential, never the authority of that account).
 model WalletAuthChallenge {
-  providerCode String?
+  providerCode  String?
   loginProvider LoginProvider? @relation(fields: [providerCode], references: [code], onDelete: Restrict)
-  id         String    @id @default(uuid())
-  namespace  String // "solana" | "evm"
-  reference  String // chain reference: "mainnet-beta" | "1"
-  address    String // normalized: EVM lowercase, Solana base58 verbatim (case-sensitive)
-  action     String // "login" | "link"
-  pid        String? // link target — the authenticated session's pid
-  origin     String? // requesting first-party/dapp origin, when the browser sent one
+  id            String         @id @default(uuid())
+  namespace     String // "solana" | "evm"
+  reference     String // chain reference: "mainnet-beta" | "1"
+  address       String // normalized: EVM lowercase, Solana base58 verbatim (case-sensitive)
+  action        String // "login" | "link"
+  pid           String? // link target — the authenticated session's pid
+  origin        String? // requesting first-party/dapp origin, when the browser sent one
   // SSO target bound at challenge time: a third-party app completing wallet
   // login gets a one-time pid_code without any PeridotID-hosted window.
-  redirectTo String?
-  clientId   String?
+  redirectTo    String?
+  clientId      String?
   codeChallenge String? // PKCE S256 challenge for a public client
-  message    String // exact UTF-8 text the wallet must sign
-  expiresAt  DateTime  @db.Timestamptz(3)
-  consumedAt DateTime? @db.Timestamptz(3)
-  createdAt  DateTime  @db.Timestamptz(3) @default(now())
+  message       String // exact UTF-8 text the wallet must sign
+  expiresAt     DateTime       @db.Timestamptz(3)
+  consumedAt    DateTime?      @db.Timestamptz(3)
+  createdAt     DateTime       @default(now()) @db.Timestamptz(3)
 
   @@index([expiresAt])
   @@map("wallet_auth_challenges")
@@ -243,8 +259,8 @@ model ChainAccount {
   // oldest row and multi-key activation may claim with a newer key). Null =
   // pre-B1 rows, healed on next activation.
   claimAuthority     Bytes?
-  createdAt          DateTime @db.Timestamptz(3)           @default(now())
-  updatedAt          DateTime @db.Timestamptz(3)           @updatedAt
+  createdAt          DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime           @updatedAt @db.Timestamptz(3)
 
   feePayers    WalletFeePayer[]
   transactions Transaction[]
@@ -264,8 +280,8 @@ model Authority {
   publicKey    Bytes
   credentialId String?
   status       AuthorityStatus @default(active)
-  createdAt    DateTime @db.Timestamptz(3)        @default(now())
-  lastUsedAt   DateTime? @db.Timestamptz(3)
+  createdAt    DateTime        @default(now()) @db.Timestamptz(3)
+  lastUsedAt   DateTime?       @db.Timestamptz(3)
 
   @@index([pid])
   @@map("authorities")
@@ -278,7 +294,7 @@ model WalletFeePayer {
   chainAccount   ChainAccount   @relation(fields: [chainAccountId], references: [id], onDelete: Cascade)
   address        String
   status         IdentityStatus @default(active)
-  createdAt      DateTime @db.Timestamptz(3)       @default(now())
+  createdAt      DateTime       @default(now()) @db.Timestamptz(3)
 
   @@unique([chainAccountId, address])
   @@map("wallet_fee_payers")
@@ -293,8 +309,8 @@ model Intent {
   type      String
   payload   Json
   status    IntentStatus @default(pending)
-  createdAt DateTime @db.Timestamptz(3)     @default(now())
-  expiresAt DateTime @db.Timestamptz(3)
+  createdAt DateTime     @default(now()) @db.Timestamptz(3)
+  expiresAt DateTime     @db.Timestamptz(3)
 
   transactions Transaction[]
 
@@ -321,10 +337,10 @@ model Transaction {
   // exempt (Postgres allows multiple NULLs in a UNIQUE index) — intents that
   // never reach a chain keep NULL. Enforced at the DB level (ANT-254); the
   // recordTransaction replay check is the UX-friendly 400 on top.
-  txHash         String?         @unique
+  txHash         String?           @unique
   status         TransactionStatus @default(prepared)
-  createdAt      DateTime @db.Timestamptz(3)          @default(now())
-  confirmedAt    DateTime? @db.Timestamptz(3)
+  createdAt      DateTime          @default(now()) @db.Timestamptz(3)
+  confirmedAt    DateTime?         @db.Timestamptz(3)
   errorCode      String?
   errorMessage   String?
 
@@ -342,7 +358,7 @@ model SecurityEvent {
   identity  Identity @relation(fields: [pid], references: [pid], onDelete: Cascade)
   eventType String
   metadata  Json
-  createdAt DateTime @db.Timestamptz(3) @default(now())
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
 
   @@index([pid])
   @@map("security_events")
@@ -369,8 +385,8 @@ model RelayerBroadcast {
   // block an execute under the same chain nonce. The on-chain nonce still
   // prevents double-execution, so per-entry slots lose no replay safety.
   status      String   @default("claimed")
-  createdAt   DateTime @db.Timestamptz(3) @default(now())
-  updatedAt   DateTime @db.Timestamptz(3) @updatedAt
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
 
   @@unique([pid, nonce, chain, entryPoint])
   @@index([pid])
@@ -383,18 +399,18 @@ model RelayerBroadcast {
 // single-use, nothing is created until claim — abandoning restarts cleanly.
 model ClaimTicket {
   loginProviderCode String?
-  loginProvider LoginProvider? @relation(fields: [loginProviderCode], references: [code], onDelete: Restrict)
-  id             String    @id @default(uuid())
-  provider       String
-  providerUserId String
-  email          String?
-  displayName    String?
-  avatarUrl      String?
-  redirectTo     String?
-  clientId       String?
-  consumedAt     DateTime? @db.Timestamptz(3)
-  expiresAt      DateTime @db.Timestamptz(3)
-  createdAt      DateTime @db.Timestamptz(3)  @default(now())
+  loginProvider     LoginProvider? @relation(fields: [loginProviderCode], references: [code], onDelete: Restrict)
+  id                String         @id @default(uuid())
+  provider          String
+  providerUserId    String
+  email             String?
+  displayName       String?
+  avatarUrl         String?
+  redirectTo        String?
+  clientId          String?
+  consumedAt        DateTime?      @db.Timestamptz(3)
+  expiresAt         DateTime       @db.Timestamptz(3)
+  createdAt         DateTime       @default(now()) @db.Timestamptz(3)
 
   @@index([expiresAt])
   @@map("claim_tickets")
@@ -408,11 +424,11 @@ model EmailOtp {
   id         String    @id @default(uuid())
   email      String
   codeHash   String
-  expiresAt  DateTime @db.Timestamptz(3)
+  expiresAt  DateTime  @db.Timestamptz(3)
   attempts   Int       @default(0)
   consumedAt DateTime? @db.Timestamptz(3)
   requestIp  String?
-  createdAt  DateTime @db.Timestamptz(3)  @default(now())
+  createdAt  DateTime  @default(now()) @db.Timestamptz(3)
 
   @@index([email])
   @@index([expiresAt])
@@ -424,22 +440,22 @@ model EmailOtp {
 // different origin) asked to be returned to. The code rides in the redirect URL and is
 // exchanged server-to-server — no cookie sharing across sites. Single-use, 60s TTL.
 model SsoCode {
-  providerCode String?
-  loginProvider LoginProvider? @relation(fields: [providerCode], references: [code], onDelete: Restrict)
-  id         String    @id @default(uuid())
-  code       String    @unique
-  pid        String
-  sessionId  String?
-  redirectTo String
-  clientId   String?
+  providerCode        String?
+  loginProvider       LoginProvider? @relation(fields: [providerCode], references: [code], onDelete: Restrict)
+  id                  String         @id @default(uuid())
+  code                String         @unique
+  pid                 String
+  sessionId           String?
+  redirectTo          String
+  clientId            String?
   // PKCE S256 (ANT-284): public clients bind the code to a challenge at
   // issue time; exchange must present the verifier. NULL = no PKCE (legacy
   // confidential-client flow with redirect_uri + client_secret binding).
   codeChallenge       String?
   codeChallengeMethod String?
-  consumedAt DateTime? @db.Timestamptz(3)
-  expiresAt  DateTime @db.Timestamptz(3)
-  createdAt  DateTime @db.Timestamptz(3)  @default(now())
+  consumedAt          DateTime?      @db.Timestamptz(3)
+  expiresAt           DateTime       @db.Timestamptz(3)
+  createdAt           DateTime       @default(now()) @db.Timestamptz(3)
 
   @@index([pid])
   @@map("sso_codes")
@@ -453,8 +469,8 @@ model SsoGrant {
   pid         String
   origin      String
   clientId    String?
-  firstSeenAt DateTime @db.Timestamptz(3)  @default(now())
-  lastUsedAt  DateTime @db.Timestamptz(3)  @default(now())
+  firstSeenAt DateTime  @default(now()) @db.Timestamptz(3)
+  lastUsedAt  DateTime  @default(now()) @db.Timestamptz(3)
   revokedAt   DateTime? @db.Timestamptz(3)
 
   @@unique([pid, origin])
@@ -477,15 +493,17 @@ model Chain {
   logoUrl      String?
   isTestnet    Boolean  @default(true)
   isActive     Boolean  @default(true)
-  createdAt    DateTime @db.Timestamptz(3) @default(now())
-  updatedAt    DateTime @db.Timestamptz(3) @updatedAt
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @db.Timestamptz(3)
 
-  family ChainFamily @relation(fields: [namespace], references: [code], onDelete: Restrict)
-  providerSelections ProviderChainSelection[]
-  contracts ChainContract[]
-  accounts  ChainAccount[]
-  evmRelayerKey EvmRelayerKey?
-  deployments TokenDeployment[]
+  family              ChainFamily              @relation(fields: [namespace], references: [code], onDelete: Restrict)
+  providerSelections  ProviderChainSelection[]
+  contracts           ChainContract[]
+  accounts            ChainAccount[]
+  agentLinks          AgentIdentityLink[]
+  agentLinkChallenges AgentLinkChallenge[]
+  evmRelayerKey       EvmRelayerKey?
+  deployments         TokenDeployment[]
 
   @@unique([namespace, reference])
   @@map("chains")
@@ -500,8 +518,8 @@ model ChainContract {
   versionLabel String?
   deployTxHash String?
   isActive     Boolean  @default(true)
-  createdAt    DateTime @db.Timestamptz(3) @default(now())
-  updatedAt    DateTime @db.Timestamptz(3) @updatedAt
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @db.Timestamptz(3)
 
   @@unique([chainId, type])
   @@map("chain_contracts")
@@ -513,12 +531,12 @@ model ChainContract {
 // solana). Wallets render only visible deployments, joined with active chains.
 // Unknown mints fall back to the short-mint display with no warning.
 model Token {
-  id         String   @id @default(uuid())
-  symbol     String   @unique
-  name       String
-  logoKey    String?
-  createdAt  DateTime @db.Timestamptz(3) @default(now())
-  updatedAt  DateTime @db.Timestamptz(3) @updatedAt
+  id        String   @id @default(uuid())
+  symbol    String   @unique
+  name      String
+  logoKey   String?
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
 
   deployments TokenDeployment[]
 
@@ -530,18 +548,18 @@ model Token {
 // render even at zero balance; `isVisible=false` hides instantly. No delete —
 // hiding keeps history like chains.
 model TokenDeployment {
-  id          String   @id @default(uuid())
-  tokenId     String
-  token       Token    @relation(fields: [tokenId], references: [id], onDelete: Cascade)
-  chainId     String
-  chain       Chain    @relation(fields: [chainId], references: [id], onDelete: Cascade)
-  mint        String
-  decimals    Int
-  isVisible   Boolean  @default(true)
-  isPinned    Boolean  @default(false)
-  sortOrder   Int      @default(0)
-  createdAt   DateTime @db.Timestamptz(3) @default(now())
-  updatedAt   DateTime @db.Timestamptz(3) @updatedAt
+  id        String   @id @default(uuid())
+  tokenId   String
+  token     Token    @relation(fields: [tokenId], references: [id], onDelete: Cascade)
+  chainId   String
+  chain     Chain    @relation(fields: [chainId], references: [id], onDelete: Cascade)
+  mint      String
+  decimals  Int
+  isVisible Boolean  @default(true)
+  isPinned  Boolean  @default(false)
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
 
   @@unique([tokenId, chainId])
   @@unique([chainId, mint])
@@ -558,8 +576,8 @@ model EvmRelayerKey {
   chainId   String   @unique
   chain     Chain    @relation(fields: [chainId], references: [id], onDelete: Cascade)
   secret    String
-  createdAt DateTime @db.Timestamptz(3) @default(now())
-  updatedAt DateTime @db.Timestamptz(3) @updatedAt
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
 
   @@map("evm_relayer_keys")
 }
@@ -583,8 +601,8 @@ model ChainFeePolicy {
   // rupiah figure is informational. Code fallback rows use "FALLBACK_STATIC".
   fxSource  String    @default("FALLBACK_STATIC")
   fxAsOf    DateTime? @db.Timestamptz(3)
-  createdAt DateTime  @db.Timestamptz(3) @default(now())
-  updatedAt DateTime  @db.Timestamptz(3) @updatedAt
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime  @updatedAt @db.Timestamptz(3)
 
   minima ChainMinFee[]
 
@@ -603,7 +621,7 @@ model ChainMinFee {
   namespace     String
   reference     String
   minFee        BigInt
-  createdAt     DateTime @db.Timestamptz(3) @default(now())
+  createdAt     DateTime       @default(now()) @db.Timestamptz(3)
 
   @@unique([policyVersion, namespace, reference])
   @@index([namespace, reference])
@@ -629,7 +647,7 @@ model RelayerSubsidyLedger {
   actualCost BigInt
   subsidy    BigInt
   txHash     String?
-  createdAt  DateTime @db.Timestamptz(3) @default(now())
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
 
   @@index([pid])
   @@index([namespace, reference])
@@ -645,33 +663,33 @@ model RelayerSubsidyLedger {
 // metadata (to/value/data selector) used for non-financial validation,
 // quoting, and settlement. The queue never holds value-bearing ops.
 model QueuedBatch {
-  id             String   @id @default(uuid())
-  pid            String
+  id               String    @id @default(uuid())
+  pid              String
   // queued | submitted | settled | partial | failed | expired | bypassed
-  status         String   @default("queued")
-  atomic         Boolean  @default(true)
+  status           String    @default("queued")
+  atomic           Boolean   @default(true)
   // { ops: [{ to, value, data, gasLimit?, intent, sessionKey? }], from }
-  ops            Json
-  quoteId        String
+  ops              Json
+  quoteId          String
   // Idempotency: duplicate idempotencyKey returns the original row
   // (no double-execution). Globally unique like Transaction.txHash.
-  idempotencyKey String   @unique
-  quotedBaseline BigInt
-  quotedMaxTotal BigInt
+  idempotencyKey   String    @unique
+  quotedBaseline   BigInt
+  quotedMaxTotal   BigInt
   feePolicyVersion Int
   sessionExpiresAt DateTime? @db.Timestamptz(3)
   // Quote lock for the deferred window: validUntil <= sessionExpiresAt
   // is enforced at submit AND at settlement (spec §5).
-  validUntil     DateTime? @db.Timestamptz(3)
-  bypassQueue    Boolean  @default(false)
+  validUntil       DateTime? @db.Timestamptz(3)
+  bypassQueue      Boolean   @default(false)
   // Per-op settlement outcomes (txHash / gasUsed / actualCost / status).
-  receipts       Json?
-  failureCode    String?
-  failureMessage String?
-  settleDueAt    DateTime @db.Timestamptz(3)
-  settledAt      DateTime? @db.Timestamptz(3)
-  createdAt      DateTime @db.Timestamptz(3) @default(now())
-  updatedAt      DateTime @db.Timestamptz(3) @updatedAt
+  receipts         Json?
+  failureCode      String?
+  failureMessage   String?
+  settleDueAt      DateTime  @db.Timestamptz(3)
+  settledAt        DateTime? @db.Timestamptz(3)
+  createdAt        DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime  @updatedAt @db.Timestamptz(3)
 
   @@index([pid])
   @@index([status])
@@ -684,41 +702,41 @@ model QueuedBatch {
 // cached reads, transaction references and fee snapshots only.
 // Local `lastBalance` is a read cache, never a ledger.
 model FiatProviderAccount {
-  id                 String    @id @default(uuid())
-  pid                String
-  identity           Identity  @relation(fields: [pid], references: [pid], onDelete: Cascade)
-  provider           String    @default("doku-sub-account")
+  id                String    @id @default(uuid())
+  pid               String
+  identity          Identity  @relation(fields: [pid], references: [pid], onDelete: Cascade)
+  provider          String    @default("doku-sub-account")
   // V2 profileId (1 PID → 1 Sub-Account). */
-  profileId          String?   @unique
+  profileId         String?   @unique
   /**
    * IDR cash account number (DOKU_MERCHANT_IDR, withdrawable).
    */
-  providerAccountId  String?
+  providerAccountId String?
   /**
    * All V2 accounts [{type, currency, accountNo}] incl. pending/points.
    */
-  accounts           Json?
+  accounts          Json?
   /**
    * Static BRI VA for deposits (when DOKU returns it).
    */
-  vaNumber           String?
+  vaNumber          String?
   /**
    * POINT account number (DOKU_MERCHANT_POINT, spendable ledger).
    */
-  pointAccountId     String?
+  pointAccountId    String?
   /**
    * Contact snapshot from registration (no OTP lifecycle in V2).
    */
-  phoneNo            String?
-  email              String?
-  accountStatus      String    @default("creating")
-  currency           String    @default("IDR")
-  lastBalance        String?
-  lastBalanceAt      DateTime? @db.Timestamptz(3)
-  registerRef        String?   @unique
-  providerResponse   Json?
-  createdAt          DateTime @db.Timestamptz(3)  @default(now())
-  updatedAt          DateTime @db.Timestamptz(3)  @updatedAt
+  phoneNo           String?
+  email             String?
+  accountStatus     String    @default("creating")
+  currency          String    @default("IDR")
+  lastBalance       String?
+  lastBalanceAt     DateTime? @db.Timestamptz(3)
+  registerRef       String?   @unique
+  providerResponse  Json?
+  createdAt         DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime  @updatedAt @db.Timestamptz(3)
 
   @@unique([pid, provider])
   @@index([providerAccountId])
@@ -772,7 +790,7 @@ model FiatProviderTransaction {
    * allows multiple NULLs in a UNIQUE index). Pre-deploy check on shared
    * DBs: SELECT "ledgerRef", COUNT(*) ... HAVING COUNT(*) > 1 must be empty.
    */
-  ledgerRef             String?   @unique
+  ledgerRef             String?  @unique
   /**
    * Ledger credit status, tracked SEPARATELY from payment status:
    * pending | issued | failed | blocked | clawed_back.
@@ -814,8 +832,8 @@ model FiatProviderTransaction {
    * Extinguished rows never count toward outstanding, forever.
    */
   extinguished          Boolean  @default(false)
-  createdAt             DateTime @db.Timestamptz(3) @default(now())
-  updatedAt             DateTime @db.Timestamptz(3) @updatedAt
+  createdAt             DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime @updatedAt @db.Timestamptz(3)
 
   @@index([pid])
   @@index([accountId])
@@ -832,7 +850,7 @@ model FiatWebhookEvent {
   eventType  String
   payload    Json
   status     String   @default("received")
-  createdAt  DateTime @db.Timestamptz(3) @default(now())
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
 
   @@map("fiat_webhook_events")
 }
@@ -851,10 +869,12 @@ model FiatFeePolicy {
   percentBps Int      @default(500)
   minIdr     BigInt   @default(0)
   maxIdr     BigInt   @default(25000)
-  /** PPN (VAT) on the PeridotID fee, basis points (1100 = 11%). */
+  /**
+   * PPN (VAT) on the PeridotID fee, basis points (1100 = 11%).
+   */
   taxBps     Int      @default(1100)
   active     Boolean  @default(false)
-  createdAt  DateTime @db.Timestamptz(3) @default(now())
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
 
   @@map("fiat_fee_policies")
 }
@@ -864,7 +884,7 @@ model FiatFeePolicy {
 model FiatTaxSetting {
   id         Int      @id @default(1)
   dokuTaxBps Int      @default(1100)
-  updatedAt  DateTime @db.Timestamptz(3) @updatedAt
+  updatedAt  DateTime @updatedAt @db.Timestamptz(3)
 
   @@map("fiat_tax_settings")
 }
@@ -890,13 +910,15 @@ model FiatLedgerEntry {
   counterparty     Json?
   source           String?
   replaySeq        BigInt?  @default(autoincrement())
-  /** Tamper-evident chain (posted rows only). `hash` = sha256(canonical row +
-   *  prevHash); `hashSeq` is the chain position, assigned at post time in the
-   *  ledger write lock. See apps/api/src/fiat/fiat-ledger-hash.ts. */
+  /**
+   * Tamper-evident chain (posted rows only). `hash` = sha256(canonical row +
+   * prevHash); `hashSeq` is the chain position, assigned at post time in the
+   * ledger write lock. See apps/api/src/fiat/fiat-ledger-hash.ts.
+   */
   prevHash         String?
   hash             String?
   hashSeq          BigInt?
-  createdAt        DateTime @db.Timestamptz(3) @default(now())
+  createdAt        DateTime @default(now()) @db.Timestamptz(3)
 
   @@index([pid])
   @@index([entryGroup])
@@ -912,20 +934,24 @@ model FiatLedgerEntry {
 // (`<entryGroup>:<targetPid>`): a retried confirm can never fork a second
 // callback for the same movement. NULL only on pre-ANT-254 rows.
 model FiatLedgerEvent {
-  id            String    @id @default(uuid())
-  eventType     String
-  idempotencyKey String?  @unique
-  /** Owner PID of the target PidApp (the escrow/recipient app). */
-  targetPid     String
-  targetUrl     String
-  payload       Json
-  /** pending | delivered | failed */
-  status        String    @default("pending")
-  attempts      Int       @default(0)
-  nextAttemptAt DateTime @db.Timestamptz(3)  @default(now())
-  lastError     String?
-  createdAt     DateTime @db.Timestamptz(3)  @default(now())
-  deliveredAt   DateTime? @db.Timestamptz(3)
+  id             String    @id @default(uuid())
+  eventType      String
+  idempotencyKey String?   @unique
+  /**
+   * Owner PID of the target PidApp (the escrow/recipient app).
+   */
+  targetPid      String
+  targetUrl      String
+  payload        Json
+  /**
+   * pending | delivered | failed
+   */
+  status         String    @default("pending")
+  attempts       Int       @default(0)
+  nextAttemptAt  DateTime  @default(now()) @db.Timestamptz(3)
+  lastError      String?
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  deliveredAt    DateTime? @db.Timestamptz(3)
 
   @@index([status, nextAttemptAt])
   @@map("fiat_ledger_events")
@@ -936,68 +962,68 @@ model FiatLedgerEvent {
 // returned to (the exact return URL is passed in code at login time). The same list
 // gates browser API calls (CORS).
 model PidApp {
-  id                    String    @id @default(uuid())
-  clientId              String    @unique
-  ownerPid              String
-  owner                 Identity  @relation(fields: [ownerPid], references: [pid], onDelete: Cascade)
-  name                  String
+  id                        String             @id @default(uuid())
+  clientId                  String             @unique
+  ownerPid                  String
+  owner                     Identity           @relation(fields: [ownerPid], references: [pid], onDelete: Cascade)
+  name                      String
   // Owner-set app logo (https URL) shown on the sign-in consent screens. Null
   // renders the generic tile — a broken/unreachable URL falls back the same way.
-  logoUrl               String?
+  logoUrl                   String?
   // Owner-set one-liner under the app name on the consent card (≤160 chars).
-  description           String?
-  allowedOrigins        String[]
-  isActive              Boolean   @default(true)
+  description               String?
+  allowedOrigins            String[]
+  isActive                  Boolean            @default(true)
   // Verified partner (admin-only): the global PeridotID fiat fee is waived
   // for movements in this app's context. The app's own stacked fee, DOKU
   // provider fees, and on-chain fees still apply. See docs/RP_SESSIONS.md.
   // ANT-804 D3: deny-by-default (existing + new rows start false), grants are
   // recorded in PidVerificationAudit; expiry is enforced lazily AND in fee
   // quotes via PidAppsService.isVerificationActive (expired => unverified).
-  isVerified            Boolean   @default(false)
+  isVerified                Boolean            @default(false)
   // Optional grant metadata (admin-set, nullable for pre-804 rows).
-  verificationExpiresAt DateTime? @db.Timestamptz(3)
-  verifiedBy            String?
-  verificationJustification String?  @db.Text
+  verificationExpiresAt     DateTime?          @db.Timestamptz(3)
+  verifiedBy                String?
+  verificationJustification String?            @db.Text
   // Optional backend secret (confidential clients). SHA-256 hex (peppered when
   // PID_APP_SECRET_PEPPER is set — see PidAppsService), never plaintext.
   // When set, code exchange requires the matching secret.
-  clientSecretHash      String?
-  clientSecretPrefix    String?
-  clientSecretCreatedAt DateTime? @db.Timestamptz(3)
+  clientSecretHash          String?
+  clientSecretPrefix        String?
+  clientSecretCreatedAt     DateTime?          @db.Timestamptz(3)
   // Rotation deadline: exchanges/token requests past this fail closed until
   // the owner rotates (ANT-227 item 5). Pre-policy NULL rows were backfilled
   // by 20261022_app_secret_expiry_backfill (ANT-233 F2); NULL now means
   // "no secret set" (public client), never "immortal secret".
-  clientSecretExpiresAt DateTime? @db.Timestamptz(3)
+  clientSecretExpiresAt     DateTime?          @db.Timestamptz(3)
   // Previous-hash grace window (ANT-283): rotation moves the replaced hash
   // here with a short overlap deadline (APP_CLIENT_SECRET_GRACE). Both hashes
   // verify until the previous deadline passes, then it is ignored. NULL =
   // no previous secret (never rotated, or grace already superseded).
   prevClientSecretHash      String?
-  prevClientSecretExpiresAt DateTime? @db.Timestamptz(3)
+  prevClientSecretExpiresAt DateTime?          @db.Timestamptz(3)
   // Per-app callback endpoint + HMAC signing secret (set together). The
   // ledger posts signed events here (X-Pid-Signature). See docs/FIAT_LEDGER.md.
-  webhookUrl            String?
-  webhookSecret         String?
+  webhookUrl                String?
+  webhookSecret             String?
   // Login methods this app accepts (developer switch): passkey | google |
   // email | phantom | metamask. Enforced when an app-bound pid_code is minted,
   // so a disabled method cannot complete a third-party login even if the
   // hosted login page is stale. First-party wallet logins are unaffected.
-  providerSettings AppLoginProvider[]
-  oauthConfigs AppOAuthConfig[]
-  loginEvents LoginEvent[]
+  providerSettings          AppLoginProvider[]
+  oauthConfigs              AppOAuthConfig[]
+  loginEvents               LoginEvent[]
   // XP & Leveling (ANT-89 M1): per-app XP permission. Verification alone
   // grants nothing — event intake (M3) requires isVerified AND xpEnabled AND
   // an approved event type. Admin-only writes (Role.admin); dev self-approval
   // is impossible. Read API is open to all authorized apps incl. unverified.
-  xpEnabled           Boolean  @default(false)
-  approvedEventTypes  String[] @default([])
-  createdAt             DateTime @db.Timestamptz(3)  @default(now())
-  updatedAt             DateTime @db.Timestamptz(3)  @updatedAt
+  xpEnabled                 Boolean            @default(false)
+  approvedEventTypes        String[]           @default([])
+  createdAt                 DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt                 DateTime           @updatedAt @db.Timestamptz(3)
 
-  fees PidAppFee[]
-  xpQuota XpQuota?
+  fees        PidAppFee[]
+  xpQuota     XpQuota?
   scopedTasks XpTask[]
 
   @@index([ownerPid])
@@ -1014,7 +1040,7 @@ model PidClaimReceipt {
   // ANT-826 D2.1: per-actor bulk detection. Nullable for pre-migration rows
   // (expand-only); new receipts always carry the ticket-derived actorRef.
   actorRef       String?
-  createdAt      DateTime @db.Timestamptz(3) @default(now())
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
 
   @@index([pid])
   @@index([actorRef])
@@ -1028,29 +1054,29 @@ model PidClaimReceipt {
 // retained here ≥2y); transfer records the intended recipient who re-claims
 // via the normal flow (no hold state in MVP Opsi A).
 model PidTakedownReport {
-  id               String    @id @default(uuid())
-  handle           String
-  normalizedHandle String
-  grounds          String
-  evidence         String    @db.Text
-  reporterContact  String
-  reporterPid      String?
-  state            String    @default("received")
-  decision         String?
-  decidedAt        DateTime? @db.Timestamptz(3)
-  decidedBy        String?
-  appealCount      Int       @default(0)
-  appealedAt       DateTime? @db.Timestamptz(3)
-  transferToPid    String?
-  slaRespondBy     DateTime  @db.Timestamptz(3)
+  id                        String    @id @default(uuid())
+  handle                    String
+  normalizedHandle          String
+  grounds                   String
+  evidence                  String    @db.Text
+  reporterContact           String
+  reporterPid               String?
+  state                     String    @default("received")
+  decision                  String?
+  decidedAt                 DateTime? @db.Timestamptz(3)
+  decidedBy                 String?
+  appealCount               Int       @default(0)
+  appealedAt                DateTime? @db.Timestamptz(3)
+  transferToPid             String?
+  slaRespondBy              DateTime  @db.Timestamptz(3)
   // ANT-826 F5: reporter-contact verification timestamp (NULL = unverified).
   // The 3-business-day SLA clock starts only after verification; the service
   // sets this synchronously once the contact format verifies (authenticated
   // reporter), full out-of-band OTP is future work.
   reporterContactVerifiedAt DateTime? @db.Timestamptz(3)
-  auditSnapshot    Json?
-  createdAt        DateTime  @db.Timestamptz(3) @default(now())
-  updatedAt        DateTime  @db.Timestamptz(3) @updatedAt
+  auditSnapshot             Json?
+  createdAt                 DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt                 DateTime  @updatedAt @db.Timestamptz(3)
 
   @@index([normalizedHandle])
   @@index([state])
@@ -1066,7 +1092,7 @@ model PidHandleReview {
   reason           String
   actorRef         String
   metadata         Json?
-  createdAt        DateTime @db.Timestamptz(3) @default(now())
+  createdAt        DateTime @default(now()) @db.Timestamptz(3)
 
   @@index([actorRef])
   @@map("pid_handle_reviews")
@@ -1082,7 +1108,7 @@ model PidVerificationAudit {
   justification String?   @db.Text
   expiresAt     DateTime? @db.Timestamptz(3)
   actorPid      String
-  createdAt     DateTime  @db.Timestamptz(3) @default(now())
+  createdAt     DateTime  @default(now()) @db.Timestamptz(3)
 
   @@index([clientId])
   @@map("pid_verification_audits")
@@ -1095,14 +1121,16 @@ model PidAppFee {
   id         String   @id @default(uuid())
   appId      String
   app        PidApp   @relation(fields: [appId], references: [id], onDelete: Cascade)
-  /** topup | transaction | withdraw */
+  /**
+   * topup | transaction | withdraw
+   */
   operation  String
   percentBps Int      @default(0)
   minIdr     BigInt   @default(0)
   maxIdr     BigInt   @default(0)
   enabled    Boolean  @default(false)
-  createdAt  DateTime @db.Timestamptz(3) @default(now())
-  updatedAt  DateTime @db.Timestamptz(3) @updatedAt
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime @updatedAt @db.Timestamptz(3)
 
   @@unique([appId, operation])
   @@map("pid_app_fees")
@@ -1122,8 +1150,8 @@ model PaymentGatewayFeeRate {
   minIdr     BigInt   @default(0)
   maxIdr     BigInt   @default(0)
   enabled    Boolean  @default(true)
-  createdAt  DateTime @db.Timestamptz(3) @default(now())
-  updatedAt  DateTime @db.Timestamptz(3) @updatedAt
+  createdAt  DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime @updatedAt @db.Timestamptz(3)
 
   @@map("payment_gateway_fee_rates")
 }
@@ -1136,7 +1164,7 @@ model PaymentGatewayFeeRate {
 model BootstrapAdminLock {
   id        String   @id
   pid       String
-  createdAt DateTime @db.Timestamptz(3) @default(now())
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
 
   @@map("bootstrap_admin_locks")
 }
@@ -1165,7 +1193,7 @@ model XpPolicyVersion {
   // Nullable: NULL = uncapped. Default 100.
   maxLevel     Int?      @default(100)
   createdBy    String
-  createdAt    DateTime  @db.Timestamptz(3) @default(now())
+  createdAt    DateTime  @default(now()) @db.Timestamptz(3)
   activatedAt  DateTime? @db.Timestamptz(3)
   supersededAt DateTime? @db.Timestamptz(3)
 
@@ -1195,58 +1223,58 @@ model UserXpState {
   level           Int             @default(1)
   policyVersionId String
   policy          XpPolicyVersion @relation(fields: [policyVersionId], references: [id], onDelete: Restrict)
-  updatedAt       DateTime        @db.Timestamptz(3) @updatedAt
+  updatedAt       DateTime        @updatedAt @db.Timestamptz(3)
 
   @@map("user_xp_states")
 }
 
 model XpTask {
-  id          String  @id @default(uuid())
+  id                  String    @id @default(uuid())
   // Event type this task awards. Unique PER SCOPE: every app owns its own
   // namespace, while the ecosystem-wide namespace (scopeAppId NULL) stays
   // single-valued via a partial unique index in the migration.
-  key         String
-  name        String
-  description String?
-  xpReward    Int
+  key                 String
+  name                String
+  description         String?
+  xpReward            Int
   // once | daily | weekly | monthly | unlimited
-  recurring   String  @default("once")
-  lifetimeLimit Int?
-  dailyLimit    Int?
-  weeklyLimit   Int?
-  monthlyLimit  Int?
-  cooldownSecs  Int?
-  availableFrom  DateTime? @db.Timestamptz(3)
-  availableUntil DateTime? @db.Timestamptz(3)
+  recurring           String    @default("once")
+  lifetimeLimit       Int?
+  dailyLimit          Int?
+  weeklyLimit         Int?
+  monthlyLimit        Int?
+  cooldownSecs        Int?
+  availableFrom       DateTime? @db.Timestamptz(3)
+  availableUntil      DateTime? @db.Timestamptz(3)
   // draft | active | disabled | archived
-  status      String  @default("draft")
+  status              String    @default("draft")
   // Verification checker (R3): internal_state (PeridotID-observed rows) or
   // backend_check (validated against PeridotID-owned records). Tasks without
   // a reliable checker cannot be activated (enforced in admin API, M2).
-  verificationType    String  @default("internal_state")
+  verificationType    String    @default("internal_state")
   verificationChecker String?
   // NULL = ecosystem-wide; otherwise scoped to one app.
-  scopeAppId  String?
-  scopeApp    PidApp? @relation(fields: [scopeAppId], references: [id], onDelete: SetNull)
-  createdBy   String
-  createdAt   DateTime @db.Timestamptz(3) @default(now())
-  updatedAt   DateTime @db.Timestamptz(3) @updatedAt
+  scopeAppId          String?
+  scopeApp            PidApp?   @relation(fields: [scopeAppId], references: [id], onDelete: SetNull)
+  createdBy           String
+  createdAt           DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime  @updatedAt @db.Timestamptz(3)
 
-  completions XpTaskCompletion[]
+  completions   XpTaskCompletion[]
   ledgerEntries XpLedgerEntry[]
 
+  @@unique([key, scopeAppId])
   @@index([status])
   @@index([scopeAppId])
-  @@unique([key, scopeAppId])
   @@map("xp_tasks")
 }
 
 model XpTaskCompletion {
-  id             String   @id @default(uuid())
+  id             String         @id @default(uuid())
   pid            String
-  identity       Identity @relation(fields: [pid], references: [pid], onDelete: Cascade)
+  identity       Identity       @relation(fields: [pid], references: [pid], onDelete: Cascade)
   taskId         String
-  task           XpTask   @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  task           XpTask         @relation(fields: [taskId], references: [id], onDelete: Restrict)
   // Accounting window label (e.g. "2026-10-22" / "2026-W43"), NOT a
   // uniqueness key — repeatable tasks keep many valid completions per period
   // up to configured caps (enforced by COUNT in the award transaction, R1).
@@ -1258,13 +1286,13 @@ model XpTaskCompletion {
   // indexes declared in raw SQL in the M1 migration:
   //   (taskId, pid) WHERE isOnce AND resourceId IS NULL
   //   (taskId, pid, resourceId) WHERE isOnce AND resourceId IS NOT NULL
-  appId          String   @default("")
+  appId          String         @default("")
   eventId        String
-  isOnce         Boolean  @default(false)
+  isOnce         Boolean        @default(false)
   resourceId     String?
-  awardedEntryId String?  @unique
+  awardedEntryId String?        @unique
   awardedEntry   XpLedgerEntry? @relation("CompletionAward", fields: [awardedEntryId], references: [id], onDelete: SetNull)
-  createdAt      DateTime @db.Timestamptz(3) @default(now())
+  createdAt      DateTime       @default(now()) @db.Timestamptz(3)
 
   @@unique([appId, eventId])
   @@index([pid])
@@ -1273,25 +1301,25 @@ model XpTaskCompletion {
 }
 
 model XpLedgerEntry {
-  id            String   @id @default(uuid())
-  pid           String
-  identity      Identity @relation(fields: [pid], references: [pid], onDelete: Cascade)
-  deltaXp       BigInt
-  balanceAfter  BigInt
-  levelAfter    Int
+  id              String          @id @default(uuid())
+  pid             String
+  identity        Identity        @relation(fields: [pid], references: [pid], onDelete: Cascade)
+  deltaXp         BigInt
+  balanceAfter    BigInt
+  levelAfter      Int
   // task_award | manual_adjustment | reversal
-  kind          String
-  taskId        String?
-  task          XpTask?  @relation(fields: [taskId], references: [id], onDelete: SetNull)
+  kind            String
+  taskId          String?
+  task            XpTask?         @relation(fields: [taskId], references: [id], onDelete: SetNull)
   // Per-app idempotency key (informational here; enforced unique as the
   // composite (appId, eventId) on XpTaskCompletion).
-  eventId       String?
-  appId         String?
-  reason        String?
-  actorAdminId  String?
+  eventId         String?
+  appId           String?
+  reason          String?
+  actorAdminId    String?
   policyVersionId String
   policy          XpPolicyVersion @relation(fields: [policyVersionId], references: [id], onDelete: Restrict)
-  createdAt     DateTime @db.Timestamptz(3) @default(now())
+  createdAt       DateTime        @default(now()) @db.Timestamptz(3)
 
   completion XpTaskCompletion? @relation("CompletionAward")
 
@@ -1302,14 +1330,14 @@ model XpLedgerEntry {
 
 // Per-app award caps (M3 enforcement; admin-configured, never hardcoded).
 model XpQuota {
-  appId         String  // FK to PidApp.id; also the PK (one row per app).
-  app           PidApp  @relation(fields: [appId], references: [id], onDelete: Cascade)
+  appId         String // FK to PidApp.id; also the PK (one row per app).
+  app           PidApp   @relation(fields: [appId], references: [id], onDelete: Cascade)
   dailyCap      Int?
   weeklyCap     Int?
   monthlyCap    Int?
-  suspended     Boolean @default(false)
+  suspended     Boolean  @default(false)
   suspendReason String?
-  updatedAt     DateTime @db.Timestamptz(3) @updatedAt
+  updatedAt     DateTime @updatedAt @db.Timestamptz(3)
 
   @@id([appId])
   @@map("xp_quotas")
@@ -1318,26 +1346,26 @@ model XpQuota {
 // Organization-level cap: aggregate across all apps of one developer org,
 // keyed by PidApp.ownerPid (R2 lock order: state → quota → org quota).
 model XpOrgQuota {
-  ownerPid    String   // FK to Identity.pid (the app owner's PID); also the PK.
-  owner       Identity @relation(fields: [ownerPid], references: [pid], onDelete: Cascade)
-  dailyCap    Int?
-  weeklyCap   Int?
-  monthlyCap  Int?
-  updatedAt   DateTime @db.Timestamptz(3) @updatedAt
+  ownerPid   String // FK to Identity.pid (the app owner's PID); also the PK.
+  owner      Identity @relation(fields: [ownerPid], references: [pid], onDelete: Cascade)
+  dailyCap   Int?
+  weeklyCap  Int?
+  monthlyCap Int?
+  updatedAt  DateTime @updatedAt @db.Timestamptz(3)
 
   @@id([ownerPid])
   @@map("xp_org_quotas")
 }
 
 model XpSuspiciousActivity {
-  id        String   @id @default(uuid())
+  id        String    @id @default(uuid())
   pid       String?
   identity  Identity? @relation(fields: [pid], references: [pid], onDelete: SetNull)
   appId     String?
   signal    String
   detail    Json?
-  reviewed  Boolean  @default(false)
-  createdAt DateTime @db.Timestamptz(3) @default(now())
+  reviewed  Boolean   @default(false)
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
 
   @@index([reviewed, createdAt])
   @@map("xp_suspicious_activities")
@@ -1356,7 +1384,7 @@ model SystemSetting {
   description String?
   updatedBy   String
   version     Int      @default(1)
-  updatedAt   DateTime @db.Timestamptz(3) @updatedAt
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
 
   @@map("system_settings")
 }
@@ -1371,7 +1399,7 @@ model SystemSettingHistory {
   reason    String
   version   Int
   updatedBy String
-  createdAt DateTime @db.Timestamptz(3) @default(now())
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
 
   @@index([key, createdAt])
   @@map("system_setting_history")
@@ -1391,7 +1419,7 @@ model BackfillRun {
   processed     Int       @default(0)
   updated       Int       @default(0)
   actor         String
-  startedAt     DateTime  @db.Timestamptz(3) @default(now())
+  startedAt     DateTime  @default(now()) @db.Timestamptz(3)
   finishedAt    DateTime? @db.Timestamptz(3)
 
   @@index([startedAt])
@@ -1412,7 +1440,7 @@ model UsageEvent {
   month       String
   // Server classification of the app, decided when the event is written.
   firstParty  Boolean  @default(false)
-  createdAt   DateTime @db.Timestamptz(3) @default(now())
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
 
   @@unique([appClientId, pid, month, reason])
   @@index([appClientId, month])
@@ -1431,7 +1459,7 @@ model UsageMonthly {
   // the only usage the allowance/overage applies to. Total MAU counts every row.
   web3        Boolean  @default(false)
   firstParty  Boolean  @default(false)
-  createdAt   DateTime @db.Timestamptz(3) @default(now())
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
 
   @@unique([appClientId, pid, month])
   @@index([appClientId, month])
@@ -1440,29 +1468,30 @@ model UsageMonthly {
 
 // Direct app Checkout intent. Money and event outbox commit together.
 model FiatPayment {
-  nextCheckAt DateTime @default(now()) @db.Timestamptz(3)
-  id String @id
-  appClientId String
-  payerPid String?
+  nextCheckAt    DateTime  @default(now()) @db.Timestamptz(3)
+  id             String    @id
+  appClientId    String
+  payerPid       String?
   beneficiaryPid String
-  externalId String
-  description String?
-  metadata Json
-  amountIdr BigInt
-  feeIdr BigInt
-  totalIdr BigInt
-  quote Json
+  externalId     String
+  description    String?
+  metadata       Json
+  amountIdr      BigInt
+  feeIdr         BigInt
+  totalIdr       BigInt
+  quote          Json
   // Which checkout adapter created this intent (`CheckoutAdapter.name`).
   // Reconciliation ALWAYS uses this, so switching the active provider never
   // abandons outstanding payments.
-  provider String @default("doku-checkout")
-  providerRef String @unique
-  paymentUrl String?
-  status String @default("created")
-  expiresAt DateTime @db.Timestamptz(3)
-  paidAt DateTime? @db.Timestamptz(3)
-  createdAt DateTime @default(now()) @db.Timestamptz(3)
-  refundedIdr BigInt @default(0)
+  provider       String    @default("doku-checkout")
+  providerRef    String    @unique
+  paymentUrl     String?
+  status         String    @default("created")
+  expiresAt      DateTime  @db.Timestamptz(3)
+  paidAt         DateTime? @db.Timestamptz(3)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  refundedIdr    BigInt    @default(0)
+
   @@unique([appClientId, externalId])
   @@index([status, createdAt])
   @@map("fiat_payments")
@@ -1470,10 +1499,10 @@ model FiatPayment {
 
 // Per-app login history, independent of monthly usage and origin-scoped grants.
 model AppUser {
-  appClientId String
-  pid String
+  appClientId  String
+  pid          String
   firstLoginAt DateTime @default(now()) @db.Timestamptz(3)
-  lastLoginAt DateTime @default(now()) @db.Timestamptz(3)
+  lastLoginAt  DateTime @default(now()) @db.Timestamptz(3)
 
   @@id([appClientId, pid])
   @@index([appClientId, lastLoginAt])
@@ -1485,123 +1514,298 @@ enum ProviderCategory {
   web2
   web3
 }
+
 enum ProviderProtocol {
   oauth
   email_otp
   passkey
   wallet_signature
 }
+
 enum ChainSupportMode {
   all
   selected
 }
+
 model LoginProvider {
-  code String @id
-  name String
-  imageUrl String? @map("image_url")
-  category ProviderCategory
-  protocol ProviderProtocol
-  isAvailable Boolean @default(false)
-  createdAt DateTime @default(now()) @db.Timestamptz(3)
-  updatedAt DateTime @default(now()) @updatedAt @db.Timestamptz(3)
-  domains CredentialDomain[]
-  chainPolicies ProviderChainPolicy[]
-  appSettings AppLoginProvider[]
-  oauthConfigs AppOAuthConfig[]
+  code                String                @id
+  name                String
+  imageUrl            String?               @map("image_url")
+  category            ProviderCategory
+  protocol            ProviderProtocol
+  isAvailable         Boolean               @default(false)
+  createdAt           DateTime              @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime              @default(now()) @updatedAt @db.Timestamptz(3)
+  domains             CredentialDomain[]
+  credentials         IdentityCredential[]
+  chainPolicies       ProviderChainPolicy[]
+  appSettings         AppLoginProvider[]
+  oauthConfigs        AppOAuthConfig[]
   platformOauthConfig PlatformOAuthConfig?
-  ssoCodes SsoCode[]
-  walletChallenges WalletAuthChallenge[]
-  claimTickets ClaimTicket[]
-  loginEvents LoginEvent[]
+  ssoCodes            SsoCode[]
+  walletChallenges    WalletAuthChallenge[]
+  claimTickets        ClaimTicket[]
+  loginEvents         LoginEvent[]
+
   @@map("providers")
 }
+
 model ChainFamily {
-  code String @id
-  chains Chain[]
-  providerPolicies ProviderChainPolicy[]
+  code              String                @id
+  chains            Chain[]
+  providerPolicies  ProviderChainPolicy[]
   credentialDomains CredentialDomain[]
+
   @@map("chain_families")
 }
+
 // A scope is EITHER an OAuth/email issuer OR a wallet chain family, never a wallet brand.
 model CredentialDomain {
-  code String @id
+  code         String               @id
   providerCode String?
-  provider LoginProvider? @relation(fields: [providerCode], references: [code], onDelete: Restrict)
-  namespace String?
-  family ChainFamily? @relation(fields: [namespace], references: [code], onDelete: Restrict)
-  credentials IdentityCredential[]
+  provider     LoginProvider?       @relation(fields: [providerCode], references: [code], onDelete: Restrict)
+  namespace    String?
+  family       ChainFamily?         @relation(fields: [namespace], references: [code], onDelete: Restrict)
+  credentials  IdentityCredential[]
+
   @@map("credential_domains")
 }
+
 model ProviderChainPolicy {
-  id String @id @default(uuid())
+  id           String                   @id @default(uuid())
   providerCode String
-  provider LoginProvider @relation(fields: [providerCode], references: [code], onDelete: Restrict)
-  namespace String
-  family ChainFamily @relation(fields: [namespace], references: [code], onDelete: Restrict)
-  mode ChainSupportMode @default(selected)
-  selections ProviderChainSelection[]
+  provider     LoginProvider            @relation(fields: [providerCode], references: [code], onDelete: Restrict)
+  namespace    String
+  family       ChainFamily              @relation(fields: [namespace], references: [code], onDelete: Restrict)
+  mode         ChainSupportMode         @default(selected)
+  selections   ProviderChainSelection[]
+
   @@unique([providerCode, namespace])
   @@map("provider_chain_policies")
 }
+
 model ProviderChainSelection {
   policyId String
-  policy ProviderChainPolicy @relation(fields: [policyId], references: [id], onDelete: Cascade)
-  chainId String
-  chain Chain @relation(fields: [chainId], references: [id], onDelete: Restrict)
+  policy   ProviderChainPolicy @relation(fields: [policyId], references: [id], onDelete: Cascade)
+  chainId  String
+  chain    Chain               @relation(fields: [chainId], references: [id], onDelete: Restrict)
+
   @@id([policyId, chainId])
   @@index([chainId])
   @@map("provider_chain_selections")
 }
+
 // Row presence enables a provider. No duplicated boolean/array on pid_apps.
 model AppLoginProvider {
-  appId String
-  app PidApp @relation(fields: [appId], references: [id], onDelete: Cascade)
+  appId        String
+  app          PidApp        @relation(fields: [appId], references: [id], onDelete: Cascade)
   providerCode String
-  provider LoginProvider @relation(fields: [providerCode], references: [code], onDelete: Restrict)
+  provider     LoginProvider @relation(fields: [providerCode], references: [code], onDelete: Restrict)
+
   @@id([appId, providerCode])
   @@map("app_login_providers")
 }
+
 // Storage contract only; custom OAuth exchange is not yet implemented.
 model AppOAuthConfig {
-  appId String
-  app PidApp @relation(fields: [appId], references: [id], onDelete: Cascade)
-  providerCode String
-  provider LoginProvider @relation(fields: [providerCode], references: [code], onDelete: Restrict)
-  clientId String
+  appId           String
+  app             PidApp        @relation(fields: [appId], references: [id], onDelete: Cascade)
+  providerCode    String
+  provider        LoginProvider @relation(fields: [providerCode], references: [code], onDelete: Restrict)
+  clientId        String
   clientSecretEnc String
-  secretUpdatedAt DateTime @default(now()) @db.Timestamptz(3)
+  secretUpdatedAt DateTime      @default(now()) @db.Timestamptz(3)
+
   @@id([appId, providerCode])
   @@map("app_oauth_configs")
 }
+
 // Platform-level OAuth client (admin-managed). One row per OAuth provider;
 // per-app overrides stay in AppOAuthConfig and are not runtime-wired. The
 // secret is write-only (`enc:v1:` envelope, PID_SECRETS_ENC_KEY) and is never
 // selected by a read path. Endpoints are code-owned adapter constants — no
 // admin-supplied URLs, so there is no SSRF surface.
 model PlatformOAuthConfig {
-  providerCode String @id
-  provider LoginProvider @relation(fields: [providerCode], references: [code], onDelete: Restrict)
-  clientId String
+  providerCode    String        @id
+  provider        LoginProvider @relation(fields: [providerCode], references: [code], onDelete: Restrict)
+  clientId        String
   clientSecretEnc String
-  scopes String[] @default([])
-  redirectUri String
-  secretUpdatedAt DateTime @default(now()) @db.Timestamptz(3)
-  updatedAt DateTime @default(now()) @updatedAt @db.Timestamptz(3)
+  scopes          String[]      @default([])
+  redirectUri     String
+  secretUpdatedAt DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime      @default(now()) @updatedAt @db.Timestamptz(3)
+
   @@map("platform_oauth_configs")
 }
+
 // One event per successful SSO exchange. NULL provider means unknown/legacy session reuse.
 model LoginEvent {
-  id String @id @default(uuid())
-  exchangeId String @unique
-  appId String
-  app PidApp @relation(fields: [appId], references: [id], onDelete: Restrict)
-  pid String
-  identity Identity @relation(fields: [pid], references: [pid], onDelete: Restrict)
-  providerCode String?
-  provider LoginProvider? @relation(fields: [providerCode], references: [code], onDelete: Restrict)
+  id               String         @id @default(uuid())
+  exchangeId       String         @unique
+  appId            String
+  app              PidApp         @relation(fields: [appId], references: [id], onDelete: Restrict)
+  pid              String
+  identity         Identity       @relation(fields: [pid], references: [pid], onDelete: Restrict)
+  providerCode     String?
+  provider         LoginProvider? @relation(fields: [providerCode], references: [code], onDelete: Restrict)
   // Wallet connector is client-selected, never cryptographic proof of extension brand.
   providerEvidence String
-  occurredAt DateTime @default(now()) @db.Timestamptz(3)
+  occurredAt       DateTime       @default(now()) @db.Timestamptz(3)
+
   @@index([appId, pid, occurredAt])
   @@map("login_events")
+}
+
+// ---- Agent integration (docs/plan/07-agent-integration.md, stage S1) ----
+
+// Agent ID attachment: proof that this PID controls an external Agentic Wallet
+// holder address. Three authorities stay separate — this row proves control of
+// an address; it is not a login credential and grants no authority over the
+// identity's PeridotID smart account. `reported_name` is what the owner typed;
+// no resolver exists in the MVP, so it must never be rendered as "resolved".
+// `commitment` is an opaque, salted PID binding — never a reversible PID hash.
+model AgentIdentityLink {
+  id                String          @id @default(uuid())
+  pid               String
+  identity          Identity        @relation(fields: [pid], references: [pid], onDelete: Cascade)
+  chainId           String
+  chain             Chain           @relation(fields: [chainId], references: [id], onDelete: Restrict)
+  chainNumber       Int // EIP-155 chain id as signed — never re-derived from the registry
+  agentContract     String // official Agent ID contract, lowercased
+  holderAddress     String // EVM holder address, lowercased
+  reportedName      String
+  commitment        String // 0x + 64 hex
+  status            AgentLinkStatus @default(proof_verified)
+  holderVerifiedAt  DateTime?       @db.Timestamptz(3)
+  verifiedBlock     BigInt? // block the holder status was read at
+  // On-chain activation: PeridotAgentRegistry.AgentLinked(holder, commitment).
+  registryTxHash    String?
+  registryBlock     BigInt?
+  registryBlockHash String?
+  revokedAt         DateTime?       @db.Timestamptz(3)
+  createdAt         DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime        @updatedAt @db.Timestamptz(3)
+
+  @@index([pid])
+  @@index([chainId])
+  @@map("agent_identity_links")
+}
+
+// Short-lived, single-use signing request. `typed_data` is stored verbatim so
+// the server verifies exactly what was offered to the wallet; `digest` is the
+// EIP-712 digest computed at issue time. Consumed with a compare-and-set, so a
+// replayed signature can never mint a second link.
+model AgentLinkChallenge {
+  id            String    @id @default(uuid())
+  pid           String
+  identity      Identity  @relation(fields: [pid], references: [pid], onDelete: Cascade)
+  chainId       String
+  chain         Chain     @relation(fields: [chainId], references: [id], onDelete: Restrict)
+  chainNumber   Int
+  agentContract String
+  holderAddress String
+  reportedName  String
+  nonce         String    @unique
+  typedData     Json
+  digest        String
+  expiresAt     DateTime  @db.Timestamptz(3)
+  consumedAt    DateTime? @db.Timestamptz(3)
+  createdAt     DateTime  @default(now()) @db.Timestamptz(3)
+
+  @@index([pid])
+  @@index([expiresAt])
+  @@map("agent_link_challenges")
+}
+
+// ---- MCP OAuth (docs/plan/07-agent-integration.md, stage S2) ----
+
+// A validated `/oauth/authorize` call waiting for the user's consent. Created
+// before login (no pid yet) so a cold visitor can authenticate first; consumed
+// once, by either approve or deny. `resource` is the MCP endpoint the token is
+// addressed to — never a free-form upstream URL.
+enum McpOAuthRequestStatus {
+  pending
+  approved
+  denied
+}
+
+model McpOAuthRequest {
+  id            String                @id @default(uuid())
+  clientId      String
+  redirectUri   String
+  resource      String
+  scopes        String[]
+  state         String?
+  codeChallenge String
+  status        McpOAuthRequestStatus @default(pending)
+  expiresAt     DateTime              @db.Timestamptz(3)
+  consumedAt    DateTime?             @db.Timestamptz(3)
+  createdAt     DateTime              @default(now()) @db.Timestamptz(3)
+
+  @@index([expiresAt])
+  @@map("mcp_oauth_requests")
+}
+
+// Authorization code, stored hashed: a database leak is not a usable credential.
+// Bound to client, exact redirect, resource, PKCE challenge and the account set
+// consented at issue time, so the exchange cannot widen any of them.
+model McpOAuthCode {
+  id            String    @id @default(uuid())
+  codeHash      String    @unique
+  pid           String
+  clientId      String
+  redirectUri   String
+  resource      String
+  scopes        String[]
+  accountIds    String[]
+  codeChallenge String
+  expiresAt     DateTime  @db.Timestamptz(3)
+  consumedAt    DateTime? @db.Timestamptz(3)
+  createdAt     DateTime  @default(now()) @db.Timestamptz(3)
+
+  @@index([expiresAt])
+  @@index([pid])
+  @@map("mcp_oauth_codes")
+}
+
+// What the user consented to. Access tokens carry this id; revoking it stops
+// every future call even while an unexpired JWT exists.
+enum McpOAuthGrantStatus {
+  active
+  revoked
+}
+
+model McpOAuthGrant {
+  id         String              @id @default(uuid())
+  pid        String
+  clientId   String
+  resource   String
+  scopes     String[]
+  accountIds String[]
+  status     McpOAuthGrantStatus @default(active)
+  lastUsedAt DateTime?           @db.Timestamptz(3)
+  revokedAt  DateTime?           @db.Timestamptz(3)
+  createdAt  DateTime            @default(now()) @db.Timestamptz(3)
+
+  refreshTokens McpOAuthRefreshToken[]
+
+  @@index([pid])
+  @@map("mcp_oauth_grants")
+}
+
+// Opaque refresh token, hashed, one row per rotation. `rotatedAt`/`revokedAt`
+// on an already-rotated row is a replay: the whole grant is revoked, not just
+// that token.
+model McpOAuthRefreshToken {
+  id        String        @id @default(uuid())
+  tokenHash String        @unique
+  grantId   String
+  grant     McpOAuthGrant @relation(fields: [grantId], references: [id], onDelete: Cascade)
+  expiresAt DateTime      @db.Timestamptz(3)
+  rotatedAt DateTime?     @db.Timestamptz(3)
+  revokedAt DateTime?     @db.Timestamptz(3)
+  createdAt DateTime      @default(now()) @db.Timestamptz(3)
+
+  @@index([grantId])
+  @@map("mcp_oauth_refresh_tokens")
 }

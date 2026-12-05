@@ -5,6 +5,8 @@ import { PrismaClient } from "@prisma/client";
 import {
   SOLANA_DEVNET_REFERENCE,
   SOLANA_DEVNET_RPC,
+  SOLANA_MAINNET_BETA_REFERENCE,
+  SOLANA_MAINNET_RPC,
   SOLANA_NAMESPACE,
   SOLANA_PROGRAM_ID,
   SOLANA_TESTNET_PROGRAM_ID,
@@ -14,7 +16,7 @@ import {
   STELLAR_TESTNET_EXPLORER,
   STELLAR_TESTNET_REFERENCE,
   STELLAR_TESTNET_RPC,
-} from "../src/common/chains";
+} from "../src/shared/chains";
 
 const prisma = new PrismaClient();
 
@@ -23,6 +25,43 @@ const EVM = [
   { reference: "97", name: "bsc-testnet", nativeSymbol: "tBNB", rpcEnv: "EVM_RPC_URL_97" },
   { reference: "421614", name: "arbitrum-sepolia", nativeSymbol: "ETH", rpcEnv: "EVM_RPC_URL_421614" },
   { reference: "84532", name: "base-sepolia", nativeSymbol: "ETH", rpcEnv: "EVM_RPC_URL_84532" },
+];
+
+// Mainnet counterparts of the rows above (no Ethereum row: there is no
+// sepolia row to mirror). Every network exists on CoinGecko Onchain
+// (`eth|bsc|arbitrum|base|solana|monad`, checked 2026-12-03) and each chain id
+// was confirmed against the live RPC (`eth_chainId`), as was the Solana
+// genesis hash. No deployable contracts are seeded: nothing is deployed on
+// mainnet yet, and the availability gates fail closed without them.
+const MAINNET_EVM = [
+  {
+    reference: "56",
+    name: "bsc",
+    nativeSymbol: "BNB",
+    rpcUrl: "https://bsc-rpc.publicnode.com",
+    logoUrl: "https://coin-images.coingecko.com/asset_platforms/images/1/large/bnb_smart_chain.png",
+  },
+  {
+    reference: "42161",
+    name: "arbitrum-one",
+    nativeSymbol: "ETH",
+    rpcUrl: "https://arbitrum-one-rpc.publicnode.com",
+    logoUrl: "https://coin-images.coingecko.com/asset_platforms/images/33/large/AO_logomark.png",
+  },
+  {
+    reference: "8453",
+    name: "base",
+    nativeSymbol: "ETH",
+    rpcUrl: "https://base-rpc.publicnode.com",
+    logoUrl: "https://coin-images.coingecko.com/asset_platforms/images/131/large/base.png",
+  },
+  {
+    reference: "143",
+    name: "monad",
+    nativeSymbol: "MON",
+    rpcUrl: "https://rpc.monad.xyz",
+    logoUrl: "https://coin-images.coingecko.com/asset_platforms/images/22182/large/monad.png",
+  },
 ];
 
 async function main(): Promise<void> {
@@ -118,6 +157,45 @@ async function main(): Promise<void> {
         create: { chainId: chain.id, type: "account_implementation", address: implementation, versionLabel: "v1" },
       });
     }
+  }
+
+  // Mainnet rows mirroring the test rows above (CoinGecko-validated, see
+  // MAINNET_EVM). No contracts: nothing is deployed on mainnet yet, and the
+  // availability gates fail closed without them. Re-runnable upserts.
+  await prisma.chain.upsert({
+    where: {
+      namespace_reference: { namespace: SOLANA_NAMESPACE, reference: SOLANA_MAINNET_BETA_REFERENCE },
+    },
+    update: {},
+    create: {
+      namespace: SOLANA_NAMESPACE,
+      reference: SOLANA_MAINNET_BETA_REFERENCE,
+      name: "solana-mainnet",
+      nativeSymbol: "SOL",
+      decimals: 9,
+      rpcUrls: [SOLANA_MAINNET_RPC],
+      explorerUrl: "https://explorer.solana.com",
+      logoUrl: "https://coin-images.coingecko.com/asset_platforms/images/5/large/solana.png",
+      isTestnet: false,
+      isActive: true,
+    },
+  });
+  for (const c of MAINNET_EVM) {
+    await prisma.chain.upsert({
+      where: { namespace_reference: { namespace: "eip155", reference: c.reference } },
+      update: {},
+      create: {
+        namespace: "eip155",
+        reference: c.reference,
+        name: c.name,
+        nativeSymbol: c.nativeSymbol,
+        decimals: 18,
+        rpcUrls: [c.rpcUrl],
+        logoUrl: c.logoUrl,
+        isTestnet: false,
+        isActive: true,
+      },
+    });
   }
 
   // Stellar testnet row (ANT-709 P1 S1 §5: AC5.5–AC5.8, testnet-only).
