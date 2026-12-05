@@ -1,0 +1,74 @@
+// Predefined MCP OAuth clients (docs/plan/07-agent-integration.md §1.2).
+//
+// No dynamic client registration and no CIMD: the set of clients is an operator
+// decision baked into config, and every redirect URI must match a registered
+// string exactly. Unknown clients fail closed (empty list = nothing works), which
+// is the correct failure for an authorization server.
+import { isLoopbackReturnTo } from "../auth/sso.service";
+
+/** Everything an MCP client may ask for. Nothing outside this list is grantable. */
+export const MCP_SCOPES = ["wallet:read", "payments:read", "agent:link"] as const;
+export type McpScope = (typeof MCP_SCOPES)[number];
+
+export interface McpOAuthClient {
+  clientId: string;
+  name: string;
+  redirectUris: string[];
+}
+
+const CLIENT_ID = /^[A-Za-z0-9._-]{3,64}$/;
+
+function absoluteHttpUrl(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  try {
+    const url = new URL(value);
+    return ["http:", "https:"].includes(url.protocol) && !url.hash;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Parse `MCP_OAUTH_CLIENTS` (JSON array). Invalid entries are dropped, never
+ * coerced: a half-understood client would be a redirect-URI guessing surface.
+ * Plain http is accepted only for loopback hosts, so a local client works while
+ * a remote one cannot be downgraded.
+ */
+export function parseMcpClients(raw: string | undefined): McpOAuthClient[] {
+  if (!raw?.trim()) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const out: McpOAuthClient[] = [];
+  const seen = new Set<string>();
+  for (const entry of parsed) {
+    if (!entry || typeof entry !== "object") continue;
+    const { clientId, name, redirectUris } = entry as Record<string, unknown>;
+    if (typeof clientId !== "string" || !CLIENT_ID.test(clientId) || seen.has(clientId)) continue;
+    if (typeof name !== "string" || !name.trim() || name.length > 64) continue;
+    if (!Array.isArray(redirectUris) || redirectUris.length === 0) continue;
+    const uris = redirectUris.filter(
+      (u) => absoluteHttpUrl(u) && (u.startsWith("https:") || isLoopbackReturnTo(u)),
+    );
+    if (uris.length === 0) continue;
+    seen.add(clientId);
+    out.push({ clientId, name: name.trim(), redirectUris: [...new Set(uris)] });
+  }
+  return out;
+}
+
+/** Space-delimited scope string → validated, deduped scopes. Empty = all. */
+export function parseScope(scope: string | undefined): McpScope[] {
+  const requested = (scope ?? "")
+    .split(/\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (requested.length === 0) return [...MCP_SCOPES];
+  const unknown = requested.filter((s) => !(MCP_SCOPES as readonly string[]).includes(s));
+  if (unknown.length > 0) throw new Error(`unknown_scope:${unknown.join(",")}`);
+  return [...new Set(requested)] as McpScope[];
+}

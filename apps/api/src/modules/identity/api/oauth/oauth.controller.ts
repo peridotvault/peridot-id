@@ -1,0 +1,161 @@
+// The MCP authorization server's HTTP surface (docs/plan/07-agent-integration.md S2).
+//
+// `/oauth/*` and `/.well-known/*` are protocol endpoints, not app routes: they
+// carry no `v1` prefix, and only `/oauth/token` is meant for a machine. The
+// consent endpoints are ordinary cookie-session writes, so they keep the guards
+// every other user-facing write uses.
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Post, Query, Res, UseGuards } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
+import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Response } from "express";
+import { resolveServiceUrls } from "../../../../shared/app-config";
+import { CsrfOriginGuard } from "../../../../shared/csrf-origin.guard";
+import { AuthenticatedUser, CurrentUser } from "../../../../shared/current-user.decorator";
+import { JwtAuthGuard } from "../../../../shared/jwt-auth.guard";
+import { UserTokenGuard } from "../../../../shared/user-token.guard";
+import { MCP_SCOPES } from "../../services/oauth/mcp-clients";
+import { OAuthError, OAuthService, type ConsentView, type McpGrantView, type McpTokenResponse } from "../../services/oauth/oauth.service";
+import { OAuthConsentDto } from "../../schemas/oauth/dto/oauth.dto";
+
+/** Repeatable query params arrive as arrays — only a single string is a valid value. */
+function one(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+@Controller()
+@UseGuards(ThrottlerGuard)
+export class OAuthController {
+  constructor(
+    private readonly oauth: OAuthService,
+    private readonly config: ConfigService,
+  ) {}
+
+  @Get(".well-known/oauth-authorization-server")
+  authorizationServer(): Record<string, unknown> {
+    const base = this.issuer();
+    return {
+      issuer: base,
+      authorization_endpoint: `${base}/oauth/authorize`,
+      token_endpoint: `${base}/oauth/token`,
+      response_types_supported: ["code"],
+      grant_types_supported: ["authorization_code", "refresh_token"],
+      code_challenge_methods_supported: ["S256"],
+      token_endpoint_auth_methods_supported: ["none"],
+      scopes_supported: MCP_SCOPES,
+      resource: this.oauth.resourceUrl(),
+    };
+  }
+
+  @Get(".well-known/oauth-protected-resource")
+  protectedResource(): Record<string, unknown> {
+    return {
+      resource: this.oauth.resourceUrl(),
+      authorization_servers: [this.issuer()],
+      scopes_supported: MCP_SCOPES,
+      bearer_methods_supported: ["header"],
+    };
+  }
+
+  /**
+   * Browser entry from an MCP client. Only a registered client + exact redirect
+   * may receive a redirect at all; everything after that is a protocol error
+   * returned to the client's own URI with the original `state`.
+   */
+  @Get("oauth/authorize")
+  async authorize(
+    @Query() query: Record<string, unknown>,
+    @Res() res: Response,
+  ): Promise<void> {
+    const clientId = one(query["client_id"]);
+    const redirectUri = one(query["redirect_uri"]);
+    const state = one(query["state"]);
+    this.oauth.clientForRedirect(clientId, redirectUri);
+    try {
+      const { requestId } = await this.oauth.prepare({
+        responseType: one(query["response_type"]),
+        clientId,
+        redirectUri,
+        codeChallenge: one(query["code_challenge"]),
+        codeChallengeMethod: one(query["code_challenge_method"]),
+        resource: one(query["resource"]),
+        scope: one(query["scope"]),
+        state,
+      });
+      const walletUrl = resolveServiceUrls((key, def) => this.config.get(key, def)).walletUrl.replace(/\/+$/, "");
+      res.redirect(302, `${walletUrl}/consent?request=${encodeURIComponent(requestId)}`);
+    } catch (err) {
+      // A non-protocol failure must stay a 500: redirecting it would tell the
+      // client an authorization decision was made when none was.
+      if (!(err instanceof OAuthError)) throw err;
+      const url = new URL(redirectUri as string);
+      url.searchParams.set("error", err.code);
+      if (state) url.searchParams.set("state", state);
+      res.redirect(302, url.toString());
+    }
+  }
+
+  /** What the consent screen renders. Session-only, and only for a pending request. */
+  @Get("oauth/consent/:requestId")
+  @UseGuards(JwtAuthGuard)
+  consentView(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("requestId", ParseUUIDPipe) requestId: string,
+  ): Promise<ConsentView> {
+    return this.oauth.view(user.pid, requestId);
+  }
+
+  @Post("oauth/authorize/consent")
+  @HttpCode(200)
+  @UseGuards(JwtAuthGuard, UserTokenGuard, CsrfOriginGuard)
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  consent(@CurrentUser() user: AuthenticatedUser, @Body() dto: OAuthConsentDto): Promise<{ redirectTo: string }> {
+    return this.oauth.consent(user.pid, dto.requestId, dto.decision, dto.accountIds ?? []);
+  }
+
+  /** Machine endpoint. No cookies are read here, and nothing is cached. */
+  @Post("oauth/token")
+  @HttpCode(200)
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  token(
+    @Body() body: Record<string, unknown>,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<McpTokenResponse> {
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Pragma", "no-cache");
+    const flat: Record<string, string | undefined> = {};
+    for (const [key, value] of Object.entries(body ?? {})) {
+      if (typeof value === "string") flat[key] = value;
+    }
+    return this.oauth.token(flat);
+  }
+
+  private issuer(): string {
+    return resolveServiceUrls((key, def) => this.config.get(key, def)).apiUrl.replace(/\/+$/, "");
+  }
+}
+
+/** The owner's view of live MCP connections (revoke revokes the grant + its refresh family). */
+@Controller("v1/agent/oauth")
+@UseGuards(ThrottlerGuard)
+export class OAuthGrantsController {
+  constructor(private readonly oauth: OAuthService) {}
+
+  @Get("grants")
+  @UseGuards(JwtAuthGuard, UserTokenGuard)
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  list(@CurrentUser() user: AuthenticatedUser): Promise<McpGrantView[]> {
+    return this.oauth.listGrants(user.pid);
+  }
+
+  @Delete("grants/:id")
+  @HttpCode(200)
+  @UseGuards(JwtAuthGuard, UserTokenGuard)
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  async revoke(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("id", ParseUUIDPipe) id: string,
+  ): Promise<{ ok: true }> {
+    await this.oauth.revokeGrant(user.pid, id);
+    return { ok: true };
+  }
+}
