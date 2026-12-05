@@ -1,0 +1,127 @@
+import { BadRequestException, NotFoundException } from "@nestjs/common";
+import { IdentityService } from "../../../../../src/modules/identity/services/identity/identity.service";
+
+function prismaMock() {
+  const mocks: Record<string, unknown> = {
+    identityCredential: {
+      findFirst: jest.fn(async () => null),
+      count: jest.fn(async () => 0),
+      delete: jest.fn(async () => ({})),
+    },
+    wallet: {
+      findUnique: jest.fn(async () => null),
+      create: jest.fn(async () => ({})),
+    },
+  };
+  return mocks as any;
+}
+
+function setup() {
+  const prisma = prismaMock();
+  const service = new IdentityService(prisma as never);
+  return { service, prisma };
+}
+
+describe("IdentityService", () => {
+  it("unlinkCredential deletes only the credential row and never touches the wallet", async () => {
+    const { service, prisma } = setup();
+    prisma.identityCredential.findFirst.mockResolvedValue({ id: "cred-1" });
+    prisma.identityCredential.count.mockResolvedValue(2);
+
+    await service.unlinkCredential("pid_01HASH", "cred-1");
+
+    expect(prisma.identityCredential.delete).toHaveBeenCalledWith({ where: { id: "cred-1" } });
+    expect(prisma.wallet.findUnique).not.toHaveBeenCalled();
+    expect(prisma.wallet.create).not.toHaveBeenCalled();
+  });
+
+  it("unlinkCredential rejects when it would remove the last credential", async () => {
+    const { service, prisma } = setup();
+    prisma.identityCredential.findFirst.mockResolvedValue({ id: "cred-1" });
+    prisma.identityCredential.count.mockResolvedValue(1);
+
+    await expect(service.unlinkCredential("pid_01HASH", "cred-1")).rejects.toThrow(BadRequestException);
+    expect(prisma.identityCredential.delete).not.toHaveBeenCalled();
+  });
+
+  it("unlinkCredential rejects an unknown credential", async () => {
+    const { service, prisma } = setup();
+
+    await expect(service.unlinkCredential("pid_01HASH", "cred-missing")).rejects.toThrow(NotFoundException);
+    expect(prisma.identityCredential.delete).not.toHaveBeenCalled();
+  });
+
+  it("unlink-then-relogin: removing Google (with another credential present) keeps the wallet (PRD §3)", async () => {
+    const creds = new Map([
+      ["cred-google", { id: "cred-google", pid: "pid_01HASH", provider: "google" }],
+      ["cred-other", { id: "cred-other", pid: "pid_01HASH", provider: "discord" }],
+    ]);
+    const wallets = new Map([
+      ["pid_01HASH", { id: "wallet-1", chain: "solana", address: "addr-1", status: "active" }],
+    ]);
+    const prisma = {
+      identityCredential: {
+        findFirst: jest.fn(async ({ where }: { where: { id: string; pid: string } }) =>
+          [...creds.values()].find((c) => c.id === where.id && c.pid === where.pid) ?? null,
+        ),
+        count: jest.fn(async ({ where }: { where: { pid: string } }) =>
+          [...creds.values()].filter((c) => c.pid === where.pid).length,
+        ),
+        delete: jest.fn(async ({ where }: { where: { id: string } }) => {
+          creds.delete(where.id);
+          return { id: where.id };
+        }),
+      },
+      wallet: {
+        findUnique: jest.fn(async ({ where }: { where: { pid: string } }) => wallets.get(where.pid) ?? null),
+        create: jest.fn(async () => ({})),
+      },
+    };
+    const service = new IdentityService(prisma as never);
+
+    await service.unlinkCredential("pid_01HASH", "cred-google");
+
+    expect(creds.has("cred-google")).toBe(false);
+    expect(creds.has("cred-other")).toBe(true);
+    expect(await prisma.wallet.findUnique({ where: { pid: "pid_01HASH" } })).toEqual({
+      id: "wallet-1",
+      chain: "solana",
+      address: "addr-1",
+      status: "active",
+    });
+  });
+
+  it("deleteAccount revokes all sessions and soft-deletes the identity", async () => {
+    const updated: Array<Record<string, unknown>> = [];
+    const prisma: Record<string, unknown> = {
+      $transaction: jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
+      session: {
+        updateMany: jest.fn(async ({ where, data }: { where: unknown; data: unknown }) => {
+          updated.push({ op: "session.updateMany", where, data });
+          return { count: 2 };
+        }),
+      },
+      identity: {
+        update: jest.fn(async ({ where, data }: { where: unknown; data: unknown }) => {
+          updated.push({ op: "identity.update", where, data });
+          return { pid: "pid_01HASH", ...(data as Record<string, unknown>) };
+        }),
+      },
+    };
+    const service = new IdentityService(prisma as never);
+
+    await service.deleteAccount("pid_01HASH");
+
+    expect(updated).toHaveLength(2);
+    expect(updated[0]).toEqual(
+      expect.objectContaining({ op: "session.updateMany", where: { device: { pid: "pid_01HASH" } }, data: { revokedAt: expect.any(Date) } }),
+    );
+    expect(updated[1]).toEqual(
+      expect.objectContaining({
+        op: "identity.update",
+        where: { pid: "pid_01HASH" },
+        data: expect.objectContaining({ status: "deleted", deletedAt: expect.any(Date) }),
+      }),
+    );
+  });
+});

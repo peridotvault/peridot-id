@@ -43,7 +43,7 @@ sync:
         - "**/*.tsbuildinfo"
         - .expo
         - "**/.expo"
-        - apps/api/test/.proof-out
+        - apps/api/tests/integration/.proof-out
         - mutagen.yml.lock
     permissions:
       defaultFileMode: 0644

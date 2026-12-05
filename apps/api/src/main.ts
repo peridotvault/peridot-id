@@ -7,12 +7,12 @@ import cookieParser from "cookie-parser";
 import type { NextFunction, Request, Response } from "express";
 import helmet from "helmet";
 import { AppModule } from "./app.module";
-import { PrismaExceptionFilter, Sanitize500Filter } from "./common/prisma-exception.filter";
-import { APP_ORIGINS_TTL_MS, isOriginAllowed, staticOriginsFor } from "./common/cors";
-import { PrismaService } from "./prisma/prisma.service";
-import { identityRouteForbidden, networkConsistencyError, pidNetwork } from "./common/network";
-import { mainnetApiBase } from "./common/app-config";
-import { identityProxy } from "./common/identity-proxy";
+import { PrismaExceptionFilter, Sanitize500Filter } from "./shared/prisma-exception.filter";
+import { APP_ORIGINS_TTL_MS, isOriginAllowed, staticOriginsFor } from "./shared/cors";
+import { PrismaService } from "./shared/db/prisma.service";
+import { identityRouteForbidden, networkConsistencyError, pidNetwork } from "./shared/network";
+import { mainnetApiBase } from "./shared/app-config";
+import { identityProxy } from "./shared/identity-proxy";
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { bodyParser: false });

@@ -14,7 +14,7 @@
     "db:generate": "prisma generate",
     "db:studio": "prisma studio",
     "db:seed": "ts-node prisma/seed.ts",
-    "proof:fiat": "ts-node test/fiat-live-proof.ts"
+    "proof:fiat": "ts-node tests/integration/fiat-live-proof.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1156.0",
