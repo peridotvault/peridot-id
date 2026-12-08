@@ -69,7 +69,7 @@ export function Agents() {
   return (
     <div className="flex flex-col">
       <Section className="border-t-0">
-        <SectionHead className="pb-4 pt-10">
+        <SectionHead className="pb-4">
           <h1 className="text-xl font-semibold text-foreground">Agents</h1>
         </SectionHead>
         <div className="px-6 pb-5">

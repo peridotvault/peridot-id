@@ -57,7 +57,7 @@ export function TabBar({
     return (
       <nav
         aria-label="Primary"
-        className={`flex shrink-0 flex-col bg-background py-4 ${rail ? "" : "min-h-dvh"}`}
+        className="flex shrink-0 flex-col bg-background py-4"
         style={{ width: rail ? theme.layout.navWidth : theme.layout.sidebarWidth }}
       >
         <div className="px-4 pb-6">

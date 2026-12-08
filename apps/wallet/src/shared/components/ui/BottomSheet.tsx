@@ -1,6 +1,8 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import { Dialog } from "./Dialog";
+import { IconButton } from "./IconButton";
 import { Pressable } from "../ui/Pressable";
+import { Section } from "./Section";
 import { StyleSheet } from "../../styles/stylesheet";
 import { cn } from "../../styles/cn";
 import { X } from "../icons";
@@ -8,6 +10,24 @@ import { X } from "../icons";
 // Exit animation length (`sheet-shrink` / `sheet-down` in base.css): the sheet
 // stays mounted this long after `visible` flips false.
 const EXIT_MS = 180;
+
+/** Sheet body padding. `SheetSection` cancels it so the rail runs edge to edge. */
+const SHEET_PAD = "px-5";
+
+/**
+ * One block of a sheet, separated from the block above by the app's section
+ * rail (`Section` → `border-t border-line`). The rail runs edge to edge; the
+ * content keeps the sheet's side padding. A block that bleeds full width (the
+ * line chart) is a plain div, never this. The block above owns `pb-4` and this
+ * owns `pt-4`, so the rail sits centred in 32px of space.
+ */
+export function SheetSection({ className, children, ...rest }: ComponentProps<"section">) {
+  return (
+    <Section {...rest} className={cn("-mx-5", className)}>
+      <div className={cn("flex flex-col gap-3 pt-4", SHEET_PAD)}>{children}</div>
+    </Section>
+  );
+}
 
 // Shared drawer: bottom-docked sheet slides up from the edge, `center` grows
 // from its own midline. Both shrink/slide back on close.
@@ -21,6 +41,7 @@ export function BottomSheet({
   scrimLabel,
   center,
   className,
+  footer,
   children,
 }: {
   visible: boolean;
@@ -32,6 +53,8 @@ export function BottomSheet({
   center?: boolean;
   /** Panel skin/width override (callers may want another surface or max width). */
   className?: string;
+  /** Action bar pinned under the scroll area, always in reach of a thumb. */
+  footer?: ReactNode;
   children: ReactNode;
 }) {
   // The dialog outlives `visible` by one exit animation, so closing plays the
@@ -57,23 +80,54 @@ export function BottomSheet({
       />
       <div
         className={cn(
-          "flex flex-col absolute left-0 right-0 mx-auto max-h-[75%] w-full max-w-[576px] gap-3 overflow-y-auto bg-background p-5",
+          // The panel scrolls, not an inner body: the scrollbar then runs the
+          // sheet's full height. The header and footer ride along as sticky
+          // bars so both stay reachable.
+          "flex flex-col absolute left-0 right-0 mx-auto max-h-[90%] w-full max-w-[576px] overflow-y-auto overflow-x-hidden bg-background",
+          // The scrollbar stays visible, so its gutter is reserved on both
+          // sides — otherwise the right edge loses the scrollbar's width and
+          // the full-bleed chart sits off-centre.
+          "[scrollbar-gutter:stable_both-edges]",
           center
             ? "top-1/2 -translate-y-1/2 rounded-xl border border-border"
-            : "bottom-0 self-center rounded-t-xl border-t border-border pb-7",
+            : "bottom-0 self-center rounded-t-xl border-t border-border",
           visible ? (center ? "sheet-grow" : "sheet-up") : center ? "sheet-shrink" : "sheet-down",
           className,
         )}
       >
-        <div className="flex flex-row items-center justify-between">
-          <span className="font-sans text-2xl tracking-[-0.3px] text-foreground">{title}</span>
-          <Pressable onPress={onClose} disabled={closeDisabled} accessibilityLabel="Close" sfx="close">
-            <div className="flex flex-col p-1.5">
-              <X size={18} className="text-muted-foreground" />
-            </div>
-          </Pressable>
+        {/* Padding lives on the header and the body, never on the panel: an
+            inset panel put the header's top padding on top of its own. */}
+        <div
+          className={cn(
+            "sticky top-0 z-10 grid shrink-0 grid-cols-[2rem_1fr_2rem] items-center gap-2 bg-background pb-2 pt-3",
+            SHEET_PAD,
+          )}
+        >
+          <span />
+          <span className="text-center font-sans text-base font-semibold text-foreground">{title}</span>
+          <IconButton
+            size="sm"
+            label={`Close ${title}`}
+            sfx="close"
+            icon={<X size={16} className="text-foreground" />}
+            onPress={onClose}
+            disabled={closeDisabled}
+          />
         </div>
-        {children}
+        <div
+          className={cn(
+            "flex flex-col gap-3",
+            SHEET_PAD,
+            footer ? "pb-3" : center ? "pb-5" : "pb-7",
+          )}
+        >
+          {children}
+        </div>
+        {footer ? (
+          <div className={cn("sticky bottom-0 z-10 shrink-0 bg-background pb-5 pt-3", SHEET_PAD)}>
+            {footer}
+          </div>
+        ) : null}
       </div>
     </Dialog>
   );

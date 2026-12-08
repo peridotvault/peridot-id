@@ -6,6 +6,29 @@ screens communicate via callback props (`onDone`, `goSend`, …), never imports.
 
 ## Layout
 
+### App frame (one owner)
+
+`AppColumn` + `shared/styles/theme.ts` own the frame; screens never draw it.
+
+- The viewport minimum lives on the AppColumn wrapper (`min-h-viewport` in
+  `base.css`: `100vh` with the `100dvh` upgrade) so the testnet banner above
+  the shell is counted once instead of added on top. Never put `minHeight`
+  inline: an inline style cannot carry the `vh` fallback, so a browser without
+  `dvh` drops the declaration and the rails stop where the content ends.
+- `styles.rail` is the only element with `borderLeftWidth`/`borderRightWidth`.
+  It grows to fill a short page and never shrinks inside the fixed push
+  overlay. A page or feature that adds its own height or side border forks the
+  frame. Guarded in CI (see Guards).
+- Every pushed screen's first block is `Section className="border-t-0"` →
+  `SectionHead className="pt-0 …"` → `PushHeader` (title, back, ≤3 icon
+  actions). Settings was the last holdout; the text `BackButton` variant is
+  gone so the frame cannot drift.
+- One top gap, owned by the chrome: the first block adds **no** top padding of
+  its own. Tab roots keep `SectionHead`'s default `pt-5` (20px below `TopBar`);
+  pushed screens pass `pt-0` because `PushHeader` pads itself. Never `pt-10` or
+  any larger override — that is how Home/Money/Agents/Profile drifted 20px
+  apart from Activity. Guarded in CI (see Guards).
+
 ```
 src/
   App.tsx             # shell/composer — wires pages registry + providers + TabBar
@@ -21,7 +44,11 @@ src/
                       # brand.md is the spec),
                       # stylesheet.ts (StyleSheet + flatten, Phase 4 exceptions)
     data/             # apiCache.ts (cachedRead/invalidate/clearApiCache),
-                      # currency.ts (IDR/USD pref + CoinGecko), fiat.ts
+                      # market.ts (quote/history shaping, range labels),
+                      # marketApi.ts (/v1/market reads + freshness status),
+                      # portfolio.ts (device-observed snapshots), historyStore.ts
+                      # (SDK HistoryStore over Dexie), currency.ts (IDR/USD pref
+                      # + rates from the market quotes), fiat.ts
                       # (FiatItem/FiatLedgerItem + labels + sumIdr),
                       # format.ts (fmtDate feed helper, used by 2 feats),
                       # numberInput.ts (grouped amount format/parse),
@@ -117,6 +144,17 @@ for f in auth chain fiat identity embed; do
     | rg -v "shared/" | rg -v "from\s+['\"]\./[^'\"/]+['\"]" \
     | rg -v "from\s+['\"]\.\./(components|hooks|utils)/" && exit 1
 done
+# one owner of the app frame: viewport minimum + rail lines live in
+# AppColumn/theme.ts. About is the standalone route outside the shell.
+rg -n "min-h-dvh|min-h-screen|100dvh|100vh|border-l\b|border-r\b" \
+  $W/src/pages $W/src/feat $W/src/shared/components/ui \
+  --glob '!apps/wallet/src/pages/about/**' && exit 1
+# one top gap: the chrome owns it. Tab roots keep SectionHead's pt-5, pushed
+# screens pass pt-0 after PushHeader. Any larger first-block offset is drift.
+rg -n 'SectionHead className="[^"]*\bpt-([6-9]|[1-9][0-9])' $W/src/pages && exit 1
+# market provider ids/hosts/keys live on the API: clients read /v1/market/*
+# and the logo proxy only (CI runs the same guard across the client packages).
+rg -n "api\.coingecko\.com|api\.geckoterminal\.com|coin-images\.coingecko\.com" $W/src && exit 1
 ```
 
 ## Execute gate (unknown-target disclosure)

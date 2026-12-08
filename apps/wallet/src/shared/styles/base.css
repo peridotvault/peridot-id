@@ -11,8 +11,33 @@
 html,
 body,
 #root {
-  min-height: 100%;
-  min-height: 100dvh;
+  min-height: 100vh;
+}
+
+/* dvh is the honest unit (it tracks the mobile URL bar); vh is the fallback
+   the minifier would delete if it sat above. A browser that ignores the
+   @supports block keeps 100vh instead of dropping the declaration and
+   collapsing the side rails to the content height. */
+@supports (height: 100dvh) {
+  html,
+  body,
+  #root {
+    min-height: 100dvh;
+  }
+  /* App frame minimum, owned by the shell wrapper (AppColumn). Inline styles
+     cannot express the fallback — use the class. */
+  .min-h-viewport {
+    min-height: 100dvh;
+  }
+  .max-h-viewport {
+    max-height: 100dvh;
+  }
+}
+.min-h-viewport {
+  min-height: 100vh;
+}
+.max-h-viewport {
+  max-height: 100vh;
 }
 
 body {
@@ -32,7 +57,6 @@ h2 {
 #root {
   display: flex;
   flex-direction: column;
-  min-height: 100dvh;
 }
 
 /* Quiet, themed scrollbar (WebKit/Blink) — square, no pill. */

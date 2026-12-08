@@ -63,18 +63,24 @@ export const styles = StyleSheet.create({
   // Shell centers the app column; column caps width at sm on wide web. The
   // page (document) scrolls — nothing here locks a viewport height, so the
   // window owns the scrollbar and the content column never grows its own.
+  // The viewport minimum lives on the AppColumn wrapper (`min-h-viewport`), the
+  // one element that also holds the banner: putting it here would add 100dvh
+  // below the banner and leave a permanent scrollbar on testnet.
   shell: {
     alignItems: "center",
     backgroundColor: c.background,
-    minHeight: "100dvh",
   },
   // The single owner of the vertical frame lines (brand.md). Everything the
   // screen renders lives inside this box; nothing nested may draw its own.
   rail: {
     width: "100%",
     maxWidth: theme.layout.maxWidth,
-    // Never shorter than the viewport, so the frame lines run the full page.
-    minHeight: "100dvh",
+    // Grows to fill a short page (lines reach the bottom) but never shrinks in
+    // a definite-height parent (the push overlay is fixed inset-0), where
+    // shrinking would stop the lines where the content continues.
+    flexGrow: 1,
+    flexShrink: 0,
+    flexBasis: "auto",
     borderLeftWidth: 1,
     borderRightWidth: 1,
     borderColor: c.line,
@@ -85,30 +91,24 @@ export const styles = StyleSheet.create({
   frame: {
     width: "100%",
     maxWidth: theme.layout.frameMaxWidth,
-    minHeight: "100dvh",
   },
   wideRow: {
     flexDirection: "row",
-    alignItems: "flex-start",
-    minHeight: "100dvh",
   },
   // Three-column desktop frame: nav | content rail | info. Columns are sticky
   // (fixed to the top while the page scrolls); only a column whose own content
   // is taller than the viewport gets an inner scrollbar.
   threeCol: {
     flexDirection: "row",
-    alignItems: "flex-start",
     width: "100%",
     maxWidth: theme.layout.threeColMaxWidth,
     gap: 24,
-    minHeight: "100dvh",
   },
   // Sticky side column: pinned to the top, scrolls on its own only if needed.
   stickyCol: {
     position: "sticky",
     top: 0,
     alignSelf: "flex-start",
-    maxHeight: "100dvh",
     overflowY: "auto",
   },
   contentWrap: {
@@ -126,7 +126,6 @@ export const styles = StyleSheet.create({
   // a long page behind it can't drag the overlay around.
   rootFill: {
     width: "100%",
-    minHeight: "100dvh",
     position: "relative",
   },
   overlayFull: {

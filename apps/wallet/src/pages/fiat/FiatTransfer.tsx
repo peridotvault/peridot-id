@@ -140,7 +140,7 @@ export function FiatTransfer({ onDone }: { onDone: () => void }) {
     return (
       <div className="flex flex-col">
         <Section className="border-t-0">
-          <div className="flex flex-col gap-4 px-6 py-6">
+          <div className="pt-0 flex flex-col gap-4 px-6 py-6">
             <PushHeader onBack={cancel} title="Review transfer" />
             <div className="flex flex-col">
               <Row label="To" value={inquiry.beneficiaryPid} />
@@ -159,7 +159,7 @@ export function FiatTransfer({ onDone }: { onDone: () => void }) {
   return (
     <div className="flex flex-col">
       <Section className="border-t-0">
-        <div className="flex flex-col gap-4 px-6 py-6">
+        <div className="pt-0 flex flex-col gap-4 px-6 py-6">
           <PushHeader onBack={onDone} title="Transfer" />
           <p className="text-sm text-muted-foreground">Send from your balance to any PeridotID user. The fee is quoted from the amount you enter.</p>
           {gated && (

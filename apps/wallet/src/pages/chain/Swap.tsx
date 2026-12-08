@@ -22,7 +22,7 @@ export function Swap({ onDone }: { onDone: () => void }) {
   return (
     <div className="flex flex-1 flex-col">
       <Section className="border-t-0">
-        <SectionHead className="pb-0">
+        <SectionHead className="pt-0 pb-0">
           <PushHeader onBack={onDone} title="Swap" />
           <p className="mt-2 text-sm text-muted-foreground">Swap between assets on the smart account.</p>
         </SectionHead>

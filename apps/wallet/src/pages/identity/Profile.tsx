@@ -90,7 +90,7 @@ export function Profile({
   return (
     <div className="flex flex-col">
       <Section className="border-t-0">
-        <SectionHead className="pb-0 pt-10">
+        <SectionHead className="pb-0">
           <h1 className="text-xl font-semibold text-foreground">Profile</h1>
         </SectionHead>
       </Section>

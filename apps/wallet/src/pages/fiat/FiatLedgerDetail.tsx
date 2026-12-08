@@ -48,7 +48,7 @@ export function FiatLedgerDetail({ item: initial, onDone }: { item: FiatLedgerIt
   return (
     <div className="flex flex-col">
       <Section className="border-t-0">
-        <SectionHead className="pb-0">
+        <SectionHead className="pt-0 pb-0">
           <PushHeader onBack={onDone} title={titleOf(item, incoming)} />
         </SectionHead>
       </Section>

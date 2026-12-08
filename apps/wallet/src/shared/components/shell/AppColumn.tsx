@@ -42,19 +42,19 @@ export function AppColumn({
 
   const shell =
     three && info ? (
-      <div style={s.shell} className="flex flex-col">
-        <div style={s.threeCol} className="flex">
-          <div style={s.stickyCol} className="flex flex-col">{side}</div>
+      <div style={s.shell} className="flex flex-1 flex-col">
+        <div style={s.threeCol} className="flex flex-1">
+          <div style={s.stickyCol} className="flex max-h-viewport flex-col">{side}</div>
           <div style={s.rail} className="flex flex-col">{body}</div>
-          <div style={s.stickyCol} className="flex flex-col">{info}</div>
+          <div style={s.stickyCol} className="flex max-h-viewport flex-col">{info}</div>
         </div>
       </div>
     ) : wide && (top || side) ? (
-      <div style={s.shell} className="flex flex-col">
-        <div style={s.frame} className="flex flex-col">
-          <div style={s.wideRow} className="flex">
-            <div style={s.stickyCol} className="flex flex-col">{side}</div>
-            <div style={s.contentWrap} className="flex flex-col">
+      <div style={s.shell} className="flex flex-1 flex-col">
+        <div style={s.frame} className="flex flex-1 flex-col">
+          <div style={s.wideRow} className="flex flex-1">
+            <div style={s.stickyCol} className="flex max-h-viewport flex-col">{side}</div>
+            <div style={s.contentWrap} className="flex flex-1 flex-col">
               <div style={s.rail} className="flex flex-col">
                 {top && <div className={stickyTop}>{top}</div>}
                 {body}
@@ -64,7 +64,7 @@ export function AppColumn({
         </div>
       </div>
     ) : (
-      <div style={s.shell} className="flex flex-col">
+      <div style={s.shell} className="flex flex-1 flex-col">
         <div style={s.rail} className="flex flex-col">
           {top && <div className={stickyTop}>{top}</div>}
           {body}
@@ -75,16 +75,17 @@ export function AppColumn({
     );
   // The testnet announcement sits above every column (nav, header, info) and
   // travels with a push overlay so the warning never disappears mid-flow.
+  // The wrapper owns the viewport minimum (once, including the banner).
   if (!overlay) {
     return (
-      <div className="flex flex-col">
+      <div className="flex min-h-viewport flex-col">
         <TestnetBanner />
         {shell}
       </div>
     );
   }
   return (
-    <div style={s.rootFill} className="flex flex-col">
+    <div style={s.rootFill} className="flex min-h-viewport flex-col">
       {shell}
       <div style={s.overlayFull} className="flex flex-col">
         <TestnetBanner />

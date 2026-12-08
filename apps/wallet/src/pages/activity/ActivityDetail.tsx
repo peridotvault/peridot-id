@@ -35,7 +35,7 @@ export function ActivityDetail({ tx, onDone }: { tx: WalletTransaction; onDone: 
   return (
     <div className="flex flex-col">
       <Section className="border-t-0">
-        <SectionHead className="pb-0">
+        <SectionHead className="pt-0 pb-0">
           <PushHeader
             onBack={onDone}
             title={tx.type === "DEPOSIT" ? "Receive" : tx.type === "WITHDRAW" ? "Send" : tx.type === "ACTIVATION" ? "Activation" : "Transaction"}

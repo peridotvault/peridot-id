@@ -63,7 +63,7 @@ export function Passkey({ onDone }: { onDone: () => void }) {
   return (
     <div className="flex flex-col">
       <Section className="border-t-0">
-        <SectionHead className="pb-0">
+        <SectionHead className="pt-0 pb-0">
           <PushHeader onBack={onDone} title="Passkeys" />
           <p className="mt-2 text-sm text-muted-foreground">
             Passkeys authorize your on-chain wallet (secp256r1). Register one on this device to

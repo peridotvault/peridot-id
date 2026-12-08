@@ -5,7 +5,7 @@ import { isSoundOn, play, setSoundOn } from "../../shared/sfx/player";
 import type { Authority, IdentityCredential } from "@peridotvault/pid-types";
 import { usePeridot } from "../../shared/app/AppContext";
 import { cachedRead } from "../../shared/data/apiCache";
-import { BackButton } from "../../shared/components/ui/BackButton";
+import { PushHeader } from "../../shared/components/ui/PushHeader";
 import { ListRow, RowTile } from "../../shared/components/ui/ListRow";
 import { Label } from "../../shared/components/ui/Label";
 import { Section, SectionHead } from "../../shared/components/ui/Section";
@@ -95,14 +95,8 @@ export function Settings({ goChains, goPasskeys, goSessions, goConnected, goAppC
   return (
     <div className="flex flex-col">
       <Section className="border-t-0">
-        <SectionHead className="pb-0 pt-4">
-          <BackButton onPress={onDone} />
-        </SectionHead>
-      </Section>
-
-      <Section>
-        <SectionHead>
-          <h1 className="text-xl font-semibold text-foreground">Settings</h1>
+        <SectionHead className="pb-0 pt-0">
+          <PushHeader onBack={onDone} title="Settings" />
         </SectionHead>
       </Section>
 

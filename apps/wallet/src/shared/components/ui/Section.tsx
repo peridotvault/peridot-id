@@ -13,14 +13,17 @@ export function Section({ className, children, ...rest }: ComponentProps<"sectio
 }
 
 /**
- * Title of a Section ("Tokens", "NFTs"). An `h2` — the screen keeps its single
- * `h1` — and one step bigger than a `Label` so the block reads as a section.
+ * Section heading — the single boilerplate every section uses, drawn from
+ * Home's "Tokens" block: 16px above, 8px below, then the section's own content.
+ * An `h2` — the screen keeps its single `h1`.
  */
 export function SectionTitle({ className, children, ...rest }: ComponentProps<"h2">) {
   return (
-    <h2 {...rest} className={`text-base font-semibold text-foreground ${className ?? ""}`}>
-      {children}
-    </h2>
+    <div className="px-6 pb-2 pt-4">
+      <h2 {...rest} className={`font-sans text-lg font-semibold text-foreground ${className ?? ""}`}>
+        {children}
+      </h2>
+    </div>
   );
 }
 

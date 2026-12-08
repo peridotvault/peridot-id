@@ -55,7 +55,7 @@ export function EditProfile({ onDone }: { onDone: () => void }) {
   return (
     <div className="flex flex-col">
       <Section className="border-t-0">
-        <SectionHead className="pb-0">
+        <SectionHead className="pt-0 pb-0">
           <PushHeader onBack={onDone} title="Edit Profile" />
         </SectionHead>
       </Section>

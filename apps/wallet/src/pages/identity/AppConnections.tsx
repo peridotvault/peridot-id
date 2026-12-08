@@ -60,11 +60,10 @@ export function AppConnections({ onDone }: { onDone: () => void }) {
   return (
     <div className="flex flex-col">
       <Section className="border-t-0">
-        <SectionHead className="pb-0">
+        <SectionHead className="pt-0 pb-0">
           <PushHeader
             onBack={onDone}
             title="App Connections"
-            subtitle="Sites you signed in to with PeridotID. Disconnecting stops future sign-ins there."
           />
         </SectionHead>
       </Section>

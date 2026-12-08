@@ -233,6 +233,26 @@ jobs:
             exit 1
           fi
 
+      - name: App frame guard
+        run: |
+          # The app frame (viewport minimum + the two vertical rail lines) is
+          # owned by AppColumn/theme.ts. A screen that sets its own height or
+          # draws its own side border forks the frame: the rails then stop where
+          # that screen ends and the page continues. About is the one standalone
+          # route outside the shell, so it owns its own viewport height.
+          if rg -n "min-h-dvh|min-h-screen|100dvh|100vh|border-l\\b|border-r\\b" \
+            apps/wallet/src/pages apps/wallet/src/feat apps/wallet/src/shared/components/ui \
+            --glob '!apps/wallet/src/pages/about/**'; then
+            echo "::error::frame height and rail lines are owned by AppColumn — see apps/wallet AGENTS.md § Layout"
+            exit 1
+          fi
+          # One top gap, owned by the chrome (TopBar / PushHeader): a first
+          # block adds none of its own beyond SectionHead's pt-5.
+          if rg -n 'SectionHead className="[^"]*\bpt-([6-9]|[1-9][0-9])' apps/wallet/src/pages; then
+            echo "::error::first-block top padding is owned by the chrome — see apps/wallet AGENTS.md § Layout"
+            exit 1
+          fi
+
       - name: Architecture guard (Arctis)
         run: |
           # apps/*/src must follow the Arctis layout: pages/route.tsx holds the
@@ -274,6 +294,17 @@ jobs:
           # Prose may name it; only actual usage `delegatecall(` fails the build.
           if rg -n 'delegatecall\(' contracts/evm/src/; then
             echo "::error::delegatecall usage in contracts/evm/src — permanently prohibited, see contracts/V4_PERMISSIONS.md"
+            exit 1
+          fi
+
+      - name: Market provider guard
+        run: |
+          # Provider ids, hosts and keys live on the API (integrations/market).
+          # Wallets and SDKs read /v1/market/* only, so no Pro key can reach a
+          # bundle and no client spends its own rate budget on a third party.
+          if rg -n "api\.coingecko\.com|api\.geckoterminal\.com|coin-images\.coingecko\.com" \
+            apps/wallet/src apps/dashboard/src packages/sdk-js/src packages/core/src packages/solana/src; then
+            echo "::error::direct market provider or CDN call in a client — go through /v1/market/* and the logo proxy"
             exit 1
           fi
 

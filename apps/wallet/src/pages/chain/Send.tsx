@@ -322,7 +322,7 @@ export function Send({ onDone }: { onDone: () => void }) {
   return (
     <div className="flex flex-1 flex-col">
       <Section className="border-t-0">
-        <SectionHead className="flex flex-col gap-4 pb-8">
+        <SectionHead className="pt-0 flex flex-col gap-4 pb-8">
           <PushHeader onBack={goBack} title="Send" />
           {phase === "form" && (
             <>

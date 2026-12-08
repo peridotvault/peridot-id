@@ -66,7 +66,7 @@ export function Money({
   return (
     <div className="flex flex-col">
       <Section className="border-t-0">
-        <SectionHead className="pb-4 pt-10">
+        <SectionHead className="pb-4">
           <h1 className="text-xl font-semibold text-foreground">Money</h1>
         </SectionHead>
       </Section>

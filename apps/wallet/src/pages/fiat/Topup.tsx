@@ -93,11 +93,10 @@ export function Topup({ onDone }: { onDone: () => void }) {
   return (
     <div className="flex flex-col">
       <Section className="border-t-0">
-        <div className="flex flex-col gap-4 px-6 py-6">
+        <div className="pt-0 flex flex-col gap-4 px-6 py-6">
           <PushHeader
             onBack={onDone}
             title="Top Up"
-            subtitle="Enter what you want credited — you pay that plus the fees shown below."
           />
           {gated && (
             <div className="-mx-6 flex flex-col border-t border-border bg-secondary px-6 py-3">
