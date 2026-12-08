@@ -1,8 +1,7 @@
 import { ScrollArea } from "../../../shared/components/ui/ScrollArea";
 import { Pressable } from "../../../shared/components/ui/Pressable";
 import { Label } from "../../../shared/components/ui/Label";
-import { Section, SectionHead } from "../../../shared/components/ui/Section";
-import { SectionTitle } from "../../../shared/components/ui/SectionTitle";
+import { Section, SectionTitle } from "../../../shared/components/ui/Section";
 import { CARD_CLASS } from "../../../shared/components/ui/Card";
 import { fmtIdr } from "../../../shared/data/fiat";
 import { formatTotalParts } from "../../../shared/data/currency";
@@ -46,9 +45,7 @@ export function FiatSection({
 
   return (
     <Section>
-      <SectionHead>
-        <SectionTitle>Fiat</SectionTitle>
-      </SectionHead>
+      <SectionTitle>Fiat</SectionTitle>
 
       <ScrollArea horizontal className="pb-5">
         <div className="flex flex-row gap-3 px-6">

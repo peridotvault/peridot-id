@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
 import type { PeridotClient } from "@peridotvault/pid-sdk-js";
 import type { WalletTransaction } from "@peridotvault/pid-types";
-import { clearApiCache } from "../../../shared/data/apiCache";
+import { clearApiCache, isCacheScopeChange } from "../../../shared/data/apiCache";
 import { endNetworkTransition, subscribeNetworkMode } from "../../../shared/data/networkMode";
 import {
   filterChainRowsForSelection,
@@ -17,11 +17,13 @@ import {
 // rows are filtered to the selected set (AC3) so a re-enabled chain never
 // leaks rows from a still-unselected one.
 export function useChainHistory(peridot: PeridotClient) {
+  const generation = useRef(0);
   const [items, setItems] = useState<WalletTransaction[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (force = false) => {
+    const current = ++generation.current;
     setBusy(true);
     setError(null);
     try {
@@ -30,18 +32,23 @@ export function useChainHistory(peridot: PeridotClient) {
         setItems([]);
         return;
       }
-      const chain = await peridot.wallet.history();
+      const cached = await peridot.wallet.cachedHistory();
+      if (current !== generation.current) return;
+      setItems(filterChainRowsForSelection(cached, sel));
+      const chain = await peridot.wallet.history(30, { force });
+      if (current !== generation.current) return;
       setItems(filterChainRowsForSelection((Array.isArray(chain) ? chain : []) as WalletTransaction[], sel));
     } catch (e) {
-      setError(String(e));
+      if (current === generation.current && !isCacheScopeChange(e)) setError(String(e));
       // Non-fatal: keep showing cached local history if the RPC is unreachable.
     } finally {
-      setBusy(false);
+      if (current === generation.current) setBusy(false);
     }
   }, [peridot]);
 
   useEffect(() => {
-    load();
+    void load();
+    return () => { generation.current++; };
   }, [load]);
 
   // Re-fetch chain history on network switch, then release the signing
@@ -60,5 +67,5 @@ export function useChainHistory(peridot: PeridotClient) {
     });
   }, [load]);
 
-  return { items, busy, error, reload: load };
+  return { items, busy, error, reload: () => load(true) };
 }

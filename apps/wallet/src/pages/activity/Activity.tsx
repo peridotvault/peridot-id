@@ -104,6 +104,8 @@ export function Activity({
             />
           ))}
         </div>
+        {tab !== "onchain" && fiat.hasMore && <UIButton title="Load older IDR activity" disabled={busy} onPress={fiat.loadMore} />}
+        {tab !== "idr" && <p className="px-6 py-3 text-xs text-muted-foreground">Older on-chain transfers sync in batches when you refresh.</p>}
       </Section>
     </div>
   );

@@ -1,61 +1,59 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FiatDepositView, FiatLedgerEntry, PeridotClient } from "@peridotvault/pid-sdk-js";
 import { pendingDeposit } from "../utils/history";
-import { cachedRead, clearApiCache } from "../../../shared/data/apiCache";
-import { endNetworkTransition, subscribeNetworkMode } from "../../../shared/data/networkMode";
+import { cachedRead, invalidate, peekCached } from "../../../shared/data/apiCache";
 
-// Fiat half of the activity feed: DOKU intents + ledger rows. Tab-agnostic —
-// the screen merges this with the chain half. Re-fetches on network switch.
+type Feed = { rows: FiatLedgerEntry[]; nextCursor: string | null };
+const merge = (older: FiatLedgerEntry[], newer: FiatLedgerEntry[]) => [...new Map([...older, ...newer].map((r) => [r.id, r])).values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 export function useFiatHistory(peridot: PeridotClient) {
   const [deposits, setDeposits] = useState<FiatDepositView[]>([]);
   const [entries, setEntries] = useState<FiatLedgerEntry[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    setBusy(true);
-    setError(null);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const generation = useRef(0);
+  const loaded = useRef<FiatLedgerEntry[]>([]);
+  const owner = useRef<string | null>(null);
+  const load = useCallback(async (before?: string) => {
+    const current = ++generation.current;
+    setBusy(true); setError(null);
     try {
-      // Money reads coalesce for 10s (same window as Home): revisits and the
-      // StrictMode double-mount share one fetch instead of paying full price.
-      const [depositsView, ledgerView] = await Promise.all([
-        cachedRead("fiat.deposits", { ttlMs: 10_000 }, () => peridot.fiat.deposits()).catch(
-          () => [] as FiatDepositView[],
-        ),
-        cachedRead("fiat.ledger", { ttlMs: 10_000 }, () => peridot.fiat.ledger().then((l) => l.rows)).catch(
-          () => [] as FiatLedgerEntry[],
-        ),
-      ]);
-      // Heal unsettled deposit intents against DOKU (local rows never self-heal).
-      // Bounded fan-out: this is one request per pending deposit, so an account
-      // with many open intents would blow the per-IP budget in a single load.
-      // The rest heal on the next load.
-      const healed = await Promise.all(
-        depositsView
-          .filter((x) => pendingDeposit(x))
-          .slice(0, 3)
-          .map((x) => peridot.fiat.syncTransaction(x.id).catch(() => null)),
-      );
-      const fresh = new Map(healed.filter((x) => x !== null).map((x) => [x.id, x]));
-      setDeposits(depositsView.map((x) => fresh.get(x.id) ?? x));
-      setEntries(ledgerView);
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(false);
-    }
+      const identity = await peridot.identity.me();
+      if (!identity || "statusCode" in identity) throw new Error("Sign in to load activity");
+      if (current !== generation.current) return;
+      if (owner.current !== identity.pid) {
+        owner.current = identity.pid; loaded.current = []; setEntries([]); setDeposits([]); setNextCursor(null);
+      }
+      const key = `fiat.activity:${identity.pid}`;
+      const depositKey = `fiat.deposits:${identity.pid}`;
+      const cached = peekCached<Feed>(key);
+      if (current !== generation.current) return;
+      if (cached && !before) { loaded.current = merge(loaded.current, cached.rows); setEntries(loaded.current); setNextCursor(cached.nextCursor); }
+      const oldDeposits = peekCached<FiatDepositView[]>(depositKey);
+      if (oldDeposits) setDeposits(oldDeposits);
+      const feed = await cachedRead<Feed>(before ? `${key}:${before}` : key, { ttlMs: 10_000, tier: "session", staleOnError: true }, async () => {
+        const page = await peridot.fiat.activity(before);
+        return { ...page, rows: merge(cached?.rows ?? [], page.rows) };
+      });
+      if (current !== generation.current) return;
+      loaded.current = merge(loaded.current, feed.rows);
+      setEntries(loaded.current); setNextCursor(feed.nextCursor);
+      if (before) return;
+      const view = await cachedRead(depositKey, { ttlMs: 10_000, tier: "session", staleOnError: true }, () => peridot.fiat.deposits());
+      if (current !== generation.current) return;
+      setDeposits(view);
+      const healed = await Promise.all(view.filter(pendingDeposit).slice(0, 3).map((x) => peridot.fiat.syncTransaction(x.id).catch(() => null)));
+      if (current !== generation.current) return;
+      if (healed.some(Boolean)) {
+        const updates = new Map(healed.filter((x) => x !== null).map((x) => [x.id, x]));
+        setDeposits(view.map((x) => updates.get(x.id) ?? x));
+        invalidate(depositKey); invalidate(key);
+        const fresh = await peridot.fiat.activity();
+        if (current === generation.current) { loaded.current = merge(loaded.current, fresh.rows); setEntries(loaded.current); }
+      }
+    } catch { if (current === generation.current) setError("Could not refresh activity. Saved entries are still shown."); }
+    finally { if (current === generation.current) setBusy(false); }
   }, [peridot]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  useEffect(() => {
-    return subscribeNetworkMode(() => {
-      clearApiCache();
-      load().then(endNetworkTransition, endNetworkTransition);
-    });
-  }, [load]);
-
-  return { deposits, entries, busy, error, reload: load };
+  useEffect(() => { void load(); return () => { generation.current++; }; }, [load]);
+  return { deposits, entries, busy, error, reload: () => load(), hasMore: nextCursor !== null, loadMore: () => nextCursor ? load(nextCursor) : Promise.resolve() };
 }

@@ -33,9 +33,7 @@ export function AssetSection({
   return (
     <>
       <Section>
-        <div className="px-6 pb-2 pt-4">
-          <SectionTitle>Tokens</SectionTitle>
-        </div>
+        <SectionTitle>Tokens</SectionTitle>
         {notice ? (
           <div className="px-6 py-4">{notice}</div>
         ) : (
@@ -76,9 +74,7 @@ export function AssetSection({
           to list under it either. */}
       {!notice && (
         <Section>
-          <div className="px-6 pb-2 pt-4">
-            <SectionTitle>NFTs</SectionTitle>
-          </div>
+          <SectionTitle>NFTs</SectionTitle>
           <div className="flex flex-col">
             {nfts.length === 0 && !busy && (
               <p className="px-6 py-3 text-xs text-muted-foreground">No NFTs yet — SPL collectibles in this wallet appear here.</p>
