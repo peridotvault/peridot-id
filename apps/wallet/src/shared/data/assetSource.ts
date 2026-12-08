@@ -1,3 +1,4 @@
+import { createStore } from "zustand/vanilla";
 // Asset source for the Home list (top-bar provider picker). "all" = the smart
 // account plus every linked wallet; a wallet = only that address. Login-only
 // providers (Google, email) hold no readable assets here, so they reach the
@@ -19,28 +20,11 @@ export function sameAssetSource(a: AssetSource, b: AssetSource): boolean {
 
 const ALL: AssetSource = { kind: "all" };
 
-type Listener = () => void;
-const listeners = new Set<Listener>();
-
-let current: AssetSource = ALL;
-
-export function getAssetSource(): AssetSource {
-  return current;
-}
-
+const store = createStore<{ source: AssetSource }>(() => ({ source: ALL }));
+export function getAssetSource(): AssetSource { return store.getState().source; }
 export function setAssetSource(next: AssetSource): void {
-  if (sameAssetSource(next, current)) return;
-  current = next;
-  listeners.forEach((l) => {
-    try {
-      l();
-    } catch {
-      /* a dead subscriber must not break the store */
-    }
-  });
+  if (!sameAssetSource(next, store.getState().source)) store.setState({ source: next });
 }
-
-export function subscribeAssetSource(listener: Listener): () => void {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
+export function subscribeAssetSource(listener: () => void): () => void {
+  return store.subscribe(() => listener());
 }
