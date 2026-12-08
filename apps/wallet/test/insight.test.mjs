@@ -2,7 +2,7 @@
 // Run: `node --test test/` from apps/wallet.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { bucketOf, futureValue, HORIZON_MONTHS, HORIZONS, projectionPoints, profileOf, projectValue, REAL_SHARE } from "../src/feat/chain/utils/insight.ts";
+import { bucketOf, futureValue, HORIZON_MONTHS, HORIZONS, profileOfLevel, projectionPoints, projectValue, REAL_SHARE } from "../src/feat/chain/utils/insight.ts";
 
 describe("bucketOf", () => {
   it("classifies stablecoins, gold, ETFs and tokenized stocks", () => {
@@ -18,14 +18,16 @@ describe("bucketOf", () => {
   });
 });
 
-describe("profileOf", () => {
-  it("maps the 0–6 score to the three profiles", () => {
-    assert.equal(profileOf(0), "conservative");
-    assert.equal(profileOf(2), "conservative");
-    assert.equal(profileOf(3), "balanced");
-    assert.equal(profileOf(4), "balanced");
-    assert.equal(profileOf(5), "aggressive");
-    assert.equal(profileOf(6), "aggressive");
+describe("profileOfLevel", () => {
+  it("maps the 1–10 level to the three profile bands", () => {
+    assert.equal(profileOfLevel(1), "conservative");
+    assert.equal(profileOfLevel(3), "conservative");
+    assert.equal(profileOfLevel(4), "balanced");
+    assert.equal(profileOfLevel(7), "balanced");
+    assert.equal(profileOfLevel(8), "aggressive");
+    assert.equal(profileOfLevel(10), "aggressive");
+    assert.equal(profileOfLevel(3.5), "balanced");
+    assert.equal(profileOfLevel(7.5), "aggressive");
   });
 });
 

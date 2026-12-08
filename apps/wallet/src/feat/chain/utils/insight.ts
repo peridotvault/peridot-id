@@ -24,28 +24,35 @@ export function bucketOf(coin: { symbol?: string; name?: string }): Bucket {
 
 export type ProfileKey = "conservative" | "balanced" | "aggressive";
 
-export const PROFILES: Record<ProfileKey, { label: string; annualReturn: number; target: Record<Bucket, number> }> = {
+export const PROFILES: Record<
+  ProfileKey,
+  { label: string; annualReturn: number; vol: number; target: Record<Bucket, number> }
+> = {
   conservative: {
     label: "Conservative",
     annualReturn: 0.04,
+    vol: 0.06,
     target: { Crypto: 15, Stablecoins: 55, Gold: 15, Stocks: 10, ETFs: 5 },
   },
   balanced: {
-    label: "Balanced",
+    label: "Moderate",
     annualReturn: 0.07,
+    vol: 0.14,
     target: { Crypto: 35, Stablecoins: 35, Gold: 10, Stocks: 10, ETFs: 10 },
   },
   aggressive: {
     label: "Aggressive",
     annualReturn: 0.1,
+    vol: 0.27,
     target: { Crypto: 55, Stablecoins: 20, Gold: 10, Stocks: 5, ETFs: 10 },
   },
 };
 
-/** Three questions, 0–2 each: 0–2 conservative, 3–4 balanced, 5–6 aggressive. */
-export function profileOf(score: number): ProfileKey {
-  if (score <= 2) return "conservative";
-  if (score <= 4) return "balanced";
+/** The 1–10 risk level → profile band: 1–3 conservative, 4–7 moderate,
+ *  8–10 aggressive. */
+export function profileOfLevel(level: number): ProfileKey {
+  if (level <= 3) return "conservative";
+  if (level <= 7) return "balanced";
   return "aggressive";
 }
 
