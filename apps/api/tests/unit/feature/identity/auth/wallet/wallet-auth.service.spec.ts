@@ -266,6 +266,26 @@ describe("link", () => {
   });
 });
 
+describe("list", () => {
+  it("returns the wallet brand so the app can label MetaMask", async () => {
+    const { prisma, service } = setup();
+    prisma.identityCredential.findMany.mockResolvedValue([
+      {
+        id: "cred-1",
+        provider: "evm",
+        providerCode: "metamask",
+        providerUserId: "0xabc",
+        linkedAt: new Date(),
+        lastLoginAt: null,
+      },
+    ]);
+
+    const [wallet] = await service.list("pid_01HASH");
+
+    expect(wallet.providerCode).toBe("metamask");
+  });
+});
+
 describe("unlink", () => {
   it("refuses to remove the last login method", async () => {
     const { prisma, service } = setup();

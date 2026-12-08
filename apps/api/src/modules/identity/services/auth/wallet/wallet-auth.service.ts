@@ -37,6 +37,8 @@ export interface LinkedWalletView {
   id: string;
   namespace: WalletNamespace;
   address: string;
+  /** Wallet brand ("phantom" | "metamask"); null when linked before it was stored. */
+  providerCode: string | null;
   linkedAt: string;
   lastLoginAt: string | null;
 }
@@ -362,6 +364,7 @@ function buildMessage(input: {
 function toLinkedView(row: {
   id: string;
   provider: string;
+  providerCode: string | null;
   providerUserId: string;
   linkedAt: Date;
   lastLoginAt: Date | null;
@@ -370,6 +373,7 @@ function toLinkedView(row: {
     id: row.id,
     namespace: row.provider as WalletNamespace,
     address: row.providerUserId,
+    providerCode: row.providerCode ?? null,
     linkedAt: row.linkedAt.toISOString(),
     lastLoginAt: row.lastLoginAt?.toISOString() ?? null,
   };

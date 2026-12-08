@@ -23,6 +23,17 @@ function setup() {
 }
 
 describe("IdentityService", () => {
+  it("listCredentials selects providerCode so the wallet labels MetaMask, not \"EVM wallet\"", async () => {
+    const { service, prisma } = setup();
+    prisma.identityCredential.findMany = jest.fn(async () => []);
+
+    await service.listCredentials("pid_01HASH");
+
+    expect(prisma.identityCredential.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ select: expect.objectContaining({ providerCode: true }) }),
+    );
+  });
+
   it("unlinkCredential deletes only the credential row and never touches the wallet", async () => {
     const { service, prisma } = setup();
     prisma.identityCredential.findFirst.mockResolvedValue({ id: "cred-1" });

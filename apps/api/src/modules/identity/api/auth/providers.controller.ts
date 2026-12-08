@@ -1,4 +1,5 @@
-import { BadRequestException, Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Put, Query, UseGuards } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Get, Header, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Put, Query, Res, UseGuards } from "@nestjs/common";
+import type { Response } from "express";
 import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsIn, IsOptional, IsString, IsUUID, Length, Matches, MaxLength } from "class-validator";
 import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
 import { AdminGuard } from "../../../../shared/admin.guard";
@@ -6,6 +7,7 @@ import { JwtAuthGuard } from "../../../../shared/jwt-auth.guard";
 import { UserTokenGuard } from "../../../../shared/user-token.guard";
 import { CurrentUser, AuthenticatedUser } from "../../../../shared/current-user.decorator";
 import { PidAppsService } from "../../services/auth/apps.service";
+import { providerIconSvg } from "../../services/auth/provider-icons";
 import { ProvidersService } from "../../services/auth/providers.service";
 
 // https URL or same-origin path, raster image extension only (never SVG).
@@ -58,6 +60,22 @@ export class ProvidersController {
   @Get("providers")
   @Throttle({ default: { limit: 60, ttl: 60000 } })
   list() { return this.providers.list(); }
+
+  /** Bundled brand icons (admin picker) with absolute URLs. */
+  @Get("providers/icons")
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
+  icons() { return this.providers.brandIcons(); }
+
+  /** Brand icon for one provider; the catalogue imageUrl falls back to this. */
+  @Get("providers/:code/icon.svg")
+  @Throttle({ default: { limit: 120, ttl: 60000 } })
+  @Header("Cache-Control", "public, max-age=86400")
+  icon(@Param("code") code: string, @Res({ passthrough: true }) res: Response): string {
+    const svg = providerIconSvg(code);
+    if (!svg) throw new NotFoundException("No bundled icon for this provider");
+    res.type("image/svg+xml");
+    return svg;
+  }
 
   @Get("admin/providers")
   @Throttle({ default: { limit: 60, ttl: 60000 } })

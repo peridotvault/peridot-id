@@ -5,6 +5,7 @@ import { encryptSecret } from "../../../../shared/secret-crypto";
 import { PrismaService } from "../../../../shared/db/prisma.service";
 import { SecurityEventService } from "../../../../shared/security/security-event.service";
 import { adapterFor, apiUrlFrom, oauthRedirectUri } from "./provider-adapters";
+import { providerIconCatalog, providerIconSvg } from "./provider-icons";
 
 const PROVIDER_CODE = /^[a-z][a-z0-9_]{1,31}$/;
 const FAMILY_CODE = /^[a-z0-9][a-z0-9_-]{1,31}$/;
@@ -73,7 +74,23 @@ export class ProvidersService {
         ...CHAIN_SELECT,
       },
     });
-    return rows.map(row => this.decorate(row));
+    return rows.map(row => this.decorate(row)).map(row => ({
+      ...row,
+      // A row without an uploaded image shows the bundled brand icon, not a
+      // generic glyph for every wallet.
+      imageUrl: row.imageUrl ?? (providerIconSvg(row.code) ? this.brandIconUrl(row.code) : null),
+    }));
+  }
+
+  /** Absolute URL of the bundled brand icon (GET /v1/providers/:code/icon.svg). */
+  brandIconUrl(code: string): string {
+    const apiUrl = apiUrlFrom((key, def) => this.config.get(key, def)).replace(/\/+$/, "");
+    return `${apiUrl}/v1/providers/${encodeURIComponent(code)}/icon.svg`;
+  }
+
+  /** Bundled icon catalogue for the admin picker. */
+  brandIcons() {
+    return providerIconCatalog().map(icon => ({ ...icon, url: this.brandIconUrl(icon.code) }));
   }
 
   /** Admin catalogue: readiness, adapter and OAuth client metadata (no secret). */

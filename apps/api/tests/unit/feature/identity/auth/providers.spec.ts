@@ -206,3 +206,34 @@ describe("admin authorization and login history", () => {
     expect(() => loginPage(page)).toThrow("Invalid page");
   });
 });
+
+describe("brand icons", () => {
+  it("falls back to the bundled icon when a provider has no uploaded image", async () => {
+    const { prisma, service } = setup();
+    prisma.loginProvider.findMany.mockResolvedValue([providerRow()]);
+
+    const [row] = await service.list();
+
+    expect(row.imageUrl).toBe("https://api.peridot.id/v1/providers/phantom/icon.svg");
+  });
+
+  it("serves the bundled svg and 404s a provider without one", () => {
+    const { service } = setup();
+    const controller = new ProvidersController(service, {} as never);
+    const res = { type: jest.fn() } as never;
+
+    expect(controller.icon("metamask", res)).toContain("<svg");
+    expect(() => controller.icon("nope", res)).toThrow("No bundled icon");
+  });
+
+  it("lists the icon catalogue with absolute URLs for the admin picker", () => {
+    const { service } = setup();
+
+    const icons = service.brandIcons();
+
+    expect(icons.map(icon => icon.code)).toEqual(expect.arrayContaining(["metamask", "phantom", "google"]));
+    expect(icons.find(icon => icon.code === "metamask")?.url).toBe(
+      "https://api.peridot.id/v1/providers/metamask/icon.svg",
+    );
+  });
+});
