@@ -9,6 +9,7 @@ import { UIButton } from "../../shared/components/ui/UIButton";
 import { usePeridot } from "../../shared/app/AppContext";
 import { cachedRead, invalidate } from "../../shared/data/apiCache";
 import { PushHeader } from "../../shared/components/ui/PushHeader";
+import { walletBrandLabel } from "../../shared/data/walletBrand";
 
 export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
   const { peridot } = usePeridot();
@@ -38,8 +39,12 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
     load();
   }, [load]);
 
-  const walletLabel = (provider: string): string =>
-    provider === "google" ? "Google" : provider === "solana" ? "Solana wallet" : provider === "evm" ? "EVM wallet" : provider;
+  const walletLabel = (c: Pick<IdentityCredential, "provider" | "providerCode">): string =>
+    c.provider === "solana" || c.provider === "evm"
+      ? walletBrandLabel(c.providerCode, c.provider)
+      : c.provider === "google"
+        ? "Google"
+        : c.provider;
 
   /** Link a discovered wallet to this PID. The signature proves control; keys never leave the extension. */
   const link = async (wallet: WalletConnector) => {
@@ -65,10 +70,10 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
     }
   };
 
-  const unlink = async (id: string, provider: string) => {
+  const unlink = async (id: string, credential: Pick<IdentityCredential, "provider" | "providerCode">) => {
     if (
       !window.confirm(
-        `Unlink ${walletLabel(provider)}?\n\nGoogle works as a recovery login. Unlinking it means you rely on your passkeys to sign in.`,
+        `Unlink ${walletLabel(credential)}?\n\nGoogle works as a recovery login. Unlinking it means you rely on your passkeys to sign in.`,
       )
     )
       return;
@@ -89,11 +94,10 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
   return (
     <div className="flex flex-col">
       <Section className="border-t-0">
-        <SectionHead className="pb-0">
+        <SectionHead className="pt-0 pb-0">
           <PushHeader
             onBack={onDone}
             title="Connected Accounts"
-            subtitle="Login methods linked to this Peridot ID. Google is the fallback/recovery path for your passkeys."
           />
         </SectionHead>
       </Section>
@@ -136,7 +140,7 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
                   <Link2 size={16} className="text-foreground" />
                 </RowTile>
                 <div className="flex flex-1 flex-col gap-0.5">
-                  <span className="font-sans text-base font-semibold text-foreground">{walletLabel(c.provider)}</span>
+                  <span className="font-sans text-base font-semibold text-foreground">{walletLabel(c)}</span>
                   <span className="font-sans text-xs text-muted-foreground">
                     {c.email ??
                       (c.providerUserId && c.providerUserId.length > 20
@@ -146,7 +150,7 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
                   {c.lastLoginAt && <span className="font-sans text-xs text-muted-foreground">Last login {new Date(c.lastLoginAt).toLocaleString()}</span>}
                 </div>
                 {credentials.length > 1 && (
-                  <Pressable onPress={() => unlink(c.id, c.provider)} disabled={busy} accessibilityLabel={`Unlink ${c.provider}`}>
+                  <Pressable onPress={() => unlink(c.id, c)} disabled={busy} accessibilityLabel={`Unlink ${c.provider}`}>
                     <span className="p-2 font-sans text-sm text-danger">Unlink</span>
                   </Pressable>
                 )}

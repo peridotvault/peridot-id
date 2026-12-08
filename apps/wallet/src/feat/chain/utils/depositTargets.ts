@@ -1,4 +1,5 @@
 import type { Chain, ChainAccount, LinkedWallet } from "@peridotvault/pid-types";
+import { walletBrandLabel } from "../../../shared/data/walletBrand.ts";
 
 export interface DepositTarget {
   key: string;
@@ -16,14 +17,6 @@ const EVM_LABELS: Record<string, { label: string; asset: string }> = {
   "421614": { label: "Arbitrum Sepolia", asset: "ETH" },
   "84532": { label: "Base Sepolia", asset: "ETH" },
 };
-
-/** Wallet brand → card label ("phantom" | "metamask"; older rows have none). */
-const WALLET_LABELS: Record<string, string> = { phantom: "Phantom", metamask: "MetaMask" };
-
-/** Brand label for a linked wallet (fallback: its chain namespace). */
-export function walletBrandLabel(code: string | null | undefined, namespace: "solana" | "evm"): string {
-  return WALLET_LABELS[code ?? ""] ?? (namespace === "solana" ? "Solana wallet" : "EVM wallet");
-}
 
 function registryRow(chains: Chain[], namespace: string, reference: string): Chain | undefined {
   return chains.find((c) => c.namespace === namespace && c.reference === reference);

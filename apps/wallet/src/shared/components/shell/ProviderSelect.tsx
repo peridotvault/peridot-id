@@ -5,6 +5,7 @@ import { Pressable } from "../ui/Pressable";
 import { Check, ChevronDown, Globe, Plus, Wallet } from "../icons";
 import { usePeridot } from "../../app/AppContext";
 import { cachedRead } from "../../data/apiCache";
+import { walletBrandLabel } from "../../data/walletBrand";
 import { useProviderCatalog } from "../../hooks/useProviderCatalog";
 import {
   getAssetSource,
@@ -35,7 +36,7 @@ function buildRows(credentials: IdentityCredential[]): SourceRow[] {
       return [
         {
           key: `solana:${address}`,
-          label: "Solana wallet",
+          label: walletBrandLabel(c.providerCode, "solana"),
           provider: c.providerCode ?? c.provider,
           wallet: true,
           source: { kind: "wallet", namespace: "solana", address },
@@ -46,7 +47,7 @@ function buildRows(credentials: IdentityCredential[]): SourceRow[] {
       return [
         {
           key: `evm:${address}`,
-          label: "EVM wallet",
+          label: walletBrandLabel(c.providerCode, "evm"),
           provider: c.providerCode ?? c.provider,
           wallet: true,
           source: { kind: "wallet", namespace: "evm", address },
