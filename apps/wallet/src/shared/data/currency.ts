@@ -1,12 +1,14 @@
-// Display currency + CoinGecko rates for the All-Balance card.
+// Display currency + API market rates for the All-Balance card.
 // The preference itself is a Zustand store with persist over IndexedDB (Dexie
 // `prefs` table): one async write path, no hand-rolled localStorage code.
 // `hydrateCurrency()` runs once at boot so the first render already shows the
-// stored choice. Rates: single simple/price call cached 60s; null on failure so
-// the card degrades to fiat + native amounts instead of crashing.
+// stored choice. Rates come from `/v1/market/quotes` (server provider, cached
+// per asset); null on failure so the card degrades to fiat + native amounts
+// instead of crashing.
 
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
+import { getQuotes } from "./marketApi.ts";
 import { readPref, removePref, writePref } from "./db.ts";
 
 export type Currency = "IDR" | "USD";
@@ -46,6 +48,8 @@ export function setCurrency(c: Currency): void {
 }
 
 export interface Rates {
+  stale?: boolean;
+  observedAt?: number;
   solIdr: number;
   solUsd: number;
   /** IDR per 1 USD, derived from USDC-IDR (fallback when missing). */
@@ -58,46 +62,18 @@ export interface Rates {
   solVolumeUsd24h?: number;
 }
 
-let cached: { at: number; rates: Rates } | null = null;
-let inflight: Promise<Rates | null> | null = null;
-
-async function fetchFresh(): Promise<Rates | null> {
-  try {
-    const res = await fetch(
-      "https://api.coingecko.com/api/v3/simple/price?ids=solana,usd-coin&vs_currencies=idr,usd&include_market_cap=true&include_24hr_vol=true",
-    );
-    if (!res.ok) return null;
-    const j = (await res.json()) as Record<string, Record<string, number>>;
-    const solIdr = Number(j?.solana?.idr);
-    const solUsd = Number(j?.solana?.usd);
-    const usdcIdr = Number(j?.["usd-coin"]?.idr);
-    const usdcUsd = Number(j?.["usd-coin"]?.usd);
-    if (!Number.isFinite(solIdr) || !Number.isFinite(solUsd)) return null;
-    const solCap = Number(j?.solana?.usd_market_cap);
-    const solVolume = Number(j?.solana?.usd_24h_vol);
-    return {
-      solIdr,
-      solUsd,
-      usdcIdr: Number.isFinite(usdcIdr) ? usdcIdr : 0,
-      usdcUsd: Number.isFinite(usdcUsd) ? usdcUsd : 0,
-      idrPerUsd: Number.isFinite(usdcIdr) && usdcIdr > 0 ? usdcIdr : 16000,
-      solMarketCapUsd: Number.isFinite(solCap) ? solCap : undefined,
-      solVolumeUsd24h: Number.isFinite(solVolume) ? solVolume : undefined,
-    };
-  } catch {
-    return null;
-  }
-}
-
-export function getRates(): Promise<Rates | null> {
-  if (cached && Date.now() - cached.at < 60_000) return Promise.resolve(cached.rates);
-  if (inflight) return inflight;
-  inflight = fetchFresh().then((rates) => {
-    inflight = null;
-    if (rates) cached = { at: Date.now(), rates };
-    return rates;
-  });
-  return inflight;
+export async function getRates(): Promise<Rates | null> {
+  const quotes = await getQuotes(["coin:sol", "coin:usdc"]);
+  const sol = quotes.get("coin:sol");
+  const usdc = quotes.get("coin:usdc");
+  if (!sol || !usdc || !sol.priceIdr || !usdc.priceIdr || usdc.priceUsd <= 0) return null;
+  return {
+    stale: sol.stale || usdc.stale, observedAt: Math.min(sol.observedAt, usdc.observedAt),
+    solIdr: sol.priceIdr, solUsd: sol.priceUsd,
+    usdcIdr: usdc.priceIdr, usdcUsd: usdc.priceUsd,
+    idrPerUsd: usdc.priceIdr / usdc.priceUsd,
+    solMarketCapUsd: sol.marketCapUsd, solVolumeUsd24h: sol.volumeUsd24h,
+  };
 }
 
 /** Whole-IDR string → display in the selected currency. */
@@ -107,7 +83,8 @@ export function formatIdrWhole(balanceIdr: string, currency: Currency, rates: Ra
   if (currency === "IDR") {
     return `${idr.toLocaleString("id-ID", { maximumFractionDigits: 0 })} IDR`;
   }
-  const perUsd = rates?.idrPerUsd ?? 16000;
+  const perUsd = rates?.idrPerUsd ?? NaN;
+  if (!Number.isFinite(perUsd)) return "—";
   return `${(idr / perUsd).toLocaleString("en-US", { maximumFractionDigits: 2 })} USD`;
 }
 

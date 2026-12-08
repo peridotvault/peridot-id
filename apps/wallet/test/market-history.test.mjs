@@ -26,7 +26,7 @@ describe("buildHistorySeries", () => {
     assert.deepEqual(values.map((p) => p.value), [150, 250]);
   });
 
-  it("uses the densest series as the grid and nearest prices for the rest", () => {
+  it("only uses the timeline covered by all priced assets", () => {
     const sol = [[0, 10], [H, 20], [2 * H, 30]];
     // ETH only has points at H and 2H; t=0 takes the nearest (H).
     const eth = [[H, 1000], [2 * H, 2000]];
@@ -40,8 +40,8 @@ describe("buildHistorySeries", () => {
         ["ethereum", eth],
       ]),
     );
-    assert.equal(values.length, 3, "grid comes from the 3-point series");
-    assert.deepEqual(values.map((p) => p.value), [2010, 2020, 4030]);
+    assert.equal(values.length, 2, "never extrapolates before an asset has history");
+    assert.deepEqual(values.map((p) => p.value), [2020, 4030]);
   });
 
   it("returns nothing when no leg has a history", () => {

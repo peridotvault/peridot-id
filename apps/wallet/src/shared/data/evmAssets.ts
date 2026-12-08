@@ -4,9 +4,12 @@
 // PeridotID program/factory has nothing to do with an external wallet.
 import type { Chain } from "@peridotvault/pid-types";
 import type { TokenBalance } from "@peridotvault/pid-solana";
-import type { TokenMarket } from "./market";
+import { apiLogoUrl } from "../app/logo.ts";
+import { cachedRead } from "./apiCache.ts";
+import { getQuotes, marketAsset } from "./marketApi.ts";
+import type { TokenMarket } from "./market.ts";
 
-/** CoinGecko id per chain reference (simple-price keys). */
+/** Provider id per chain reference (`marketAsset` maps it to a `coin:*` id). */
 const PRICE_IDS: Record<string, string> = {
   "1": "ethereum",
   "56": "binancecoin",
@@ -48,18 +51,19 @@ export function chainLabel(chain: Pick<Chain, "reference" | "name">): string {
 
 /**
  * Native coin per chain reference (CoinGecko coin ids 279/825/38927): a token
- * row shows the COIN, never the chain it lives on.
+ * row shows the COIN, never the chain it lives on. Marks are mirrored into
+ * Wasabi (`db:mirror-logos`) and served by our own logo proxy.
  */
 const NATIVE_COIN: Record<string, { name: string; image: string }> = {
-  "1": { name: "Ethereum", image: "https://coin-images.coingecko.com/coins/images/279/large/ethereum.png" },
-  "42161": { name: "Ethereum", image: "https://coin-images.coingecko.com/coins/images/279/large/ethereum.png" },
-  "421614": { name: "Ethereum", image: "https://coin-images.coingecko.com/coins/images/279/large/ethereum.png" },
-  "8453": { name: "Ethereum", image: "https://coin-images.coingecko.com/coins/images/279/large/ethereum.png" },
-  "84532": { name: "Ethereum", image: "https://coin-images.coingecko.com/coins/images/279/large/ethereum.png" },
-  "56": { name: "BNB", image: "https://coin-images.coingecko.com/coins/images/825/large/bnb-icon2_2x.png" },
-  "97": { name: "BNB", image: "https://coin-images.coingecko.com/coins/images/825/large/bnb-icon2_2x.png" },
-  "143": { name: "Monad", image: "https://coin-images.coingecko.com/coins/images/38927/large/mon.png" },
-  "10143": { name: "Monad", image: "https://coin-images.coingecko.com/coins/images/38927/large/mon.png" },
+  "1": { name: "Ethereum", image: apiLogoUrl("public/tokens/ETH.png") },
+  "42161": { name: "Ethereum", image: apiLogoUrl("public/tokens/ETH.png") },
+  "421614": { name: "Ethereum", image: apiLogoUrl("public/tokens/ETH.png") },
+  "8453": { name: "Ethereum", image: apiLogoUrl("public/tokens/ETH.png") },
+  "84532": { name: "Ethereum", image: apiLogoUrl("public/tokens/ETH.png") },
+  "56": { name: "BNB", image: apiLogoUrl("public/tokens/BNB.png") },
+  "97": { name: "BNB", image: apiLogoUrl("public/tokens/BNB.png") },
+  "143": { name: "Monad", image: apiLogoUrl("public/tokens/MON.png") },
+  "10143": { name: "Monad", image: apiLogoUrl("public/tokens/MON.png") },
 };
 
 export interface EvmBalance {
@@ -88,13 +92,14 @@ export function buildEvmRows(
     const mint = nativeMint(chain.reference);
     tokens.push({ mint, amount, decimals: chain.decimals, account: "" });
     const coin = NATIVE_COIN[chain.reference];
-    // Same CoinGecko quote the chain's coin id carries (price + market cap).
+    // Same market quote the chain's coin id carries (price + market cap).
     const quote = quotes[PRICE_IDS[chain.reference] ?? ""];
     market.set(mint, {
       name: coin?.name ?? chain.nativeSymbol,
       symbol: chain.nativeSymbol,
       image: coin?.image,
-      priceUsd: quote?.priceUsd ?? 0,
+      ...quote,
+      priceUsd: quote?.priceUsd,
       marketCapUsd: quote?.marketCapUsd,
       volumeUsd24h: quote?.volumeUsd24h,
     });
@@ -102,37 +107,15 @@ export function buildEvmRows(
   return { tokens, market };
 }
 
-let priceCache: { at: number; quotes: Record<string, TokenMarket> } | null = null;
-
 async function nativeQuotes(references: string[]): Promise<Record<string, TokenMarket>> {
-  if (priceCache && Date.now() - priceCache.at < 60_000) return priceCache.quotes;
   const ids = [...new Set(references.map((r) => PRICE_IDS[r]).filter(Boolean))];
-  if (ids.length === 0) return {};
-  // Keyless public endpoint: a Pro key must never ship to the browser.
-  const res = await fetch(
-    `https://api.coingecko.com/api/v3/simple/price?ids=${ids.join(",")}&vs_currencies=usd&include_market_cap=true&include_24hr_vol=true`,
-  ).catch(() => null);
-  const json = res?.ok
-    ? ((await res.json().catch(() => ({}))) as Record<string, { usd?: number; usd_market_cap?: number; usd_24h_vol?: number }>)
-    : {};
-  const quotes: Record<string, TokenMarket> = {};
-  for (const id of ids) {
-    const usd = Number(json[id]?.usd);
-    if (!Number.isFinite(usd) || usd <= 0) continue;
-    const marketCapUsd = Number(json[id]?.usd_market_cap);
-    const volumeUsd24h = Number(json[id]?.usd_24h_vol);
-    quotes[id] = {
-      priceUsd: usd,
-      marketCapUsd: Number.isFinite(marketCapUsd) ? marketCapUsd : undefined,
-      volumeUsd24h: Number.isFinite(volumeUsd24h) ? volumeUsd24h : undefined,
-    };
-  }
-  priceCache = { at: Date.now(), quotes };
-  return quotes;
+  const quotes = await getQuotes(ids);
+  return Object.fromEntries(ids.flatMap((id) => { const quote = quotes.get(marketAsset(id)); return quote ? [[id, quote]] : []; }));
 }
 
 async function nativeBalance(rpcUrl: string, address: string): Promise<string | null> {
   const res = await fetch(rpcUrl, {
+    signal: AbortSignal.timeout(8000),
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getBalance", params: [address, "latest"] }),
@@ -151,7 +134,7 @@ export async function readEvmWalletAssets(address: string, chains: Chain[]): Pro
   const rows = chains.filter((c) => c.namespace === "eip155" && c.rpcUrls?.[0]);
   const read = await Promise.all(
     rows.map(async (c) => {
-      const amount = await nativeBalance(c.rpcUrls[0], address);
+      const amount = await cachedRead(`evm.balance:${c.reference}:${address}`, { ttlMs: 10_000, tier: "session" }, () => nativeBalance(c.rpcUrls[0], address));
       return amount && amount !== "0" ? { reference: c.reference, amount } : null;
     }),
   );

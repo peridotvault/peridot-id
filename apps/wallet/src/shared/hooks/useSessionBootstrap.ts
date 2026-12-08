@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { PeridotClient } from "@peridotvault/pid-sdk-js";
 import { needsProvisioning } from "../app/fiatEnsure";
 import { landingScreen } from "../app/landing";
-import { cachedRead, clearApiCache } from "../data/apiCache";
+import { cachedRead, clearApiCache, setCacheIdentity } from "../data/apiCache";
 
 // Shell screen map. Owned here (not in App.tsx) so the session hooks and the
 // shell share one vocabulary; the router JSX stays in App.
@@ -108,8 +108,11 @@ export function useSessionBootstrap(
     clearApiCache();
     setStepUp(false);
     setAuthed(true);
-    void routeAfterAuth();
-  }, [routeAfterAuth]);
+    void peridot.identity.me().then((me) => {
+      if (me && !("statusCode" in me)) setCacheIdentity(me.pid);
+      return routeAfterAuth();
+    }).catch(() => { setAuthed(false); setScreen("login"); });
+  }, [routeAfterAuth, peridot, setScreen]);
 
   // After a Google OAuth redirect returns, detect the existing session and go straight home.
   // Short-lived access tokens are revived via the refresh cookie first, so a
@@ -126,16 +129,17 @@ export function useSessionBootstrap(
     }, 10000);
     try {
       // Shared with Home's first load (5s) — same row, same second.
-      let me = await cachedRead("identity.me", { ttlMs: 60_000, tier: "session" }, () => peridot.identity.me());
+      let me = await peridot.identity.me();
       if (typeof me === "object" && me !== null && "statusCode" in me) {
         const refreshed = await peridot.auth.refresh();
         if (refreshed === "step-up") {
           if (alive) setStepUp(true);
         } else if (refreshed === true) {
-          me = await cachedRead("identity.me", { ttlMs: 60_000, tier: "session" }, () => peridot.identity.me());
+          me = await peridot.identity.me();
         }
       }
       if (alive && me && !("statusCode" in me)) {
+        setCacheIdentity(me.pid);
         setAuthed(true);
         if (loginContext) {
           // Auth-in-a-new-tab: keep the login screen mounted so it can deliver

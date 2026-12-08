@@ -3,6 +3,7 @@ import { StyleSheet, flatten } from "./shared/styles/stylesheet";
 import { Peridot, BrowserPasskeySigner } from "@peridotvault/pid-sdk-js";
 import { readPopupParams } from "@peridotvault/pid-sdk-js";
 import { API_BASE_URL, BOOT_NETWORK_MODE } from "./shared/app/config";
+import { historyStore } from "./shared/data/historyStore";
 import { clearApiCache } from "./shared/data/apiCache";
 import { AppContext } from "./shared/app/AppContext";
 import { readEmbedParams, createEmbedClient } from "./feat/embed/utils/embedClient";
@@ -94,6 +95,8 @@ export default function App() {
     let refreshing: Promise<true | "step-up" | false> | null = null;
     return Peridot({
       baseUrl: API_BASE_URL,
+      historyStore,
+      cache: { tier: "memory" },
       // Same network as the API origin, so the SDK resolves the matching
       // Solana registry row (mainnet rows on mainnet, test rows on testnet).
       env: BOOT_NETWORK_MODE === "testnet" ? "sandbox" : "production",
@@ -335,7 +338,12 @@ export default function App() {
         // Same rule as every detail push: a missing payload never strands a
         // bare overlay — fallback with a working Close that pops the stack.
         return coin ? (
-          <CoinDetail coin={coin} onDone={pop} />
+          <CoinDetail
+            coin={coin}
+            onDone={pop}
+            goSend={() => push("send")}
+            goReceive={() => push("receive")}
+          />
         ) : (
           <NullOverlayFallback label="Coin detail" onClose={pop} />
         );
@@ -515,8 +523,9 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
-  // The document scrolls: the shell fills the viewport but never caps it.
-  safe: { flex: 1, minHeight: "100dvh" },
+  // The document scrolls: the shell fills #root's viewport minimum (base.css)
+  // and never caps it.
+  safe: { flex: 1 },
   base: { minHeight: 0 },
 });
 

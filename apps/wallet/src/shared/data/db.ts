@@ -1,3 +1,4 @@
+import type { WalletTransaction } from "@peridotvault/pid-types";
 import Dexie, { type Table } from "dexie";
 
 // One IndexedDB database for everything the wallet keeps across reloads: the
@@ -27,13 +28,22 @@ export interface PrefRow {
   value: unknown;
 }
 
+export interface HistoryRow { scope: string; id: string; value: WalletTransaction; }
+
+export interface PortfolioRow { scope: string; at: number; usd: number; idr: number; }
+
 class PidDatabase extends Dexie {
+  portfolio!: Table<PortfolioRow, [string, number]>;
+  history!: Table<HistoryRow, [string, string]>;
+  historySync!: Table<{ scope: string; value: unknown }, string>;
   cache!: Table<CacheRow, string>;
   prefs!: Table<PrefRow, string>;
 
   constructor() {
     super("pid");
     this.version(1).stores({ cache: "key, at", prefs: "key" });
+    this.version(2).stores({ history: "[scope+id], scope", historySync: "scope" });
+    this.version(3).stores({ portfolio: "[scope+at], scope" });
   }
 }
 
