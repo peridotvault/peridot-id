@@ -47,6 +47,7 @@ interface Entry {
 const store = new Map<string, Entry>();
 const inflight = new Map<string, Promise<unknown>>();
 
+let generation = 0;
 let enabled = true;
 let defaultTier: CacheTier = "session";
 
@@ -123,6 +124,7 @@ if (typeof window !== "undefined") {
     if (e.key !== INVALIDATE_EVENT || !e.newValue) return;
     try {
       const { key } = JSON.parse(e.newValue) as { key: string | null };
+      if (key === null) generation++;
       const matches = (k: string): boolean => key === null || k === key || k.startsWith(key);
       for (const k of [...store.keys()]) if (matches(k)) store.delete(k);
       for (const k of [...inflight.keys()]) if (matches(k)) inflight.delete(k);
@@ -162,6 +164,7 @@ export async function cachedRead<T>(
   tier: CacheTier = defaultTier,
 ): Promise<T> {
   if (!enabled) return fn();
+  const epoch = generation;
   const hit = store.get(key);
   if (hit && Date.now() - hit.at < ttlMs) return hit.value as T;
   if (tier !== "memory") {
@@ -175,6 +178,7 @@ export async function cachedRead<T>(
   if (pending) return pending as Promise<T>;
   const p = fn()
     .then((value) => {
+      if (epoch !== generation || inflight.get(key) !== p) throw Object.assign(new Error("Cache scope changed"), { scopeChanged: true });
       if (!isErrorShaped(value)) {
         const entry: Entry = { at: Date.now(), value, v: CACHE_VERSION };
         store.set(key, entry);
@@ -182,7 +186,7 @@ export async function cachedRead<T>(
       }
       return value;
     })
-    .finally(() => inflight.delete(key));
+    .finally(() => { if (inflight.get(key) === p) inflight.delete(key); });
   inflight.set(key, p);
   return p;
 }
@@ -201,8 +205,12 @@ export function invalidateCache(match: string): void {
 
 /** Drop everything: login, logout, bearer swap, account or network switch. */
 export function clearCache(): void {
+  generation++;
   store.clear();
   inflight.clear();
   dropPersisted(() => true);
   broadcast(null);
 }
+
+/** Identity epoch for long-running reads outside the generic cache. */
+export const cacheGeneration = (): number => generation;

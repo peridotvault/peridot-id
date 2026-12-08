@@ -5,8 +5,8 @@ import { b64url, b64urlToBytes, buildActivatePayload, buildActivatePayloadV2, bu
 import type { NftItem, ParsedTx, PasskeySigner, TokenBalance, TokenInfo, TransactionStatus } from "@peridotvault/pid-solana";
 import type { ApiError, Authority, Chain, ChainAccount, RegistryToken, WalletTransaction } from "@peridotvault/pid-types";
 import { FeePayerManager, type SecretStore } from "@peridotvault/pid-core";
-import { LocalHistoryStore, type HistoryStore } from "@peridotvault/pid-core";
-import { CACHE_TTL, cachedRead, invalidateCache } from "../internal/cache.js";
+import { LocalHistoryStore, type HistoryStore, type HistorySyncState } from "@peridotvault/pid-core";
+import { CACHE_TTL, cachedRead, invalidateCache, cacheGeneration } from "../internal/cache.js";
 import {
   FeeApprovalDeniedError,
   normalizeFeeQuote,
@@ -409,12 +409,17 @@ export class PeridotWallet {
   }
 
   private cachedPid: string | null = null;
+  private pidGeneration = -1;
 
   /** The token identity's PID — also the seed for every address derivation. Cached. */
   private async pid(): Promise<string> {
-    if (!this.cachedPid) {
+    if (!this.cachedPid || this.pidGeneration !== cacheGeneration()) {
+      this.cachedPid = null;
+      const epoch = cacheGeneration();
       const res = await this.api.get<{ pid: string }>("/v1/identity/me");
       if (!res.ok || isApiError(res.data)) throw new Error("Not signed in");
+      if (epoch !== cacheGeneration()) throw new Error("Wallet session changed");
+      this.pidGeneration = epoch;
       this.cachedPid = (res.data as { pid: string }).pid;
     }
     return this.cachedPid;
@@ -949,58 +954,103 @@ export class PeridotWallet {
    * each token ATA, parses new ones into WalletTransaction rows, and merges them into the
    * local cache (newest first). On RPC failure the cache is returned so the UI still works.
    */
-  async history(limit = 30): Promise<WalletTransaction[]> {
-    const smartAccount = await this.smartAccountAddress();
-    const scope = smartAccount;
-    const watchers = [smartAccount, ...(await this.tokens().catch(() => [])).map((t) => t.account)];
-
-    let newlyParsed: WalletTransaction[] = [];
-    try {
-      const adapter = await this.solana();
-      // Fetch recent signatures from every watched account (skip errored txs).
-      const seen = new Map<string, string>(); // signature
-      for (const addr of watchers) {
-        const sigs = await adapter.getHistory(addr, limit).catch(() => []);
-        for (const s of sigs) if (s.err === null) seen.set(s.signature, s.signature);
-      }
-      const signatures = [...seen.keys()].slice(0, limit);
-
-      const cached = (await this.historyStore.get(scope)) ?? [];
-      const cachedSigs = new Set(cached.map((t) => t.id));
-      const fresh = signatures.filter((s) => !cachedSigs.has(s));
-
-      newlyParsed = [];
-      for (const sig of fresh.slice(0, limit)) {
-        const parsed = await adapter.parseTransaction(sig).catch(() => null);
-        if (!parsed) continue;
-        for (const row of parseTx(parsed, smartAccount)) newlyParsed.push(row);
-      }
-    } catch {
-      // RPC failure — fall through to cache.
-    }
-
+  private historyFlights = new Map<string, Promise<WalletTransaction[]>>();
+  private historyReads = new Map<string, { at: number; rows: WalletTransaction[] }>();
+  private async historyScope(): Promise<{ account: string; scope: string }> {
+    const account = await this.smartAccountAddress();
+    return { account, scope: `v3:${this.api.networkMode?.() ?? "mainnet"}:solana:${account}` };
+  }
+  async cachedHistory(): Promise<WalletTransaction[]> {
+    const epoch = cacheGeneration();
+    const { scope } = await this.historyScope();
+    const rows = (await this.historyStore.get(scope)) ?? [];
+    if (epoch !== cacheGeneration()) throw new Error("Wallet session changed");
+    return rows;
+  }
+  async history(limit = 30, options: { force?: boolean } = {}): Promise<WalletTransaction[]> {
+    const epoch = cacheGeneration();
+    const { account, scope } = await this.historyScope();
+    const key = `${epoch}:${scope}`;
+    const hit = this.historyReads.get(key);
+    if (!options.force && hit && Date.now() - hit.at < 10_000) return hit.rows;
+    const pending = this.historyFlights.get(key);
+    if (pending) return pending;
+    const task = this.syncHistory(account, scope, Math.min(100, Math.max(1, Math.floor(limit))), epoch).catch(async (error) => {
+      if (epoch !== cacheGeneration()) throw error;
+      return (await this.historyStore.get(scope)) ?? [];
+    }).then((rows) => {
+      if (epoch !== cacheGeneration()) throw new Error("Wallet session changed");
+      this.historyReads.clear();
+      this.historyReads.set(key, { at: Date.now(), rows });
+      return rows;
+    }).finally(() => this.historyFlights.delete(key));
+    this.historyFlights.set(key, task);
+    return task;
+  }
+  private async syncHistory(account: string, scope: string, limit: number, epoch: number): Promise<WalletTransaction[]> {
     const cached = (await this.historyStore.get(scope)) ?? [];
-    const merged = mergeHistory(cached, newlyParsed, limit);
-    await this.historyStore.set(scope, merged).catch(() => undefined);
+    const state: HistorySyncState = (await this.historyStore.getSync?.(scope)) ?? { watchers: {} };
+    const next = structuredClone(state);
+    const adapter = await this.solana();
+    const tokens = await this.tokens().catch(() => []);
+    const watchers = [...new Set([account, ...tokens.map((t) => t.account), ...Object.keys(state.watchers)])];
+    const signatures = new Set<string>();
+    // Each account has independent forward and backward cursors. Closed ATAs remain watched.
+    await parallel(watchers, 4, async (address) => {
+      const old = state.watchers[address] ?? {};
+      const cursor = { ...old };
+      try {
+        const page = await adapter.getHistory(address, limit, { before: old.pendingBefore, until: old.head });
+        for (const item of page) if (item.err === null) signatures.add(item.signature);
+        if (!old.head) {
+          cursor.head = page[0]?.signature;
+          cursor.before = page[page.length - 1]?.signature;
+          cursor.done = page.length < limit;
+        } else if (page.length === limit) {
+          cursor.pendingHead = old.pendingHead ?? page[0]?.signature;
+          cursor.pendingBefore = page[page.length - 1]?.signature;
+        } else {
+          cursor.head = old.pendingHead ?? page[0]?.signature ?? old.head;
+          delete cursor.pendingBefore;
+          delete cursor.pendingHead;
+        }
+        if (old.head && old.before && !old.done) {
+          const older = await adapter.getHistory(address, limit, { before: old.before });
+          for (const item of older) if (item.err === null) signatures.add(item.signature);
+          cursor.before = older[older.length - 1]?.signature ?? old.before;
+          cursor.done = older.length < limit;
+        }
+        next.watchers[address] = cursor;
+      } catch { /* Preserve this account's cursor for retry. */ }
+    });
+    const known = new Set(cached.map((t) => t.txHash ?? t.id.split(":")[0]));
+    let complete = true;
+    const fresh = await parallel([...signatures].filter((s) => !known.has(s)), 4, async (signature) => {
+      try {
+        const tx = await adapter.parseTransaction(signature);
+        if (!tx) { complete = false; return []; }
+        return parseTx(tx, account, this.api.networkMode?.() ?? "mainnet");
+      } catch { complete = false; return []; }
+    });
+    if (epoch !== cacheGeneration()) throw new Error("Wallet session changed");
+    const merged = mergeHistory(cached, fresh.flat());
+    await this.historyStore.set(scope, merged);
+    if (complete) await this.historyStore.setSync?.(scope, next);
     return merged;
   }
-
-  /**
-   * Look up one parsed on-chain activity row by id (signature, or `signature:mint` for
-   * token-only transfers). Reads the account-scoped history cache — no API round-trip.
-   */
   async activity(id: string): Promise<WalletTransaction | undefined> {
-    const cached = (await this.historyStore.get(await this.smartAccountAddress())) ?? [];
-    return cached.find((t) => t.id === id);
+    return (await this.cachedHistory()).find((t) => t.id === id);
   }
+
 }
 
 /** Parse a parsed on-chain transaction into one or more WalletTransaction rows. */
-function parseTx(tx: ParsedTx, smartAccount: string): WalletTransaction[] {
+export function parseTx(tx: ParsedTx, smartAccount: string, network = "mainnet"): WalletTransaction[] {
+  if (tx.err !== null || tx.blockTime === null) return [];
   const createdAt = tx.blockTime ? new Date(tx.blockTime * 1000).toISOString() : new Date().toISOString();
   const base = {
     chain: "solana",
-    network: "solana",
+    network,
     txHash: tx.signature,
     status: "confirmed" as const,
     confirmedAt: createdAt,
@@ -1024,33 +1074,21 @@ function parseTx(tx: ParsedTx, smartAccount: string): WalletTransaction[] {
         direction: solDelta > 0 ? "in" : "out",
         counterparty: counterpartyOf(tx, smartAccount, solDelta > 0 ? "in" : "out") ?? null,
       });
-      // A single signature dominates the SOL row; skip token noise in the same tx.
-      return rows;
+      // SOL and token legs can coexist (e.g. swaps and account creation).
     }
   }
 
   // Token-only tx: net deltas per mint across the smart-account-owned ATAs.
-  const byMint = new Map<string, { delta: number; decimals: number; counter: string | null; out: boolean }>();
+  const byMint = new Map<string, bigint>();
   for (const pre of tx.preTokenBalances ?? []) {
-    if (pre.owner !== smartAccount) continue;
-    const post = (tx.postTokenBalances ?? []).find((b) => b.accountIndex === pre.accountIndex);
-    const delta = (post ? Number(post.amount) : 0) - Number(pre.amount);
-    if (delta === 0) continue;
-    const cur = byMint.get(pre.mint) ?? { delta: 0, decimals: pre.decimals, counter: null, out: false };
-    cur.delta += delta;
-    cur.decimals = pre.decimals;
-    byMint.set(pre.mint, cur);
+    if (pre.owner === smartAccount) byMint.set(pre.mint, (byMint.get(pre.mint) ?? 0n) - BigInt(pre.amount));
   }
-  for (const [mint, info] of byMint) {
-    rows.push({
-      ...base,
-      id: `${tx.signature}:${mint}`,
-      type: info.delta > 0 ? "DEPOSIT" : "WITHDRAW",
-      amount: String(Math.abs(info.delta)),
-      asset: mint,
-      direction: info.delta > 0 ? "in" : "out",
-      counterparty: null,
-    });
+  for (const post of tx.postTokenBalances ?? []) {
+    if (post.owner === smartAccount) byMint.set(post.mint, (byMint.get(post.mint) ?? 0n) + BigInt(post.amount));
+  }
+  for (const [mint, delta] of byMint) {
+    if (delta === 0n) continue;
+    rows.push({ ...base, id: `${tx.signature}:${mint}`, type: delta > 0n ? "DEPOSIT" : "WITHDRAW", amount: (delta < 0n ? -delta : delta).toString(), asset: mint, direction: delta > 0n ? "in" : "out", counterparty: null });
   }
   return rows;
 }
@@ -1074,11 +1112,19 @@ function counterpartyOf(tx: ParsedTx, smartAccount: string, direction: "in" | "o
   return best;
 }
 
-/** Merge new rows into the cache, keep the newest `limit`, dedupe by id. */
-function mergeHistory(cached: WalletTransaction[], fresh: WalletTransaction[], limit: number): WalletTransaction[] {
+/** Merge durable rows by event id; display limits never delete history. */
+function mergeHistory(cached: WalletTransaction[], fresh: WalletTransaction[]): WalletTransaction[] {
   const merged = new Map<string, WalletTransaction>();
   for (const t of fresh) merged.set(t.id, t);
   for (const t of cached) if (!merged.has(t.id)) merged.set(t.id, t);
   const byTime = [...merged.values()].sort((a, b) => (a.createdAt > b.createdAt ? -1 : 1));
-  return byTime.slice(0, limit * 2);
+  return byTime;
+}
+async function parallel<T, R>(items: T[], concurrency: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  let index = 0;
+  const result: R[] = new Array(items.length);
+  await Promise.all(Array.from({ length: Math.min(items.length, concurrency) }, async () => {
+    while (index < items.length) { const i = index++; result[i] = await fn(items[i]); }
+  }));
+  return result;
 }

@@ -1239,8 +1239,8 @@ export class SolanaAdapter {
   }
 
   /** Recent confirmed transactions touching an address (newest first). */
-  async getHistory(address: string, limit = 30): Promise<{ signature: string; err: unknown }[]> {
-    return this.rpc.getSignaturesForAddress(new PublicKey(address), limit);
+  async getHistory(address: string, limit = 30, cursor: { before?: string; until?: string } = {}): Promise<{ signature: string; err: unknown }[]> {
+    return this.rpc.getSignaturesForAddress(new PublicKey(address), limit, cursor);
   }
 
   /** Full parsed metadata for a transaction. */

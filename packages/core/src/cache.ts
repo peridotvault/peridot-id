@@ -7,12 +7,18 @@
 
 import type { WalletTransaction } from "@peridotvault/pid-types";
 
+export interface HistorySyncState {
+  watchers: Record<string, { head?: string; before?: string; done?: boolean; pendingBefore?: string; pendingHead?: string }>;
+}
+
 export interface HistoryStore {
   get(scope: string): Promise<WalletTransaction[] | null>;
   set(scope: string, rows: WalletTransaction[]): Promise<void>;
+  getSync?(scope: string): Promise<HistorySyncState | null>;
+  setSync?(scope: string, state: HistorySyncState): Promise<void>;
 }
 
-const KEY_PREFIX = "peridot.wallet.history";
+const KEY_PREFIX = "peridot.wallet.history.v2";
 
 function storageKey(scope: string): string {
   return `${KEY_PREFIX}.${scope}`;
@@ -31,7 +37,8 @@ export class LocalHistoryStore implements HistoryStore {
 
   async get(scope: string): Promise<WalletTransaction[] | null> {
     const key = storageKey(scope);
-    const raw = this.storage?.getItem(key) ?? this.memory.get(key) ?? null;
+    let raw = this.memory.get(key) ?? null;
+    try { raw = this.storage?.getItem(key) ?? raw; } catch { /* blocked storage */ }
     if (!raw) return null;
     try {
       const parsed = JSON.parse(raw) as WalletTransaction[];
@@ -39,6 +46,20 @@ export class LocalHistoryStore implements HistoryStore {
     } catch {
       return null;
     }
+  }
+
+  async getSync(scope: string): Promise<HistorySyncState | null> {
+    try {
+      const raw = this.storage?.getItem(storageKey(scope) + ":sync") ?? this.memory.get(storageKey(scope) + ":sync");
+      const value = raw ? JSON.parse(raw) : null;
+      return value && typeof value.watchers === "object" ? value : null;
+    } catch { return null; }
+  }
+  async setSync(scope: string, state: HistorySyncState): Promise<void> {
+    const key = storageKey(scope) + ":sync";
+    const raw = JSON.stringify(state);
+    this.memory.set(key, raw);
+    try { this.storage?.setItem(key, raw); } catch { /* memory survives */ }
   }
 
   async set(scope: string, rows: WalletTransaction[]): Promise<void> {

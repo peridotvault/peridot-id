@@ -151,6 +151,6 @@ export {
   LocalStorageSecretStore,
   type SecretStore,
 } from "./custody.js";
-export { LocalHistoryStore, type HistoryStore } from "./cache.js";
+export { LocalHistoryStore, type HistoryStore, type HistorySyncState } from "./cache.js";
 export { Keypair, PublicKey } from "@solana/web3.js";
 export type { Keypair as SolanaKeypair } from "@solana/web3.js";

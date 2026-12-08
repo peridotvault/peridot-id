@@ -44,7 +44,7 @@ export interface ChainRpc {
   sendTransaction(tx: Transaction, signers?: Keypair[]): Promise<string>;
   getTransaction(sig: string): Promise<{ err: unknown; computeUnitsConsumed?: number; logs?: string[] } | null>;
   getParsedTransaction(sig: string): Promise<ParsedTx | null>;
-  getSignaturesForAddress(address: PublicKey, limit?: number): Promise<{ signature: string; err: unknown }[]>;
+  getSignaturesForAddress(address: PublicKey, limit?: number, cursor?: { before?: string; until?: string }): Promise<{ signature: string; err: unknown }[]>;
   getBalance(address: PublicKey): Promise<number>;
   getAccountInfo(address: PublicKey): Promise<AccountInfo<Buffer> | null>;
   /** Chain clock (used for passkey authorization expiries — the program checks the Clock sysvar). */
@@ -252,9 +252,9 @@ export class SolanaRpc implements ChainRpc {
     };
   }
 
-  async getSignaturesForAddress(address: PublicKey, limit = 30): Promise<{ signature: string; err: unknown }[]> {
+  async getSignaturesForAddress(address: PublicKey, limit = 30, cursor: { before?: string; until?: string } = {}): Promise<{ signature: string; err: unknown }[]> {
     const sigs = await this.withFailover((c) =>
-      c.getSignaturesForAddress(address, { limit }, this.commitment),
+      c.getSignaturesForAddress(address, { limit, ...cursor }, this.commitment),
     );
     return sigs.map((s: ConfirmedSignatureInfo) => ({ signature: s.signature, err: s.err }));
   }
