@@ -10,6 +10,7 @@ Plans explicitly distinguish completed local work from unimplemented capabilitie
 |---|---|
 | [Architecture and stack](ARCHITECTURE.md) | System boundaries, technologies and repository layout |
 | [Database](DATABASE.md) | Data model and identity invariants; verify against Prisma schema |
+| [Wallet data and market history](DATA_ARCHITECTURE.md) | Client caches, `/v1/market/*`, on-chain history sync and the fiat display feed |
 | [Security](SECURITY.md) | Authentication, wallet trust boundaries and incident guidance |
 | [Fiat ledger](FIAT_LEDGER.md) | Active internal balance and accounting model |
 | [App payments](FIAT_PAYMENTS.md) | Checkout, payment events and refunds |

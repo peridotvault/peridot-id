@@ -24,6 +24,11 @@ Onchain (`eth`, `bsc`, `arbitrum`, `base`, `solana`, `monad`; checked
 2026-12-03). No deployable contracts are seeded for them — nothing is deployed
 on mainnet yet, so the feature gates fail closed.
 
+Chain logos are not hotlinked: `db:mirror-logos` copies every seeded
+CoinGecko image into Wasabi and rewrites `chains.logoUrl` to our logo proxy
+(`GET /v1/tokens/logo?key=`). Run it once per environment after seeding (and
+after adding a chain whose row still carries a third-party URL).
+
 ## Valid contract types per namespace
 
 | namespace | valid `chainContract.type` values |
