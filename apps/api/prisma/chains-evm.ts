@@ -2,6 +2,8 @@
 // Ranked by DefiLlama TVL; name/logo come from CoinGecko `/asset_platforms`
 // matched on chain id. Seed rows start INACTIVE with no RPC: activate one in the
 // dashboard after adding its RPC URL (and contracts, if it should sign).
+// The logoUrl here is the CoinGecko source, not what runs: `db:mirror-logos`
+// copies each image into Wasabi and rewrites the row to our logo proxy.
 // shortcut: static snapshot, regenerate when the list goes stale.
 export const EVM_MAINNET_CHAINS: Array<{
   chainId: string;

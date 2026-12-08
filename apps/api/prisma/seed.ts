@@ -1,6 +1,7 @@
 // One-time chain-registry bootstrap. Safe to re-run (upserts by natural key).
 // Chains/RPC/contracts live in the DB and are edited in the workspace admin —
 // no Solana chain/RPC/program env. Run: `pnpm --filter @peridotvault/pid-api db:seed`
+// then `db:mirror-logos` (moves the seeded CoinGecko logo URLs into Wasabi).
 import { PrismaClient } from "@prisma/client";
 import {
   SOLANA_DEVNET_REFERENCE,
