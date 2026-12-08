@@ -43,20 +43,40 @@ interface CachedOptions {
   ttlMs: number;
   /** Where the entry may persist. Defaults to memory-only (current money). */
   tier?: Tier;
+  /** Serve the last stored value when `fn` rejects (market reads: a provider
+   * outage must not blank the numbers). Still rethrows with no stored value,
+   * so a cold failure is never mistaken for data. */
+  staleOnError?: boolean;
+  /** Stale provider responses remain displayable without renewing freshness. */
+  shouldCache?: (value: any) => boolean;
 }
 
 type Entry = { at: number; value: unknown; v: number };
 
 /** Bump when a cached shape changes — old entries are ignored, not migrated. */
-export const CACHE_VERSION = 2;
+export const CACHE_VERSION = 3;
 /** Key prefix for the mode this page load booted into. */
 export const CACHE_PREFIX = `pid_cache_v${CACHE_VERSION}:${CACHE_NETWORK}:`;
 /** Rows older than this are pruned on boot; TTL still decides freshness. */
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const publicKey = (key: string) => key.startsWith("market.");
+let generation = 0;
+const versions = new Map<string, number>();
 const CHANNEL = `pid_cache_v${CACHE_VERSION}`;
 
 /** Namespaced key: the caller's name only ever addresses this network. */
-const scoped = (key: string): string => CACHE_PREFIX + key;
+let identity = (() => {
+  try { return typeof window === "undefined" ? "anonymous" : window.sessionStorage.getItem(`pid_cache_identity:${CACHE_NETWORK}`) ?? "anonymous"; }
+  catch { return "anonymous"; }
+})();
+export const cacheStorageKey = (key: string): string => CACHE_PREFIX + (publicKey(key) ? key : `user:${identity}:${key}`);
+const scoped = cacheStorageKey;
+export function setCacheIdentity(pid: string): void {
+  if (identity === pid) return;
+  clearApiCache();
+  identity = pid;
+  try { window.sessionStorage.setItem(`pid_cache_identity:${CACHE_NETWORK}`, pid); } catch { /* memory scope */ }
+}
 
 const store = new Map<string, Entry>();
 const inflight = new Map<string, Promise<unknown>>();
@@ -123,7 +143,7 @@ function dropRow(key: string): void {
 
 function dropAllRows(): void {
   void pidDb()
-    ?.cache.where("key").startsWith(CACHE_PREFIX).delete()
+    ?.cache.where("key").startsWith(CACHE_PREFIX).filter((r) => !publicKey(r.key.slice(CACHE_PREFIX.length))).delete()
     .catch(() => undefined);
 }
 
@@ -136,8 +156,8 @@ export async function hydrateCache(): Promise<void> {
     const cutoff = Date.now() - MAX_AGE_MS;
     const doomed: string[] = [];
     for (const row of rows) {
-      if (!usable(row) || row.at < cutoff) doomed.push(row.key);
-      else store.set(row.key, { at: row.at, value: row.value, v: row.v });
+      if (row.v !== CACHE_VERSION || row.at < cutoff) doomed.push(row.key);
+      else if (usable(row) && (publicKey(row.key.slice(CACHE_PREFIX.length)) || row.key.startsWith(`${CACHE_PREFIX}user:${identity}:`))) store.set(row.key, { at: row.at, value: row.value, v: row.v });
     }
     if (doomed.length > 0) await db.cache.bulkDelete(doomed);
   } catch {
@@ -161,10 +181,9 @@ if (typeof window !== "undefined" && typeof BroadcastChannel !== "undefined") {
   channel.onmessage = (e: MessageEvent<{ key: string | null }>) => {
     const key = e.data?.key;
     if (key === null) {
-      store.clear();
-      inflight.clear();
-      dropAllRows();
+      clearPrivate();
     } else if (typeof key === "string") {
+      versions.set(key, (versions.get(key) ?? 0) + 1);
       const sk = scoped(key);
       store.delete(sk);
       inflight.delete(sk);
@@ -173,7 +192,16 @@ if (typeof window !== "undefined" && typeof BroadcastChannel !== "undefined") {
   };
 }
 
-export async function cachedRead<T>(key: string, ttlOrOpts: number | CachedOptions, fn: () => Promise<T>): Promise<T> {
+/** The scope changed under a read: an invalidation, not a failed request. */
+export const isCacheScopeChange = (error: unknown): boolean =>
+  typeof error === "object" && error !== null && "scopeChanged" in error && error.scopeChanged === true;
+
+const scopeChanged = () => Object.assign(new Error("Cache scope changed"), { scopeChanged: true });
+
+async function readScoped<T>(key: string, ttlOrOpts: number | CachedOptions, fn: () => Promise<T>): Promise<T> {
+  const epoch = generation;
+  const version = versions.get(key) ?? 0;
+  const valid = () => (publicKey(key) || epoch === generation) && version === (versions.get(key) ?? 0);
   const opts: CachedOptions = typeof ttlOrOpts === "number" ? { ttlMs: ttlOrOpts } : ttlOrOpts;
   const tier = opts.tier ?? "memory";
   const sk = scoped(key);
@@ -181,6 +209,7 @@ export async function cachedRead<T>(key: string, ttlOrOpts: number | CachedOptio
   if (hit && Date.now() - hit.at < opts.ttlMs) return hit.value as T;
   if (tier !== "memory") {
     const row = await readRow(key);
+    if (!valid()) throw scopeChanged();
     if (row && Date.now() - row.at < opts.ttlMs) {
       store.set(sk, { at: row.at, value: row.value, v: row.v });
       return row.value as T;
@@ -190,17 +219,27 @@ export async function cachedRead<T>(key: string, ttlOrOpts: number | CachedOptio
   if (pending) return pending as Promise<T>;
   const p = fn()
     .then((value) => {
-      if (!isErrorShaped(value)) {
+      if (!valid()) throw scopeChanged();
+      if (!isErrorShaped(value) && (opts.shouldCache?.(value) ?? true)) {
         const entry: Entry = { at: Date.now(), value, v: CACHE_VERSION };
         store.set(sk, entry);
         writeRow(key, tier, value);
       }
       return value;
     })
-    .finally(() => inflight.delete(sk));
+    .catch(async (err: unknown) => {
+      if (!valid() || !opts.staleOnError) throw err;
+      const stale = hit ?? (await readRow(key));
+      if (!stale || !valid()) throw err;
+      return stale.value as T;
+    })
+    .finally(() => { if (inflight.get(sk) === p) inflight.delete(sk); });
   inflight.set(sk, p);
   return p;
 }
+
+/** Invalidated reads must be discarded; their closures may belong to an old identity. */
+export const cachedRead = readScoped;
 
 /**
  * Last cached value for THIS network, ignoring the TTL — paint the previous
@@ -213,16 +252,22 @@ export function peekCached<T>(key: string): T | null {
   return hit ? (hit.value as T) : null;
 }
 
-/** Drop every cached read: logout, account switch, network switch. */
-export function clearApiCache(): void {
-  store.clear();
-  inflight.clear();
+/** Drop private reads on identity changes; shared market data remains usable. */
+function clearPrivate(): void {
+  generation++;
+  for (const k of store.keys()) if (!publicKey(k.slice(CACHE_PREFIX.length))) store.delete(k);
+  for (const k of inflight.keys()) if (!publicKey(k.slice(CACHE_PREFIX.length))) inflight.delete(k);
   dropAllRows();
+}
+
+export function clearApiCache(): void {
+  clearPrivate();
   broadcastInvalidate(null);
 }
 
 /** Drop one cached read — call after a mutation so the list refetch is real. */
 export function invalidate(key: string): void {
+  versions.set(key, (versions.get(key) ?? 0) + 1);
   store.delete(scoped(key));
   inflight.delete(scoped(key));
   dropRow(key);

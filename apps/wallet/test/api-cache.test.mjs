@@ -6,19 +6,22 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   CACHE_PREFIX,
+  cacheStorageKey,
+  setCacheIdentity,
   CACHE_VERSION,
   cachedRead,
   clearApiCache,
   hydrateCache,
   invalidate,
+  isCacheScopeChange,
   peekCached,
 } from "../src/shared/data/apiCache.ts";
 import { hydratePrefs, pidDb, prefStorage } from "../src/shared/data/db.ts";
 
-const row = (key) => pidDb().cache.get(CACHE_PREFIX + key);
+const row = (key) => pidDb().cache.get(cacheStorageKey(key));
 const seed = (key, value, extra = {}) =>
   pidDb().cache.put({
-    key: CACHE_PREFIX + key,
+    key: cacheStorageKey(key),
     at: Date.now(),
     v: CACHE_VERSION,
     value,
@@ -155,4 +158,45 @@ describe("prefs (Dexie mirror)", () => {
     assert.equal(prefStorage().getItem("pid:probe"), "1");
     await pidDb().prefs.delete("pid:probe");
   });
+});
+
+testGuard();
+function testGuard() {
+  it("an invalidated read never reruns an old account closure", async () => {
+    let finish;
+    const pending = cachedRead("private-race", 60_000, () => new Promise((r) => { finish = r; }));
+    await Promise.resolve();
+    clearApiCache();
+    const next = cachedRead("private-race", 60_000, async () => "new account");
+    assert.equal(await next, "new account");
+    finish("old account"); // the pre-switch flight settles late
+    await assert.rejects(pending, /Cache scope changed/);
+    assert.equal(peekCached("private-race"), "new account");
+  });
+  it("logout preserves public quotes while clearing personal balances", async () => {
+    await cachedRead("market.test", 60_000, async () => 9);
+    await cachedRead("wallet.test", 60_000, async () => 7);
+    clearApiCache();
+    assert.equal(peekCached("market.test"), 9);
+    assert.equal(peekCached("wallet.test"), null);
+  });
+}
+
+it("personal cache keys include the verified identity", async () => {
+  setCacheIdentity("alice@pid");
+  await cachedRead("balance", 60_000, async () => "alice");
+  assert.ok(cacheStorageKey("balance").includes("alice@pid"));
+  setCacheIdentity("bob@pid");
+  assert.equal(peekCached("balance"), null);
+  setCacheIdentity("anonymous");
+});
+
+it("scope cancellation is distinguishable from a request failure", async () => {
+  let finish;
+  const old = cachedRead("cancel-kind", 1000, () => new Promise((r) => { finish = r; }));
+  clearApiCache();
+  finish("old");
+  await assert.rejects(old, (error) => isCacheScopeChange(error));
+  assert.equal(isCacheScopeChange(new Error("offline")), false);
+  assert.equal(isCacheScopeChange(null), false);
 });
