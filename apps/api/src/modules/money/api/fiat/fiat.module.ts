@@ -1,3 +1,5 @@
+import { FiatActivityController } from "./fiat-activity.controller";
+import { FiatActivityModule } from "../../services/fiat/fiat-activity.module";
 import { SharedModule } from "../../../../shared/shared.module";
 import { FiatDeliveriesController } from "./fiat-deliveries.controller";
 import { FiatPaymentsService } from "../../services/fiat/fiat-payments.service";
@@ -39,8 +41,8 @@ function checkoutConfig(config: ConfigService): CheckoutAdapterConfig {
 }
 
 @Module({
-  imports: [SharedModule],
-  controllers: [FiatDeliveriesController, FiatPaymentsController, FiatController, FiatLedgerController, ...(FAUCET_ENABLED ? [FaucetController] : [])],
+  imports: [SharedModule, FiatActivityModule],
+  controllers: [FiatActivityController, FiatDeliveriesController, FiatPaymentsController, FiatController, FiatLedgerController, ...(FAUCET_ENABLED ? [FaucetController] : [])],
   providers: [
     // DOKU Sub-Account provider — legacy surface kept for internal/admin
     // paths only; the user-facing money-in (Checkout) needs no sub-account.

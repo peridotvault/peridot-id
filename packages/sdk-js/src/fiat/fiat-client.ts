@@ -263,6 +263,12 @@ export class PeridotFiat {
     );
   }
 
+  /** Paginated display feed; the full audited statement remains available via ledger(). */
+  async activity(before?: string): Promise<{ rows: FiatLedgerEntry[]; nextCursor: string | null }> {
+    return cachedRead(`fiat.activity:${before ?? "latest"}`, CACHE_TTL.money,
+      async () => unwrap(await this.api.get<{ rows: FiatLedgerEntry[]; nextCursor: string | null }>(`${BASE}/activity${before ? `?before=${encodeURIComponent(before)}` : ""}`), "Failed to load activity"), "memory");
+  }
+
   /** Immutable ledger statement + replay verdict for the caller. */
   async ledger(): Promise<FiatLedgerView> {
     return cachedRead(
