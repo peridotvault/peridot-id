@@ -923,6 +923,7 @@ model FiatLedgerEntry {
   @@index([pid])
   @@index([entryGroup])
   @@index([pid, status])
+  @@index([pid, replaySeq])
   @@index([hashSeq])
   @@map("fiat_ledger_entries")
 }
@@ -1808,4 +1809,21 @@ model McpOAuthRefreshToken {
 
   @@index([grantId])
   @@map("mcp_oauth_refresh_tokens")
+}
+
+// Shared public market data, independent of user balances and fiat settlement.
+model MarketCache {
+  key       String   @id
+  value     Json
+  fetchedAt DateTime @db.Timestamptz(3)
+  @@map("market_cache")
+}
+model MarketPricePoint {
+  asset      String
+  resolution Int
+  at         DateTime @db.Timestamptz(3)
+  priceUsd   Decimal  @db.Decimal(38, 18)
+  source     String
+  @@id([asset, resolution, at])
+  @@map("market_price_points")
 }

@@ -56,6 +56,7 @@ services:
       NODE_ENV: production
       PORT: "3301"
       DATABASE_URL: ${DATABASE_URL}
+      COINGECKO_DEMO_API_KEY: ${COINGECKO_DEMO_API_KEY:-}
       # mainnet owns identity; testnet stores data for the same pid only.
       PID_NETWORK: ${PID_NETWORK:-mainnet}
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET}

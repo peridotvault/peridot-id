@@ -1,3 +1,4 @@
+import { MarketModule } from "./modules/money/api/market/market.module";
 import { Module } from "@nestjs/common";
 import { ConfigModule } from "@nestjs/config";
 import { APP_GUARD, APP_INTERCEPTOR } from "@nestjs/core";
@@ -44,6 +45,7 @@ import { HealthModule } from "./modules/platform/api/health/health.module";
       { ...XP_INTAKE_APP_PID_THROTTLER, skipIf: skipUnlessIntake, getTracker: xpIntakeAppPidTracker },
     ]),
     PrismaModule,
+    MarketModule,
     HealthModule,
     AuthModule,
     IdentityModule,
