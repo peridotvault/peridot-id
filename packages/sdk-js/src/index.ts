@@ -57,7 +57,7 @@ export type { PopupParams, PopupResult } from "./popup.js";
 export { EMBED_LOGIN, EMBED_READY, EMBED_TOKEN, EmbedBridge, readEmbedParams } from "./embed.js";
 export type { EmbedParams } from "./embed.js";
 export { FeePayerManager, type SecretStore } from "@peridotvault/pid-core";
-export { LocalHistoryStore, type HistoryStore } from "@peridotvault/pid-core";
+export { LocalHistoryStore, type HistoryStore, type HistorySyncState } from "@peridotvault/pid-core";
 
 export * from "./env.js";
 export * from "./auth-client.js";
