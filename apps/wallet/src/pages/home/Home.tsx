@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import type { ApiError, Authority, Identity, LinkedWallet, Profile, ChainAccount, Chain } from "@peridotvault/pid-types";
 import type { NftItem, TokenBalance, TokenInfo } from "@peridotvault/pid-solana";
 import type { ActivationView, PeridotClient } from "@peridotvault/pid-sdk-js";
@@ -15,7 +15,8 @@ import {
   type Currency,
   type Rates,
 } from "../../shared/data/currency";
-import { cachedRead, clearApiCache, peekCached } from "../../shared/data/apiCache";
+import { portfolioHistory } from "../../shared/data/portfolio";
+import { cachedRead, clearApiCache, peekCached, isCacheScopeChange, setCacheIdentity } from "../../shared/data/apiCache";
 import { endNetworkTransition, getNetworkMode, subscribeNetworkMode } from "../../shared/data/networkMode";
 import {
   filterChainAccountsForNetwork,
@@ -28,7 +29,6 @@ import {
 import {
   buildCoins,
   coinSlug,
-  historyId,
   SOL_COIN_KEY,
   SOL_IMAGE,
   type AssetHolding,
@@ -36,14 +36,11 @@ import {
   type InsightSnapshot,
 } from "../../feat/chain/utils/coins";
 import { ensureChainRows } from "../../feat/chain/utils/chainRows";
-import { walletBrandLabel } from "../../feat/chain/utils/depositTargets";
+import { walletBrandLabel } from "../../shared/data/walletBrand";
 import { AssetSection } from "../../feat/chain/components/AssetSection";
 import { getAssetSource, subscribeAssetSource } from "../../shared/data/assetSource";
 import {
-  buildHistorySeries,
-  getPriceHistory,
   getTokenMarket,
-  type HistoryLeg,
   type HistoryPoint,
   type HistoryRange,
   type TokenMarket,
@@ -52,6 +49,7 @@ import { chainLabel, nativeCoinId, nativeMint, readEvmWalletAssets, type WalletA
 import { useWideLayout } from "../../shared/hooks/useWideLayout";
 import { ProviderSelect } from "../../shared/components/shell/ProviderSelect";
 import { Card } from "../../shared/components/ui/Card";
+import { ActionTile } from "../../shared/components/ui/ActionTile";
 import { Sparkline } from "../../shared/components/ui/Sparkline";
 
 /** Who holds a balance: the smart account, or the wallet brand behind it. */
@@ -199,22 +197,9 @@ export function Home({
     rates: d.rates,
     market: d.market,
   });
-  // Graph legs: same coins the list shows, plus the fiat ledger as a float the
-  // line carries (the fiat balance never moves with the market).
-  const historyLegs = useMemo<HistoryLeg[]>(() => {
-    const idrPerUsd = d.rates?.idrPerUsd ?? 16000;
-    const legs: HistoryLeg[] = coins.map((c) => {
-      const units = Number(c.raw) / 10 ** c.decimals;
-      return {
-        id: historyId(c.key),
-        units,
-        valueUsd: c.priceUsd === undefined ? 0 : units * c.priceUsd,
-      };
-    });
-    const idr = Number(d.balanceIdr);
-    if (Number.isFinite(idr) && idr > 0) legs.push({ id: null, units: 0, valueUsd: idr / idrPerUsd });
-    return legs;
-  }, [coins, d.balanceIdr, d.rates?.idrPerUsd]);
+  const marketStale = !!d.rates?.stale || [...d.market.values()].some((q) => q.stale);
+  const snapshotScope = d.pid ? JSON.stringify([d.pid, getAssetSource(), sel]) : null;
+  const canRecord = d.complete && !d.busy && !d.error && !d.balanceError && d.balanceIdr !== null && d.rates !== null && !marketStale && coins.every((c) => c.priceUsd !== undefined);
 
   // Insight reads this snapshot instead of re-fetching: same coins, same
   // total, same rates — the two screens can never disagree.
@@ -225,7 +210,7 @@ export function Home({
   return (
     <div className="flex flex-col">
       <Section className="border-t-0">
-        <SectionHead className="pb-7 pt-10">
+        <SectionHead className="pb-7">
           {/* Desktop has no phone header — the same picker sits here, above
               the balance, and both mount points share one store. */}
           {wide && (
@@ -237,7 +222,8 @@ export function Home({
             currency={d.currency}
             totalValue={totalValue}
             loading={d.busy && d.balanceIdr === null}
-            legs={historyLegs}
+            scope={snapshotScope}
+            record={canRecord}
             rates={d.rates}
           />
         </SectionHead>
@@ -316,6 +302,10 @@ export function Home({
 // (see shared/apiCache.ts) and NTFs load only when the Items tab is opened,
 // so revisiting Home costs 3 requests (balance, tokens, fiat) instead of 9.
 function useHomeData(peridot: PeridotClient) {
+  const generation = useRef(0);
+  const recoveries = useRef(0);
+  const [reloadEpoch, setReloadEpoch] = useState(0);
+  const [complete, setComplete] = useState(false);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [pid, setPid] = useState<string | null>(null);
   // Seed from this network's last cached read so a reload/switch paints the
@@ -344,22 +334,35 @@ function useHomeData(peridot: PeridotClient) {
   const [mainnetIdle, setMainnetIdle] = useState(false);
 
   const load = useCallback(async () => {
+    const current = ++generation.current;
+    const active = () => current === generation.current;
+    const source = getAssetSource();
+    setComplete(false);
     setBusy(true);
     setError(null);
     setEmptySelection(false);
     setCurrency(getCurrency());
     // Non-fatal: without prices the card degrades to fiat + native amounts.
     const ratesP = getRates();
-    ratesP.then(setRates).catch(() => setRates(null));
+    ratesP.then((rates) => { if (active()) setRates(rates); }).catch(() => { if (active()) setRates(null); });
     // ANT-625 FR3/FR4: read the selection synchronously before the first
     // fetch; Solana reads run only when Solana is selected (strict — no
     // unselected request fires, mode:all stays byte-identical to today).
     const sel = getSelection();
     const solanaSelected = isSolanaSelected(sel);
     try {
+      // Recovery starts a new page read and verifies the active cookie identity.
+      // Never replay the interrupted loader closure under another account.
+      if (recoveries.current > 0) {
+        const res = await peridot.get<Identity>("/v1/identity/me");
+        if (!active()) return;
+        if (!res.ok || "statusCode" in res.data) throw new Error("Please sign in again.");
+        setCacheIdentity((res.data as Identity).pid);
+      }
       // POST /v1/account is the per-chain row setup; a chain registered in the
       // dashboard after provisioning only gets its row through it.
       const acc = await cachedRead("wallet.me", { ttlMs: 10_000, tier: "session" }, () => ensureChainRows(peridot));
+      if (!active()) return;
       if ("statusCode" in acc) {
         const detail = Array.isArray(acc.message) ? acc.message.join(" ") : acc.message;
         throw new Error(`Failed to create account (${acc.statusCode}${detail ? `: ${detail}` : ""})`);
@@ -402,6 +405,9 @@ function useHomeData(peridot: PeridotClient) {
         activationP,
       ]);
 
+      if (!active()) return;
+      const cancelled = [p, me, lamports, tok, fiat, creds, act].find((result) => result.status === "rejected" && isCacheScopeChange(result.reason));
+      if (cancelled?.status === "rejected") throw cancelled.reason;
       if (p.status === "fulfilled" && !("statusCode" in p.value)) setProfile(p.value as Profile);
       if (me.status === "fulfilled" && !("statusCode" in me.value)) setPid((me.value as Identity).pid);
 
@@ -411,7 +417,7 @@ function useHomeData(peridot: PeridotClient) {
       // record and the fiat ledger stay account-level. An external wallet is
       // read straight from the registry RPCs: its own assets never depend on
       // the PeridotID program or factory.
-      const src = getAssetSource();
+      const src = source;
       const balances = lamports.status === "fulfilled" ? lamports.value : 0;
       const smartTokens: TokenBalance[] =
         tok.status === "fulfilled" && Array.isArray(tok.value) ? tok.value : [];
@@ -490,6 +496,7 @@ function useHomeData(peridot: PeridotClient) {
         }
         for (const { tag, a } of evmExtras) addEvm(a, tag);
       }
+      if (!active()) return;
       setHoldings(holdings);
       // Market data (CoinGecko onchain) for every listed Solana mint — priced
       // tokens, unregistered tokens and pinned rows alike. EVM native coins
@@ -507,11 +514,14 @@ function useHomeData(peridot: PeridotClient) {
           symbol: "SOL",
           image: SOL_IMAGE,
           priceUsd: rates.solUsd,
+          stale: rates.stale, observedAt: rates.observedAt,
           marketCapUsd: rates.solMarketCapUsd,
           volumeUsd24h: rates.solVolumeUsd24h,
         });
       }
+      if (!active()) return;
       setMarket(market);
+      setComplete(lamports.status === "fulfilled" && tok.status === "fulfilled" && fiat.status === "fulfilled");
       // Nothing deployed on mainnet and nothing to show, not even an external
       // wallet: say so instead of rendering an empty zero balance.
       setMainnetIdle(idle && !externalSource && holdings.length === 0);
@@ -548,19 +558,27 @@ function useHomeData(peridot: PeridotClient) {
         const v = act.value as ActivationView | ApiError | null;
         if (v && typeof v === "object" && !("statusCode" in v)) setActivation(v);
       }
+      recoveries.current = 0;
       // Lazy: NTFs come from the Items tab, so don't spend a request here.
       setNfts([]);
       setNftsLoaded(false);
     } catch (e) {
+      if (!active()) return;
+      if (isCacheScopeChange(e)) {
+        if (recoveries.current++ < 2) setReloadEpoch((epoch) => epoch + 1);
+        else setError("The session changed. Refresh the page to continue.");
+        return;
+      }
       setError(String(e));
     } finally {
-      setBusy(false);
+      if (active()) setBusy(false);
     }
   }, [peridot]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    void load();
+    return () => { generation.current++; };
+  }, [load, reloadEpoch]);
 
   // NFTs are their own section on Home, so they load with the page (60s memo).
   // Strict: skipped entirely while Solana is unselected.
@@ -613,6 +631,7 @@ function useHomeData(peridot: PeridotClient) {
 
   const st = activation?.status;
   return {
+    complete,
     profile,
     pid,
     balanceIdr,
@@ -667,13 +686,15 @@ function TotalBalanceSection({
   currency,
   totalValue,
   loading,
-  legs,
+  scope,
+  record,
   rates,
 }: {
   currency: Currency;
   totalValue: number;
   loading: boolean;
-  legs: HistoryLeg[];
+  scope: string | null;
+  record: boolean;
   rates: Rates | null;
 }) {
   const { prefix, int, frac, suffix } = formatTotalParts(totalValue, currency);
@@ -681,21 +702,16 @@ function TotalBalanceSection({
   const [series, setSeries] = useState<HistoryPoint[] | null>(null);
   useEffect(() => {
     let alive = true;
-    setSeries(null);
-    const ids = [...new Set(legs.map((l) => l.id).filter((id): id is string => id !== null))];
-    Promise.all(ids.map(async (id) => [id, await getPriceHistory(id, range)] as const)).then((pairs) => {
+    if (!scope) { setSeries([]); return; }
+    const fx = rates?.idrPerUsd;
+    const value = record && fx ? { usd: currency === "USD" ? totalValue : totalValue / fx, idr: currency === "IDR" ? totalValue : totalValue * fx } : undefined;
+    void portfolioHistory(scope, value).then((rows) => {
       if (!alive) return;
-      setSeries(
-        buildHistorySeries(
-          legs,
-          new Map(pairs.filter((p): p is [string, [number, number][]] => p[1] !== null)),
-        ),
-      );
+      const days = { "1D": 1, "1W": 7, "1M": 30, "1Y": 365, ALL: Infinity }[range];
+      setSeries(rows.filter((r) => r.at >= Date.now() - days * 86_400_000).map((r) => ({ t: r.at, value: currency === "IDR" && fx ? r.idr / fx : r.usd })));
     });
-    return () => {
-      alive = false;
-    };
-  }, [legs, range]);
+    return () => { alive = false; };
+  }, [scope, record, totalValue, currency, rates?.idrPerUsd, range]);
 
   return (
     <Card className="flex flex-col gap-3 p-4">
@@ -734,28 +750,10 @@ function QuickActions({
 }) {
   return (
     <div className="grid grid-cols-4 gap-2 px-6 pb-6">
-      <ActionButton icon={ArrowUpRight} label="Send" onPress={onSend} />
-      <ActionButton icon={ArrowDownLeft} label="Receive" onPress={onReceive} />
-      <ActionButton icon={Coins} label="Swap" onPress={onSwap} />
-      <ActionButton icon={ChartLine} label="Insight" onPress={onInsight} />
+      <ActionTile icon={ArrowUpRight} label="Send" onPress={onSend} />
+      <ActionTile icon={ArrowDownLeft} label="Receive" onPress={onReceive} />
+      <ActionTile icon={Coins} label="Swap" onPress={onSwap} />
+      <ActionTile icon={ChartLine} label="Insight" onPress={onInsight} />
     </div>
-  );
-}
-
-function ActionButton({ icon: Icon, label, onPress, disabled }: { icon: typeof ArrowUpRight; label: string; onPress: () => void; disabled?: boolean }) {
-  return (
-    <Pressable
-      className="w-full"
-      onPress={onPress}
-      disabled={disabled}
-      accessibilityState={{ disabled: !!disabled }}
-    >
-      <div
-        className={`flex w-full flex-col items-center justify-center gap-1 rounded-md border border-border bg-elevated px-2 py-4 transition-colors duration-200 ease-out hover:bg-hover motion-reduce:transition-none ${disabled ? "opacity-40" : ""}`}
-      >
-        <Icon size={26} className="text-muted-foreground" />
-        <span className="font-sans text-sm font-medium text-foreground">{label}</span>
-      </div>
-    </Pressable>
   );
 }
