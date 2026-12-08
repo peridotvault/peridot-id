@@ -21,16 +21,18 @@ export function Sparkline({
   onRange,
   currency,
   rates,
+  plotClass = "h-32",
 }: {
   points: HistoryPoint[] | null;
   range: HistoryRange;
   onRange: (range: HistoryRange) => void;
   currency: Currency;
   rates: Rates | null;
+  /** Plot box: height, and a negative `mx` to bleed past the caller's padding. */
+  plotClass?: string;
 }) {
   return (
     <div className="flex flex-col gap-3">
-      <Chart points={points} rangeKey={range} currency={currency} rates={rates} />
       <div className="flex items-center gap-1">
         {HISTORY_RANGES.map((r) => (
           <Pressable key={r} onPress={() => onRange(r)} accessibilityState={{ selected: r === range }}>
@@ -44,6 +46,7 @@ export function Sparkline({
           </Pressable>
         ))}
       </div>
+      <Chart points={points} rangeKey={range} currency={currency} rates={rates} plotClass={plotClass} />
     </div>
   );
 }
@@ -61,29 +64,41 @@ export function Chart({
   currency,
   rates,
   forecast,
+  plotClass = "h-32",
+  series,
+  formatValue,
 }: {
-  points: HistoryPoint[] | null;
+  points?: HistoryPoint[] | null;
   rangeKey: string;
   currency: Currency;
   rates: Rates | null;
   /** Projection points in USD, appended after the real series. */
   forecast?: { t: number; value: number }[] | null;
+  /** Plot box class (default matches the Home card). */
+  plotClass?: string;
+  /** Multi-line mode (Insight's good/bad case): one colour per line, no area,
+   *  the tooltip lists them all. The lines must share one t grid. Ignores
+   *  `points`/`forecast`. */
+  series?: { label: string; color: string; points: { t: number; value: number }[] }[];
+  /** Tooltip number format in multi-line mode. */
+  formatValue?: (value: number) => string;
 }) {
   const gid = useId().replace(/:/g, "");
   const [hover, setHover] = useState<number | null>(null);
   // Long ranges come back dense; 180 points is plenty for the card width.
-  const step = points === null ? 1 : Math.max(1, Math.ceil(points.length / 180));
+  const step = Math.max(1, Math.ceil((points?.length ?? 0) / 180));
   const sampled = useMemo(
     () => (points ?? []).filter((_, i) => i % step === 0 || i === (points?.length ?? 1) - 1),
     [points, step],
   );
   const future = useMemo(() => forecast ?? [], [forecast]);
-  if (points === null) {
-    return <div className="h-32 w-full animate-pulse rounded-md bg-elevated/60" aria-hidden />;
+  const lines = series ?? null;
+  if (!points && !lines) {
+    return <div className={`${plotClass} animate-pulse rounded-md bg-elevated/60`} aria-hidden />;
   }
-  const timeline = [...sampled, ...future];
-  if (timeline.length < 2) return <div className="h-32 w-full" aria-hidden />;
-  const values = timeline.map((p) => p.value);
+  const timeline = lines ? (lines[0]?.points ?? []) : [...sampled, ...future];
+  if (timeline.length < 2) return <div className={`${plotClass}`} aria-hidden />;
+  const values = lines ? lines.flatMap((l) => l.points.map((p) => p.value)) : timeline.map((p) => p.value);
   const min = Math.min(...values);
   const max = Math.max(...values);
   const span = max - min || 1;
@@ -98,13 +113,16 @@ export function Chart({
   const lastReal = sampled.length ? sampled[sampled.length - 1] : null;
   const futureLine = path(future.length && lastReal ? [lastReal, ...future] : future);
   const splitX = future.length && lastReal ? x(lastReal.t) : null;
-  const stroke = `${rangeKey}-${sampled.length}-${future.length}`;
+  const stroke = lines
+    ? lines.map((l) => `${l.label}-${l.points.length}`).join("|")
+    : `${rangeKey}-${sampled.length}-${future.length}`;
   const at = hover === null ? null : timeline[hover];
   const point = at === null ? null : { x: x(at.t), y: y(at.value) };
   const isForecast = hover !== null && hover >= sampled.length && future.length > 0;
+  const format = formatValue ?? ((v: number) => `${currency} ${tooltipValue(v, currency, rates)}`);
   return (
     <div
-      className="relative h-32 w-full"
+      className={`relative ${plotClass}`}
       onPointerMove={(e) => {
         const rect = e.currentTarget.getBoundingClientRect();
         if (rect.width <= 0) return;
@@ -129,7 +147,11 @@ export function Chart({
         preserveAspectRatio="none"
         className="h-full w-full text-accent"
         role="img"
-        aria-label={`Value trend, ${rangeKey}${future.length ? ", with forecast" : ""}`}
+        aria-label={
+          lines
+            ? `${lines.map((l) => l.label).join(" vs ")}, ${rangeKey}`
+            : `Value trend, ${rangeKey}${future.length ? ", with forecast" : ""}`
+        }
       >
         <defs>
           <linearGradient id={`bg-${gid}`} x1="0" y1="0" x2="0" y2="1">
@@ -137,7 +159,7 @@ export function Chart({
             <stop offset="100%" stopColor="currentColor" stopOpacity="0" />
           </linearGradient>
         </defs>
-        {sampled.length > 1 && (
+        {!lines && sampled.length > 1 && (
           <path
             key={`a-${stroke}`}
             d={`${realLine}L${x(lastReal?.t ?? t0).toFixed(2)},100L0,100Z`}
@@ -145,7 +167,7 @@ export function Chart({
             className="graph-fade"
           />
         )}
-        {splitX !== null && (
+        {!lines && splitX !== null && (
           <line
             x1={splitX}
             y1={0}
@@ -158,7 +180,7 @@ export function Chart({
             vectorEffect="non-scaling-stroke"
           />
         )}
-        {sampled.length > 1 && (
+        {!lines && sampled.length > 1 && (
           <path
             key={`l-${stroke}`}
             d={realLine}
@@ -171,7 +193,7 @@ export function Chart({
             className="graph-fade"
           />
         )}
-        {future.length > 1 && (
+        {!lines && future.length > 1 && (
           <path
             key={`f-${stroke}`}
             d={futureLine}
@@ -184,6 +206,19 @@ export function Chart({
             className="graph-fade"
           />
         )}
+        {lines?.map((l) => (
+          <path
+            key={`m-${l.label}-${stroke}`}
+            d={path(l.points)}
+            fill="none"
+            stroke={l.color}
+            strokeWidth={1.5}
+            strokeLinejoin="round"
+            strokeLinecap="round"
+            vectorEffect="non-scaling-stroke"
+            className="graph-fade"
+          />
+        ))}
         {point && at && (
           <line
             x1={point.x}
@@ -197,28 +232,57 @@ export function Chart({
           />
         )}
       </svg>
-      {point && (
-        <span
-          aria-hidden
-          className={`pointer-events-none absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full ${
-            isForecast ? "" : "bg-accent"
-          }`}
-          style={{ left: `${point.x}%`, top: `${point.y}%`, backgroundColor: isForecast ? FORECAST_COLOR : undefined }}
-        />
-      )}
+      {lines && at
+        ? lines.map((l, i) => (
+            /* Every line is built on the same t grid, so the hover index is
+               the point index. */
+            <span
+              key={`d-${l.label}`}
+              aria-hidden
+              className="pointer-events-none absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-sm"
+              style={{ left: `${x(at.t)}%`, top: `${y(lines[i].points[hover ?? 0].value)}%`, backgroundColor: l.color }}
+            />
+          ))
+        : point && (
+            <span
+              aria-hidden
+              className={`pointer-events-none absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full ${
+                isForecast ? "" : "bg-accent"
+              }`}
+              style={{ left: `${point.x}%`, top: `${point.y}%`, backgroundColor: isForecast ? FORECAST_COLOR : undefined }}
+            />
+          )}
       {at && point && (
         <div
           className={`pointer-events-none absolute top-0 z-10 whitespace-nowrap rounded-md border border-border bg-elevated px-2 py-1 font-mono text-xs text-foreground shadow-lg ${
             point.x > 50 ? "-translate-x-full" : ""
-          }`}
+          } ${lines ? "flex flex-col gap-1 font-sans" : ""}`}
           style={{ left: `${point.x}%` }}
         >
-          {forecast ? (
-            <span className={isForecast ? "" : "text-muted-foreground"} style={isForecast ? { color: FORECAST_COLOR } : undefined}>
-              {isForecast ? "Forecast" : "Actual"} ·{" "}
-            </span>
-          ) : null}
-          {hoverLabel(at.t)} {currency} {tooltipValue(at.value, currency, rates)}
+          <span className="text-muted-foreground">{hoverLabel(at.t)}</span>
+          {lines
+            ? lines.map((l, i) => (
+                <span key={`t-${l.label}`} className="flex flex-row items-center justify-between gap-3">
+                  <span className="flex flex-row items-center gap-2 text-muted-foreground">
+                    <span className="h-1.5 w-1.5 rounded-sm" style={{ backgroundColor: l.color }} />
+                    {l.label}
+                  </span>
+                  <span>{format(l.points[hover ?? 0].value)}</span>
+                </span>
+              ))
+            : (
+                <span>
+                  {forecast ? (
+                    <span
+                      className={isForecast ? "" : "text-muted-foreground"}
+                      style={isForecast ? { color: FORECAST_COLOR } : undefined}
+                    >
+                      {isForecast ? "Forecast" : "Actual"} ·{" "}
+                    </span>
+                  ) : null}
+                  {format(at.value)}
+                </span>
+              )}
         </div>
       )}
     </div>

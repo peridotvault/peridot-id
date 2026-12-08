@@ -1,10 +1,11 @@
-import type { TokenMarket } from "../../../shared/data/market";
-import type { Currency, Rates } from "../../../shared/data/currency";
+import { apiLogoUrl } from "../../../shared/app/logo.ts";
+import type { TokenMarket } from "../../../shared/data/market.ts";
+import type { Currency, Rates } from "../../../shared/data/currency.ts";
 
 /** Native SOL has no mint; this key is both the row id and the group id. */
 export const SOL_COIN_KEY = "solana:SOL";
-// Native SOL has no mint to look up; this is CoinGecko's canonical mark.
-export const SOL_IMAGE = "https://coin-images.coingecko.com/coins/images/4128/large/solana.png";
+// Native SOL has no mint to look up; its mark is mirrored into Wasabi.
+export const SOL_IMAGE = apiLogoUrl("public/tokens/SOL.png");
 
 /**
  * One balance at one chain + provider. `coinKey` is the grouping identity: the

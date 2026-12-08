@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { contractOf, historyId, shortMint, type Coin } from "../../feat/chain/utils/coins";
 import { CoinIcon, HoldingRow } from "../../feat/chain/components/CoinHoldings";
 import { useCopyAddress } from "../../feat/chain/hooks/useCopyAddress";
@@ -7,7 +7,14 @@ import { Section, SectionHead, SectionTitle } from "../../shared/components/ui/S
 import { DetailRow } from "../../shared/components/ui/DetailRow";
 import { Pressable } from "../../shared/components/ui/Pressable";
 import { Sparkline } from "../../shared/components/ui/Sparkline";
-import { Check, Copy } from "../../shared/components/icons";
+import { ActionTile } from "../../shared/components/ui/ActionTile";
+import { BottomSheet } from "../../shared/components/ui/BottomSheet";
+import { UIButton } from "../../shared/components/ui/UIButton";
+import { usePeridot } from "../../shared/app/AppContext";
+import { useChainHistory } from "../../feat/chain/hooks/useChainHistory";
+import { transfersOf } from "../../feat/chain/utils/purchases";
+import { fmtDate } from "../../shared/data/format";
+import { ArrowDownLeft, ArrowUpRight, Check, Copy, Share } from "../../shared/components/icons";
 import {
   formatAmount,
   formatCompact,
@@ -19,6 +26,7 @@ import {
 } from "../../shared/data/currency";
 import {
   getPriceHistory,
+  peekHistory,
   priceInCurrency,
   RANGE_TEXT,
   type HistoryPoint,
@@ -33,7 +41,17 @@ import {
  * history, so the chart is empty and the move is unknown; the price still
  * renders. Rows the coin has no data for drop instead of showing zeros.
  */
-export function CoinDetail({ coin, onDone }: { coin: Coin; onDone: () => void }) {
+export function CoinDetail({
+  coin,
+  onDone,
+  goSend,
+  goReceive,
+}: {
+  coin: Coin;
+  onDone: () => void;
+  goSend: () => void;
+  goReceive: () => void;
+}) {
   const [currency] = useState<Currency>(getCurrency);
   const [rates, setRates] = useState<Rates | null>(null);
   // Non-fatal: without rates the page shows token amounts and em-dashes.
@@ -47,7 +65,7 @@ export function CoinDetail({ coin, onDone }: { coin: Coin; onDone: () => void })
   useEffect(() => {
     if (id === null) return;
     let alive = true;
-    setSeries(null);
+    setSeries(peekHistory(id, range)?.map(([t, value]) => ({ t, value })) ?? null);
     getPriceHistory(id, range).then((points) => {
       if (alive) setSeries(points === null ? [] : points.map(([t, value]) => ({ t, value })));
     });
@@ -67,10 +85,36 @@ export function CoinDetail({ coin, onDone }: { coin: Coin; onDone: () => void })
   const delta = deltaUsd === null ? null : priceInCurrency(deltaUsd, currency, rates);
   const tone = delta === null ? "text-muted-foreground" : delta < 0 ? "text-danger" : "text-success";
 
+  // On-chain movements are transfers; receipt prices are not execution costs.
+  const { peridot } = usePeridot();
+  const { items: txs } = useChainHistory(peridot);
+  const asset = coin.key === "solana:SOL" ? "SOL" : contractOf(coin.key);
+  const transfers = useMemo(() => asset ? transfersOf(txs, asset) : [], [txs, asset]);
+
+  // Share opens the card preview; the PNG is drawn by drawShareCard below.
+  // Chart and percentage describe market price, not investment performance.
+  const [shareOpen, setShareOpen] = useState(false);
+
+  const shareData: ShareCardData = {
+    name: coin.name,
+    symbol: coin.symbol,
+    image: coin.image,
+    valueText: price === null ? "—" : formatAmount(price, currency),
+    amountText: `${coin.amount} ${coin.symbol}`,
+    pctText: deltaPct === null ? "—" : `${deltaPct >= 0 ? "+" : ""}${formatFixed(deltaPct, 2)}%`,
+    rangeLabel: range,
+    up: deltaPct === null ? null : deltaPct >= 0,
+    points: series ?? [],
+    sinceText: null,
+    marks: transfers.map((t) => ({ t: t.at, buy: t.direction === "in" })),
+  };
+
   // Reference rows: what the wallet can state about the token itself, the
   // market behind its price, and the trust facts. Native coins have no contract
   // and no pool data, so those rows drop instead of showing zeros.
-  const contract = contractOf(coin.key);
+  // Contract from the CoinGecko market record (same feed that prices the row);
+  // the coin key is the fallback. Natives have none, so the row hides.
+  const contract = coin.market?.address ?? contractOf(coin.key);
   const { copy, isCopied } = useCopyAddress();
   const m = coin.market;
   const toDisplay = (usd: number) => priceInCurrency(usd, currency, rates);
@@ -92,7 +136,7 @@ export function CoinDetail({ coin, onDone }: { coin: Coin; onDone: () => void })
   return (
     <div className="flex flex-col">
       <Section className="border-t-0">
-        <SectionHead>
+        <SectionHead className="pt-0 pb-0">
           <PushHeader
             onBack={onDone}
             title={
@@ -101,12 +145,11 @@ export function CoinDetail({ coin, onDone }: { coin: Coin; onDone: () => void })
                 {coin.name}
               </span>
             }
-            subtitle={`${coin.amount} ${coin.symbol}`}
           />
         </SectionHead>
       </Section>
 
-      <Section>
+      <Section className="border-t-0">
         <SectionHead className="flex flex-col gap-4">
           <div className="flex flex-col gap-1">
             <span className="font-mono text-3xl text-foreground">
@@ -127,13 +170,19 @@ export function CoinDetail({ coin, onDone }: { coin: Coin; onDone: () => void })
             onRange={setRange}
             currency={currency}
             rates={rates}
+            plotClass="h-52 -mx-6"
           />
+          <div className="grid grid-cols-3 gap-2">
+            <ActionTile icon={ArrowUpRight} label="Send" onPress={goSend} />
+            <ActionTile icon={ArrowDownLeft} label="Receive" onPress={goReceive} />
+            <ActionTile icon={Share} label="Share" onPress={() => setShareOpen(true)} />
+          </div>
         </SectionHead>
       </Section>
 
       <Section>
-        <SectionHead className="flex flex-col gap-3">
-          <SectionTitle>Your Balance</SectionTitle>
+        <SectionTitle>Your Balance</SectionTitle>
+        <SectionHead className="flex flex-col gap-3 pt-0">
 
           {/* Table columns live on the container; each row is a subgrid so it
               is also a real box (the rail is measured against the row, not a
@@ -176,19 +225,19 @@ export function CoinDetail({ coin, onDone }: { coin: Coin; onDone: () => void })
       </Section>
 
       <Section>
-        <SectionHead className="pb-1">
-          <SectionTitle>Token details</SectionTitle>
-        </SectionHead>
+        <SectionTitle>Token details</SectionTitle>
         <div className="flex flex-col pb-2">
-          <DetailRow
-            label="Contract address"
-            value={
-              contract === null ? (
-                "No contract"
-              ) : (
+          {/* Native coins have no contract, so the row is absent — never a
+              "No contract" placeholder. */}
+          {contract !== null && (
+            <DetailRow
+              label="Contract address"
+              value={
                 <Pressable onPress={() => copy("contract", contract)} accessibilityLabel="Copy contract address">
                   <span className="flex items-center gap-1.5">
-                    <span className="font-mono">{shortMint(contract)}</span>
+                    <span className="font-mono" title={contract}>
+                      {shortMint(contract)}
+                    </span>
                     {isCopied("contract") ? (
                       <Check size={14} className="text-success" />
                     ) : (
@@ -196,9 +245,9 @@ export function CoinDetail({ coin, onDone }: { coin: Coin; onDone: () => void })
                     )}
                   </span>
                 </Pressable>
-              )
-            }
-          />
+              }
+            />
+          )}
           <DetailRow label="Token decimals" value={coin.decimals} />
           <DetailRow label="Token standard" value={contract === null ? "Native coin" : "SPL token"} />
         </div>
@@ -206,9 +255,7 @@ export function CoinDetail({ coin, onDone }: { coin: Coin; onDone: () => void })
 
       {filled.length > 0 && (
         <Section>
-          <SectionHead className="pb-1">
-            <SectionTitle>Market details</SectionTitle>
-          </SectionHead>
+          <SectionTitle>Market details</SectionTitle>
           <div className="flex flex-col pb-2">
             {filled.map(([label, rowValue]) => (
               <DetailRow key={label} label={label} value={rowValue} />
@@ -217,6 +264,263 @@ export function CoinDetail({ coin, onDone }: { coin: Coin; onDone: () => void })
         </Section>
       )}
 
+      {transfers.length > 0 && (
+        <Section>
+          <SectionTitle>Smart account transfers</SectionTitle>
+          <p className="px-6 pb-3 text-xs text-muted-foreground">Transfers do not establish a purchase price or profit.</p>
+          <div className="flex flex-col pb-2">
+            {transfers.map((t) => (
+              <DetailRow key={t.id} label={fmtDate(new Date(t.at).toISOString())}
+                value={`${t.direction === "in" ? "Received" : "Sent"} · ${formatFixed(Number(t.amount) / 10 ** coin.decimals, 4)} ${coin.symbol}`} />
+            ))}
+          </div>
+        </Section>
+      )}
+
+      <ShareCardModal visible={shareOpen} data={shareData} onClose={() => setShareOpen(false)} />
     </div>
+  );
+}
+
+/** Everything the share card draws — plain values, so the canvas never reads React state. */
+type ShareCardData = {
+  name: string;
+  symbol: string;
+  image?: string;
+  /** Holding value in the display currency — the card's headline. */
+  valueText: string;
+  /** Balance line under it ("12.5 SOL"). */
+  amountText: string;
+  pctText: string;
+  rangeLabel: string;
+  up: boolean | null;
+  /** Series already scaled to the holding's value; the card only needs its shape. */
+  points: HistoryPoint[];
+  /** Optional supporting text; no inferred cost basis is shown. */
+  sinceText: string | null;
+  /** Transfer times: incoming green, outgoing red. */
+  marks: { t: number; buy: boolean }[];
+};
+
+const CARD_W = 1080; // 4:5, Instagram portrait
+const CARD_H = 1350;
+
+function loadImage(src: string | undefined): Promise<HTMLImageElement | null> {
+  if (!src) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const img = new Image();
+    // Remote token logos either come back CORS-clean or are dropped (a tainted
+    // canvas cannot produce the PNG); the monogram stands in.
+    img.crossOrigin = "anonymous";
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
+  const ctx = canvas.getContext("2d");
+  if (ctx === null) return;
+  canvas.width = CARD_W;
+  canvas.height = CARD_H;
+  await document.fonts.ready;
+  const [coinImg, brand] = await Promise.all([loadImage(d.image), loadImage("/logo/logo-text.svg")]);
+
+  const PAD = 112;
+  const RIGHT = CARD_W - PAD;
+  const accent = d.up === null ? "#a0a0a0" : d.up ? "#87e08b" : "#ff5f57";
+
+  ctx.fillStyle = "#151515";
+  ctx.fillRect(0, 0, CARD_W, CARD_H);
+  ctx.beginPath();
+  ctx.roundRect(40, 40, CARD_W - 80, CARD_H - 80, 56);
+  ctx.fillStyle = "#1e1e1e";
+  ctx.fill();
+  ctx.strokeStyle = "#ffffff14";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Token identity: logo (or monogram), name, symbol, range.
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(PAD + 48, 160, 48, 0, Math.PI * 2);
+  ctx.clip();
+  if (coinImg) {
+    ctx.drawImage(coinImg, PAD, 112, 96, 96);
+  } else {
+    ctx.fillStyle = "#252525";
+    ctx.fillRect(PAD, 112, 96, 96);
+    ctx.fillStyle = "#a0a0a0";
+    ctx.font = "700 44px Manrope, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(d.symbol.slice(0, 1).toUpperCase(), PAD + 48, 162);
+  }
+  ctx.restore();
+
+  ctx.textBaseline = "alphabetic";
+  ctx.textAlign = "left";
+  ctx.fillStyle = "#ededed";
+  ctx.font = "600 46px Manrope, sans-serif";
+  ctx.fillText(d.name, PAD + 124, 172);
+  ctx.fillStyle = "#a0a0a0";
+  ctx.font = "600 30px \"Source Code Pro\", monospace";
+  ctx.fillText(d.symbol, PAD + 124, 218);
+  ctx.textAlign = "right";
+  ctx.fillText(d.rangeLabel, RIGHT, 172);
+
+  // Headline is the holding's value: long IDR figures shrink to fit the panel.
+  ctx.textAlign = "left";
+  ctx.fillStyle = "#ededed";
+  let size = 92;
+  const MAX_W = RIGHT - PAD;
+  do {
+    ctx.font = `600 ${size}px "Source Code Pro", monospace`;
+    size -= 6;
+  } while (size > 40 && ctx.measureText(d.valueText).width > MAX_W);
+  ctx.fillText(d.valueText, PAD, 372);
+  ctx.fillStyle = "#a0a0a0";
+  ctx.font = "600 30px \"Source Code Pro\", monospace";
+  ctx.fillText(d.amountText, PAD, 432);
+  ctx.fillStyle = accent;
+  ctx.font = "600 40px \"Source Code Pro\", monospace";
+  ctx.fillText(d.pctText, PAD, 500);
+  if (d.sinceText !== null) {
+    ctx.fillStyle = "#a0a0a0";
+    ctx.font = "600 30px \"Source Code Pro\", monospace";
+    ctx.textAlign = "right";
+    ctx.fillText(d.sinceText, RIGHT, 500);
+    ctx.textAlign = "left";
+  }
+
+  // Chart: same series the screen shows, normalized into the plot box.
+  const PTS = d.points;
+  const TOP = 560;
+  const BOTTOM = 1010;
+  const HEADROOM = 40;
+  if (PTS.length < 2) {
+    ctx.beginPath();
+    ctx.moveTo(PAD, (TOP + BOTTOM) / 2);
+    ctx.lineTo(RIGHT, (TOP + BOTTOM) / 2);
+    ctx.strokeStyle = "#ffffff20";
+    ctx.setLineDash([12, 14]);
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.setLineDash([]);
+  } else {
+    const values = PTS.map((p) => p.value);
+    const min = Math.min(...values);
+    const span = Math.max(...values) - min || 1;
+    const x = (i: number) => PAD + (i / (PTS.length - 1)) * (RIGHT - PAD);
+    const y = (v: number) => BOTTOM - ((v - min) / span) * (BOTTOM - TOP - HEADROOM);
+
+    const fill = ctx.createLinearGradient(0, TOP, 0, BOTTOM);
+    fill.addColorStop(0, "rgba(135,224,139,0.30)");
+    fill.addColorStop(1, "rgba(135,224,139,0)");
+    ctx.beginPath();
+    ctx.moveTo(PAD, BOTTOM);
+    PTS.forEach((p, i) => ctx.lineTo(x(i), y(p.value)));
+    ctx.lineTo(RIGHT, BOTTOM);
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+
+    ctx.beginPath();
+    PTS.forEach((p, i) => (i === 0 ? ctx.moveTo(x(i), y(p.value)) : ctx.lineTo(x(i), y(p.value))));
+    ctx.strokeStyle = "#87e08b";
+    ctx.lineWidth = 6;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(x(PTS.length - 1), y(PTS[PTS.length - 1].value), 11, 0, Math.PI * 2);
+    ctx.fillStyle = "#87e08b";
+    ctx.fill();
+
+    // Trade markers sit on the line at their own time, so "bought here, sold
+    // there" reads against the chart. Outside the visible range → no dot.
+    const t0 = PTS[0].t;
+    const t1 = PTS[PTS.length - 1].t;
+    if (t1 > t0) {
+      for (const mk of d.marks) {
+        if (mk.t < t0 || mk.t > t1) continue;
+        const idx = ((mk.t - t0) / (t1 - t0)) * (PTS.length - 1);
+        const i0 = Math.min(Math.floor(idx), PTS.length - 1);
+        const i1 = Math.min(i0 + 1, PTS.length - 1);
+        const value = PTS[i0].value + (PTS[i1].value - PTS[i0].value) * (idx - i0);
+        ctx.beginPath();
+        ctx.arc(PAD + (idx / (PTS.length - 1)) * (RIGHT - PAD), y(value), 12, 0, Math.PI * 2);
+        ctx.fillStyle = mk.buy ? "#87e08b" : "#ff5f57";
+        ctx.fill();
+        ctx.strokeStyle = "#1e1e1e";
+        ctx.lineWidth = 4;
+        ctx.stroke();
+      }
+    }
+  }
+
+  // Brand frame: the PeridotID lockup sits in its own band, never floating.
+  const FOOT_Y = 1084;
+  const FOOT_H = 136;
+  ctx.beginPath();
+  ctx.roundRect(PAD, FOOT_Y, RIGHT - PAD, FOOT_H, 32);
+  ctx.fillStyle = "#252525";
+  ctx.fill();
+  if (brand && brand.height > 0) {
+    const h = 46;
+    ctx.drawImage(brand, PAD + 40, FOOT_Y + (FOOT_H - h) / 2, (brand.width / brand.height) * h, h);
+  } else {
+    ctx.fillStyle = "#ededed";
+    ctx.font = "600 34px Manrope, sans-serif";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText("PeridotID", PAD + 40, FOOT_Y + FOOT_H / 2);
+  }
+  ctx.fillStyle = "#a0a0a0";
+  ctx.font = "600 26px \"Source Code Pro\", monospace";
+  ctx.textAlign = "right";
+  ctx.textBaseline = "middle";
+  ctx.fillText("peridot.id", RIGHT - 40, FOOT_Y + FOOT_H / 2);
+}
+
+function ShareCardModal({
+  visible,
+  data,
+  onClose,
+}: {
+  visible: boolean;
+  data: ShareCardData;
+  onClose: () => void;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  // Redraw on each open: the series of the previously shared coin may differ.
+  useEffect(() => {
+    if (visible && canvasRef.current !== null) void drawShareCard(canvasRef.current, data);
+  }, [visible, data]);
+
+  const download = () => {
+    const canvas = canvasRef.current;
+    if (canvas === null) return;
+    canvas.toBlob((blob) => {
+      if (blob === null) return;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${data.symbol}-peridotid.png`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }, "image/png");
+  };
+
+  return (
+    <BottomSheet visible={visible} title={`Share ${data.name}`} onClose={onClose}>
+      <canvas
+        ref={canvasRef}
+        aria-label={`${data.name} share card`}
+        className="mx-auto h-auto w-full max-w-[320px] rounded-lg"
+      />
+      <UIButton title="Download PNG" variant="primary" onPress={download} />
+    </BottomSheet>
   );
 }
