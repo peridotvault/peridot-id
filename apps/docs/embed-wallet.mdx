@@ -126,8 +126,11 @@ browser blocks the frame.
   production and the environment preset applies.
 - `onIdentity` fires after each successful connect (carries `pid`, `profile`,
   `credentials` — never the bearer).
-- The read-only bearer lasts 24 hours and is non-refreshable; when it expires the
-  user re-connects (one tap if their PeridotID session is alive).
+- The read-only bearer lasts 24 hours. `PeridotWalletEmbed` keeps the RP refresh
+  token in memory and rotates the bearer every 12 hours, re-posting it to the
+  iframe, so an embedded wallet stays signed in while the page is open. The user
+  re-connects (one tap if their PeridotID session is alive) only when the grant
+  itself was revoked or expired.
 - Chain support mirrors the [SDK](/sdk#chain-support): Solana is stable, EVM
   counterfactuals are experimental testnet-only, Stellar is planned with no
   `wallet.*` methods yet. Discover live rows with `GET /v1/chains`.

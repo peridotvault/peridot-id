@@ -16,8 +16,25 @@ import {
   Peridot,
   type ApiError,
   type ExchangeResult,
+  type PeridotClient,
   type PeridotEnv,
+  type RpRefreshResult,
 } from "@peridotvault/pid-sdk-js";
+
+/** The embed's read-only bearer lasts 24h; rotate at half-life. */
+export const EMBED_BEARER_ROTATE_MS = 12 * 60 * 60 * 1000;
+
+/**
+ * Swap the stored RP refresh token for a fresh read-only bearer. Null means the
+ * grant is gone (revoked/expired) and the user has to reconnect once.
+ */
+export async function rotateEmbedBearer(
+  peridot: Pick<PeridotClient, "auth">,
+  refreshToken: string,
+): Promise<RpRefreshResult | null> {
+  const next = await peridot.auth.refreshRp(refreshToken).catch(() => null);
+  return next && !isApiError(next) ? next : null;
+}
 
 export interface PeridotWalletEmbedProps {
   /** Registered app id (`pidapp_…`) — binds the issued login code to your app. */
@@ -62,6 +79,9 @@ export function PeridotWalletEmbed(props: PeridotWalletEmbedProps) {
   const propsRef = useRef(props);
   propsRef.current = props;
   const bearerRef = useRef<string | undefined>(undefined);
+  // Read-only RP refresh token, held in memory only (never storage): rotated
+  // every half bearer-lifetime so embeds outlive the 24h bearer.
+  const refreshTokenRef = useRef<string | null>(null);
   const [src, setSrc] = useState<string | null>(null);
 
   const post = useCallback(
@@ -72,6 +92,25 @@ export function PeridotWalletEmbed(props: PeridotWalletEmbedProps) {
     [embedOrigin],
   );
 
+  const rotate = useCallback(async () => {
+    const current = refreshTokenRef.current;
+    if (!current) return;
+    const next = await rotateEmbedBearer(peridot, current);
+    if (!next) {
+      // Grant revoked/expired: stop rotating, the next embed login is one tap.
+      refreshTokenRef.current = null;
+      return;
+    }
+    refreshTokenRef.current = next.refreshToken;
+    bearerRef.current = next.accessToken;
+    post({ type: EMBED_TOKEN, token: next.accessToken });
+  }, [peridot, post]);
+
+  useEffect(() => {
+    const id = setInterval(() => void rotate(), EMBED_BEARER_ROTATE_MS);
+    return () => clearInterval(id);
+  }, [rotate]);
+
   const connect = useCallback(async () => {
     try {
       const { pidCode } = await peridot.auth.loginTab({ clientId });
@@ -81,6 +120,7 @@ export function PeridotWalletEmbed(props: PeridotWalletEmbedProps) {
       const result = await peridot.auth.exchange(pidCode, window.location.origin, clientId);
       if (isApiError(result)) throw new Error("Sign-in exchange failed.");
       bearerRef.current = result.accessToken;
+      refreshTokenRef.current = result.refreshToken;
       post({ type: EMBED_TOKEN, token: result.accessToken });
       propsRef.current.onIdentity?.(result);
     } catch (e) {
