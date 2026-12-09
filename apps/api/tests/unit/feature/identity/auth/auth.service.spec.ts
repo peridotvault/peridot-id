@@ -403,21 +403,21 @@ describe("AuthService", () => {
     );
   });
 
-  it("rejects rotation past the 90-day google family cap with step_up_required", async () => {
+  it("rejects rotation past the 365-day google family cap with step_up_required", async () => {
     const { service, prisma, res } = setup();
     const first = await service.issueSession(res as never, "identity-1", "test-agent", undefined, "google");
     const oldJti = jwtPayload(first.refreshToken).jti;
     const stored = (await prisma.session.findUnique({ where: { id: oldJti } })) as unknown as {
       device: { createdAt: Date };
     };
-    stored.device.createdAt = new Date(Date.now() - 91 * 24 * 60 * 60 * 1000);
+    stored.device.createdAt = new Date(Date.now() - 366 * 24 * 60 * 60 * 1000);
 
     const err = await service.rotateSession(reqWithToken(first.refreshToken), res as never).catch((e) => e);
     expect(err).toBeInstanceOf(UnauthorizedException);
     expect(err.getResponse()).toMatchObject({ code: "step_up_required" });
   });
 
-  it("lets google families rotate inside 90 days", async () => {
+  it("lets google families rotate inside 365 days", async () => {
     const { service, prisma, res } = setup();
     const first = await service.issueSession(res as never, "identity-1", "test-agent", undefined, "google");
     const oldJti = jwtPayload(first.refreshToken).jti;
@@ -429,8 +429,8 @@ describe("AuthService", () => {
     await service.rotateSession(reqWithToken(first.refreshToken), res as never);
   });
 
-  it("uses the hardcoded 90d google family cap (ANT-184: no env override)", async () => {
-    // 8 days < 90d cap → rotation succeeds even when a stale env override is present.
+  it("uses the hardcoded 365d google family cap (ANT-184: no env override)", async () => {
+    // 8 days < 365d cap → rotation succeeds even when a stale env override is present.
     const { service, prisma, res } = setup({ GOOGLE_FAMILY_MAX_AGE: "7d" });
     const first = await service.issueSession(res as never, "identity-1", "test-agent", undefined, "google");
     const oldJti = jwtPayload(first.refreshToken).jti;
@@ -442,14 +442,14 @@ describe("AuthService", () => {
     await service.rotateSession(reqWithToken(first.refreshToken), res as never);
   });
 
-  it("step-ups past the hardcoded 90d cap", async () => {
+  it("step-ups past the hardcoded 365d cap", async () => {
     const { service, prisma, res } = setup();
     const first = await service.issueSession(res as never, "identity-1", "test-agent", undefined, "google");
     const oldJti = jwtPayload(first.refreshToken).jti;
     const stored = (await prisma.session.findUnique({ where: { id: oldJti } })) as unknown as {
       device: { createdAt: Date };
     };
-    stored.device.createdAt = new Date(Date.now() - 91 * 24 * 60 * 60 * 1000);
+    stored.device.createdAt = new Date(Date.now() - 366 * 24 * 60 * 60 * 1000);
 
     const err = await service.rotateSession(reqWithToken(first.refreshToken), res as never).catch((e) => e);
     expect(err).toBeInstanceOf(UnauthorizedException);
@@ -463,7 +463,7 @@ describe("AuthService", () => {
     const stored = (await prisma.session.findUnique({ where: { id: oldJti } })) as unknown as {
       device: { createdAt: Date };
     };
-    stored.device.createdAt = new Date(Date.now() - 91 * 24 * 60 * 60 * 1000);
+    stored.device.createdAt = new Date(Date.now() - 366 * 24 * 60 * 60 * 1000);
 
     await expect(service.rotateSession(reqWithToken(first.refreshToken), res as never)).rejects.toThrow(
       UnauthorizedException,

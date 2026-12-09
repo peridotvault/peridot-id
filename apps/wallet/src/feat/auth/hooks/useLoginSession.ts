@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { PeridotClient } from "@peridotvault/pid-sdk-js";
 import { deliverLoginCode, isExplicitLogin, markExplicitLogin, type LoginContext } from "../utils/popupLogin";
+import { refreshSession } from "../../../shared/app/sessionRefresh";
 import type { SsoRequest } from "../utils/sso";
 import type { ClaimState, LoginFlowFlags, LoginSession } from "../types/login";
 
@@ -30,7 +31,7 @@ export function useLoginSession(
         // without forcing a redundant login.
         let me = await peridot.identity.me();
         if (typeof me === "object" && me !== null && "statusCode" in me) {
-          if ((await peridot.auth.refresh()) === true) me = await peridot.identity.me();
+          if ((await refreshSession(() => peridot.auth.refresh())) === true) me = await peridot.identity.me();
         }
         if (cancelled || typeof me !== "object" || me === null || "statusCode" in me) {
           if (!cancelled) {

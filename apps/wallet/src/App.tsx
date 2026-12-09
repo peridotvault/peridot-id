@@ -6,6 +6,7 @@ import { API_BASE_URL, BOOT_NETWORK_MODE } from "./shared/app/config";
 import { historyStore } from "./shared/data/historyStore";
 import { clearApiCache } from "./shared/data/apiCache";
 import { AppContext } from "./shared/app/AppContext";
+import { refreshSession } from "./shared/app/sessionRefresh";
 import { readEmbedParams, createEmbedClient } from "./feat/embed/utils/embedClient";
 import { useEmbedBridge } from "./feat/embed/hooks/useEmbedBridge";
 import { readLoginContext } from "./feat/auth/utils/popupLogin";
@@ -90,9 +91,7 @@ export default function App() {
     if (embedParams) return createEmbedClient(API_BASE_URL);
     // A 401 usually only means the 15m access token aged out while the refresh
     // cookie is still good — refreshing keeps the user on the screen they were
-    // on. One refresh at a time: a burst of 401s must not fan out into parallel
-    // rotations (each rotation revokes the previous refresh token).
-    let refreshing: Promise<true | "step-up" | false> | null = null;
+    // on. refreshSession() keeps it to one rotation per browser.
     return Peridot({
       baseUrl: API_BASE_URL,
       historyStore,
@@ -105,10 +104,7 @@ export default function App() {
       // trusted DOM). Third-party dapps omit the signer and use the popup.
       passkeySigner: new BrowserPasskeySigner(),
       onUnauthorized: () => {
-        refreshing ??= peridot.auth.refresh().catch(() => false as const).finally(() => {
-          refreshing = null;
-        });
-        void refreshing.then((res) => {
+        void refreshSession(() => peridot.auth.refresh()).then((res) => {
           if (res === true) return;
           session.setStepUp(res === "step-up");
           setScreen("login");

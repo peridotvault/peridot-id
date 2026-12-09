@@ -9,6 +9,7 @@ import {
 import type { AccountView } from "@peridotvault/pid-types";
 import { isFiatAction, isSessionError, isStepUpError, signInHint, summarize } from "../utils/popupAction";
 import { assertExecuteGateAllows, getExecuteGate } from "../utils/knownPrograms";
+import { refreshSession } from "../../../shared/app/sessionRefresh";
 import { play } from "../../../shared/sfx/player";
 
 export type PopupPhase = "waiting" | "preparing" | "review" | "busy" | "redirecting" | "done" | "failed";
@@ -59,7 +60,7 @@ export function usePopupRequest(
   const tryRefreshOnce = useCallback(async (): Promise<boolean> => {
     let refreshed: true | "step-up" | false = false;
     try {
-      refreshed = await peridotRef.current.auth.refresh();
+      refreshed = await refreshSession(() => peridotRef.current.auth.refresh());
     } catch {
       refreshed = false;
     }

@@ -23,7 +23,7 @@ import { stripTestnetHost } from "./network";
 
 export const ACCESS_TOKEN_TTL = "15m";
 export const REFRESH_TOKEN_TTL = "30d";
-export const GOOGLE_FAMILY_MAX_AGE = "90d";
+export const GOOGLE_FAMILY_MAX_AGE = "365d";
 export const PASSKEY_FAMILY_MAX_AGE = "365d";
 /** RP-backend exchange bearer: short-lived; the RP rotates it with its refresh token. */
 export const SSO_EXCHANGE_TOKEN_TTL = "24h";

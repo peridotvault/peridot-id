@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { PeridotClient } from "@peridotvault/pid-sdk-js";
 import { needsProvisioning } from "../app/fiatEnsure";
 import { landingScreen } from "../app/landing";
+import { refreshSession } from "../app/sessionRefresh";
 import { cachedRead, clearApiCache, setCacheIdentity } from "../data/apiCache";
 
 // Shell screen map. Owned here (not in App.tsx) so the session hooks and the
@@ -47,8 +48,8 @@ export function useSessionBootstrap(
 ) {
   const { loginContext, setScreen, paused = false } = opts;
   const [bootstrapping, setBootstrapping] = useState(true);
-  // True when the session family aged out (google families: 7 days) — the
-  // login screen then asks for passkey confirmation instead of silently dying.
+  // True when the session family aged out (365d) — the login screen then asks
+  // for passkey confirmation instead of silently dying.
   const [stepUp, setStepUp] = useState(false);
   // Whether a first-party session exists, resolved at bootstrap. An approval
   // popup opened without one renders the login screen first (then resumes the
@@ -131,7 +132,7 @@ export function useSessionBootstrap(
       // Shared with Home's first load (5s) — same row, same second.
       let me = await peridot.identity.me();
       if (typeof me === "object" && me !== null && "statusCode" in me) {
-        const refreshed = await peridot.auth.refresh();
+        const refreshed = await refreshSession(() => peridot.auth.refresh());
         if (refreshed === "step-up") {
           if (alive) setStepUp(true);
         } else if (refreshed === true) {
