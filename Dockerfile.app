@@ -78,6 +78,20 @@ server {
     gzip_types application/javascript text/css image/svg+xml application/json;
     gzip_min_length 1024;
 
+    # PWA (vite-plugin-pwa): the worker, its registration shim and the manifest
+    # must revalidate, otherwise an installed device can keep serving an old
+    # build. `expires -1` writes the no-cache header. Any add_header here drops
+    # the server-level set (nginx inheritance), so they are repeated verbatim.
+    location ~ ^/(sw\.js|registerSW\.js|manifest\.webmanifest|workbox-[^/]+\.js)$ {
+        expires -1;
+        add_header Content-Security-Policy "default-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'self' https:; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self' https://api.peridot.id https:; upgrade-insecure-requests" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=()" always;
+    }
+
     # Vite emits content-hashed filenames: immutable, cache for a year.
     # NOTE: any add_header here replaces the server-level set for /assets/*
     # responses (nginx inheritance rule), so the security headers are

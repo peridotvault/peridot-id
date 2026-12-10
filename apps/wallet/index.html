@@ -9,7 +9,14 @@
     <meta name="referrer" content="strict-origin-when-cross-origin" />
     <title>PeridotID Wallet</title>
     <meta name="description" content="PeridotID Wallet — non-custodial Solana smart wallet with passkey sign-in. Send, receive, swap, and top up your Rupiah balance." />
-    <link rel="icon" href="/logo/logo.png" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32x32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/icons/favicon-16x16.png" />
+    <!-- Installable: manifest tag is injected by vite-plugin-pwa; these are the
+         iOS-only bits Safari reads instead of the manifest. -->
+    <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="PeridotID" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <!-- Global stylesheet: Vite transforms it and emits the bundle CSS. -->
     <link rel="stylesheet" href="/src/shared/styles/index.css" />
     <!-- Pre-JS paint: dark page background so first open never flashes white. -->
