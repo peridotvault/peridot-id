@@ -7,7 +7,7 @@ The wallet uses React, Zustand for reactive preferences/source selection and mar
 - Crypto balances and transactions: the selected chain RPC. Display history is a reconstructable device cache, never signing authority.
 - Fiat balance and settlement: the existing PostgreSQL fiat ledger and corroborated DOKU flow. The display feed does not replace balance replay or journal export.
 - Quotes and historical prices: the Nest market service normalizes provider output into internal asset identifiers, source, observation time and freshness. These are display prices, not execution quotes.
-- Portfolio chart: values observed on this device, saved in five-minute buckets per PID, network, source selection and chain selection. No retrospective holdings are invented. Gaps represent unobserved periods. Deposits/withdrawals affect the chart; it is not profit/loss.
+- Portfolio chart: values observed on this device, saved in five-minute buckets per PID, network, source selection and chain selection. The span before the first observation is filled from price history priced at current holdings (`estimateHistory`); observed points win their bucket. Both inputs are resampled onto one fixed tick grid per range (`RANGE_STEP`: 10 min / 1 h / 4 h / 3 d) so the chart never jumps between provider granularities. The estimate is not a historical balance — deposits/withdrawals before the first observation are not represented. Deposits/withdrawals affect the observed part; the chart is not profit/loss.
 
 ## Market API
 

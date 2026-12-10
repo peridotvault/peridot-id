@@ -29,6 +29,7 @@ import {
 import {
   buildCoins,
   coinSlug,
+  historyId,
   SOL_COIN_KEY,
   SOL_IMAGE,
   type AssetHolding,
@@ -40,8 +41,13 @@ import { walletBrandLabel } from "../../shared/data/walletBrand";
 import { AssetSection } from "../../feat/chain/components/AssetSection";
 import { getAssetSource, subscribeAssetSource } from "../../shared/data/assetSource";
 import {
+  estimateHistory,
   getTokenMarket,
+  mergePortfolioHistory,
+  priceInCurrency,
+  RANGE_STEP,
   type HistoryPoint,
+  type HistoryLeg,
   type HistoryRange,
   type TokenMarket,
 } from "../../shared/data/market";
@@ -200,6 +206,20 @@ export function Home({
   const marketStale = !!d.rates?.stale || [...d.market.values()].some((q) => q.stale);
   const snapshotScope = d.pid ? JSON.stringify([d.pid, getAssetSource(), sel]) : null;
   const canRecord = d.complete && !d.busy && !d.error && !d.balanceError && d.balanceIdr !== null && d.rates !== null && !marketStale && coins.every((c) => c.priceUsd !== undefined);
+  // Chart legs: the same shape Insight uses — current holdings priced by their
+  // own history, plus the fiat ledger as a flat leg so the line ends where the
+  // balance card ends.
+  const chartLegs = useMemo<HistoryLeg[]>(() => {
+    const fx = d.rates?.idrPerUsd ?? 16000;
+    const list: HistoryLeg[] = coins.map((c) => {
+      const units = Number(c.raw) / 10 ** c.decimals;
+      return { id: historyId(c.key), units, valueUsd: c.priceUsd === undefined ? 0 : units * c.priceUsd };
+    });
+    const coinsUsd = list.reduce((sum, l) => sum + l.valueUsd, 0);
+    const cashUsd = Math.max(0, totalValue / (d.currency === "USD" ? 1 : fx) - coinsUsd);
+    if (cashUsd > 0) list.push({ id: null, units: 0, valueUsd: cashUsd });
+    return list;
+  }, [coins, d.currency, d.rates?.idrPerUsd, totalValue]);
 
   // Insight reads this snapshot instead of re-fetching: same coins, same
   // total, same rates — the two screens can never disagree.
@@ -225,6 +245,7 @@ export function Home({
             scope={snapshotScope}
             record={canRecord}
             rates={d.rates}
+            legs={chartLegs}
           />
         </SectionHead>
         {/* Balance + actions are one block: no rail between them. */}
@@ -689,6 +710,7 @@ function TotalBalanceSection({
   scope,
   record,
   rates,
+  legs,
 }: {
   currency: Currency;
   totalValue: number;
@@ -696,6 +718,7 @@ function TotalBalanceSection({
   scope: string | null;
   record: boolean;
   rates: Rates | null;
+  legs: HistoryLeg[];
 }) {
   const { prefix, int, frac, suffix } = formatTotalParts(totalValue, currency);
   const [range, setRange] = useState<HistoryRange>("1D");
@@ -705,13 +728,23 @@ function TotalBalanceSection({
     if (!scope) { setSeries([]); return; }
     const fx = rates?.idrPerUsd;
     const value = record && fx ? { usd: currency === "USD" ? totalValue : totalValue / fx, idr: currency === "IDR" ? totalValue : totalValue * fx } : undefined;
-    void portfolioHistory(scope, value).then((rows) => {
+    const days = { "1D": 1, "1W": 7, "1M": 30, "1Y": 365, ALL: 365 }[range];
+    const step = RANGE_STEP[range];
+    const start = Date.now() - days * 86_400_000;
+    void portfolioHistory(scope, value).then(async (rows) => {
       if (!alive) return;
-      const days = { "1D": 1, "1W": 7, "1M": 30, "1Y": 365, ALL: Infinity }[range];
-      setSeries(rows.filter((r) => r.at >= Date.now() - days * 86_400_000).map((r) => ({ t: r.at, value: currency === "IDR" && fx ? r.idr / fx : r.usd })));
+      const observed = rows.filter((r) => r.at >= start).map((r) => ({ t: r.at, value: r.usd }));
+      // Snapshots only exist from the first visit; price history (IndexedDB,
+      // so offline too) fills the earlier span at current holdings.
+      const covered = observed.length > 0 && observed[0].t <= start + step;
+      const estimate = covered ? [] : await estimateHistory(legs, days);
+      if (!alive) return;
+      setSeries(
+        mergePortfolioHistory(estimate, observed, step).map((p) => ({ t: p.t, value: priceInCurrency(p.value, currency, rates) })),
+      );
     });
     return () => { alive = false; };
-  }, [scope, record, totalValue, currency, rates?.idrPerUsd, range]);
+  }, [scope, record, totalValue, currency, rates?.idrPerUsd, range, legs]);
 
   return (
     <Card className="flex flex-col gap-3 p-4">

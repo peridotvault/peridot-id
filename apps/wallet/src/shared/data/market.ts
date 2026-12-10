@@ -119,6 +119,47 @@ export function buildHistorySeries(legs: HistoryLeg[], series: Map<string, [numb
   });
 }
 
+/**
+ * Estimated USD series of fixed holdings: current units × each coin's own price
+ * history, on the densest leg's timeline. Price rows live in IndexedDB, so the
+ * estimate still renders offline.
+ */
+export async function estimateHistory(legs: HistoryLeg[], days: number): Promise<HistoryPoint[]> {
+  const ids = [...new Set(legs.map((l) => l.id).filter((id): id is string => id !== null))];
+  if (!ids.length) return [];
+  const pairs = await Promise.all(ids.map(async (id) => [id, await getPriceHistoryDays(id, days)] as const));
+  return buildHistorySeries(legs, new Map(pairs.filter((p): p is [string, [number, number][]] => p[1] !== null)));
+}
+
+/**
+ * Tick step of the total chart: one point per bucket, whatever granularity the
+ * provider returned (CoinGecko gives 5 min, hourly or daily).
+ */
+export const RANGE_STEP: Record<HistoryRange, number> = {
+  "1D": 600_000,
+  "1W": 3_600_000,
+  "1M": 14_400_000,
+  "1Y": 259_200_000,
+  ALL: 259_200_000,
+};
+
+/** One point per fixed bucket, last value wins, ascending. */
+export function stepSeries(points: HistoryPoint[], step: number): HistoryPoint[] {
+  const buckets = new Map<number, number>();
+  for (const p of points) if (Number.isFinite(p.value)) buckets.set(Math.floor(p.t / step) * step, p.value);
+  return [...buckets].map(([t, value]) => ({ t, value })).sort((a, b) => a.t - b.t);
+}
+
+/**
+ * Home's total chart on one uniform grid: observed device snapshots overwrite
+ * the estimate in their own bucket (both USD).
+ */
+export function mergePortfolioHistory(estimated: HistoryPoint[], observed: HistoryPoint[], step: number): HistoryPoint[] {
+  const grid = new Map(stepSeries(estimated, step).map((p) => [p.t, p.value]));
+  for (const p of stepSeries(observed, step)) grid.set(p.t, p.value);
+  return [...grid].map(([t, value]) => ({ t, value })).sort((a, b) => a.t - b.t);
+}
+
 /** USD → display currency (rates null falls back to the IDR default). */
 export function priceInCurrency(usd: number, currency: Currency, rates: Rates | null): number {
   if (!Number.isFinite(usd)) return 0;

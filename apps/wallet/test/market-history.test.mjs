@@ -2,7 +2,7 @@
 // Run: `node --test test/` from apps/wallet.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { buildHistorySeries } from "../src/shared/data/market.ts";
+import { buildHistorySeries, mergePortfolioHistory, stepSeries } from "../src/shared/data/market.ts";
 
 const H = 3_600_000;
 
@@ -47,5 +47,35 @@ describe("buildHistorySeries", () => {
   it("returns nothing when no leg has a history", () => {
     assert.deepEqual(buildHistorySeries([{ id: null, units: 0, valueUsd: 42 }], new Map()), []);
     assert.deepEqual(buildHistorySeries([], new Map()), []);
+  });
+});
+
+describe("mergePortfolioHistory", () => {
+  it("puts the estimate before the observed snapshots on one uniform grid", () => {
+    const estimate = [{ t: 0, value: 10 }, { t: H, value: 20 }, { t: 2 * H, value: 30 }];
+    const observed = [{ t: 2 * H + 60_000, value: 300 }, { t: 3 * H, value: 400 }];
+    assert.deepEqual(mergePortfolioHistory(estimate, observed, H), [
+      { t: 0, value: 10 },
+      { t: H, value: 20 },
+      { t: 2 * H, value: 300 },
+      { t: 3 * H, value: 400 },
+    ]);
+  });
+
+  it("keeps one point per tick bucket, last value wins", () => {
+    const dense = [{ t: 0, value: 1 }, { t: H / 2, value: 2 }, { t: H, value: 3 }];
+    assert.deepEqual(stepSeries(dense, H), [{ t: 0, value: 2 }, { t: H, value: 3 }]);
+  });
+
+  it("never lets the estimate overwrite an observed bucket", () => {
+    assert.deepEqual(mergePortfolioHistory([{ t: -H, value: 9 }, { t: 0, value: 99 }], [{ t: 0, value: 1 }], H), [
+      { t: -H, value: 9 },
+      { t: 0, value: 1 },
+    ]);
+  });
+
+  it("returns the estimate alone when nothing was observed", () => {
+    const estimate = [{ t: 0, value: 5 }];
+    assert.deepEqual(mergePortfolioHistory(estimate, [], H), estimate);
   });
 });
