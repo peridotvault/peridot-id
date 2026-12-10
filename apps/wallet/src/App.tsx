@@ -4,7 +4,7 @@ import { Peridot, BrowserPasskeySigner } from "@peridotvault/pid-sdk-js";
 import { readPopupParams } from "@peridotvault/pid-sdk-js";
 import { API_BASE_URL, BOOT_NETWORK_MODE } from "./shared/app/config";
 import { historyStore } from "./shared/data/historyStore";
-import { clearApiCache } from "./shared/data/apiCache";
+import { forgetApiCache } from "./shared/data/apiCache";
 import { AppContext } from "./shared/app/AppContext";
 import { refreshSession } from "./shared/app/sessionRefresh";
 import { readEmbedParams, createEmbedClient } from "./feat/embed/utils/embedClient";
@@ -369,7 +369,7 @@ export default function App() {
     } catch {
       // best-effort: still clear the UI session even if the server call fails
     } finally {
-      clearApiCache();
+      forgetApiCache();
       stopAllSounds();
       play("signed-out");
       session.setAuthed(false);
@@ -385,7 +385,7 @@ export default function App() {
   const switchDone = useCallback(() => {
     setStack([]);
     setEpoch((n) => n + 1);
-    clearApiCache();
+    forgetApiCache();
     session.reloadSession();
   }, [session]);
 

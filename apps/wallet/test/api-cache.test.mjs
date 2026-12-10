@@ -12,6 +12,7 @@ import {
   CACHE_VERSION,
   cachedRead,
   clearApiCache,
+  forgetApiCache,
   hydrateCache,
   invalidate,
   isCacheScopeChange,
@@ -233,9 +234,23 @@ describe("device tier (offline reads)", () => {
     await seed("t-device-logout", "bal", { tier: "device", tab: null });
     const key = cacheStorageKey("t-device-logout");
     assert.equal(cachedIdentity(), "device@pid");
-    clearApiCache();
+    forgetApiCache();
     assert.equal(peekCached("t-device-logout"), null);
     assert.equal(await pidDb().cache.get(key), undefined);
     assert.equal(cachedIdentity(), null);
+  });
+
+  it("an invalidation drops the rows but keeps the account", async () => {
+    // A clear from another tab must not re-scope this one: writes would land
+    // under `user:anonymous:*` and the offline boot would lose the identity.
+    setCacheIdentity("keep@pid");
+    await seed("t-invalidate-keep", "bal", { tier: "device", tab: null });
+    clearApiCache();
+    assert.equal(peekCached("t-invalidate-keep"), null);
+    assert.equal(cachedIdentity(), "keep@pid");
+    await cachedRead("t-invalidate-keep", { ttlMs: 50, tier: "device" }, async () => "fresh");
+    assert.equal(await pidDb().cache.get(cacheStorageKey("t-invalidate-keep")).then((r) => r.tier), "device");
+    assert.equal(peekCached("t-invalidate-keep"), "fresh");
+    forgetApiCache();
   });
 });

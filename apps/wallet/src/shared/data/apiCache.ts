@@ -200,7 +200,7 @@ if (typeof window !== "undefined" && typeof BroadcastChannel !== "undefined") {
   channel.onmessage = (e: MessageEvent<{ key: string | null }>) => {
     const key = e.data?.key;
     if (key === null) {
-      clearPrivate();
+      clearPrivate(false);
     } else if (typeof key === "string") {
       versions.set(key, (versions.get(key) ?? 0) + 1);
       const sk = scoped(key);
@@ -271,14 +271,15 @@ export function peekCached<T>(key: string): T | null {
   return hit ? (hit.value as T) : null;
 }
 
-/** Drop private reads on identity changes; shared market data remains usable. */
-function clearPrivate(): void {
+/** Drop private reads; shared market data remains usable. */
+function clearPrivate(forget: boolean): void {
   generation++;
   for (const k of store.keys()) if (!publicKey(k.slice(CACHE_PREFIX.length))) store.delete(k);
   for (const k of inflight.keys()) if (!publicKey(k.slice(CACHE_PREFIX.length))) inflight.delete(k);
   dropAllRows();
-  // No rows survive, so the remembered PID must not either: the next load is
-  // anonymous until a session proves who it is.
+  if (!forget) return;
+  // Signed out: no rows survive, so the remembered PID must not either — the
+  // next load has to prove who it is before it reads a balance.
   identity = "anonymous";
   try {
     window.localStorage.removeItem(IDENTITY_STORAGE_KEY);
@@ -287,8 +288,20 @@ function clearPrivate(): void {
   }
 }
 
+/**
+ * Invalidation: the data is stale, the account is not. Keeping the identity
+ * matters — a clear from another tab must not turn this tab's writes into
+ * `user:anonymous:*` rows, and a read that recovers by re-checking the session
+ * must not clear again (that bounced clears between tabs forever).
+ */
 export function clearApiCache(): void {
-  clearPrivate();
+  clearPrivate(false);
+  broadcastInvalidate(null);
+}
+
+/** Logout / account switch: drop the rows and the remembered PID. */
+export function forgetApiCache(): void {
+  clearPrivate(true);
   broadcastInvalidate(null);
 }
 

@@ -4,7 +4,7 @@ import type { PeridotClient } from "@peridotvault/pid-sdk-js";
 import { deliverLoginCode, markExplicitLogin, rejectLogin, type LoginContext } from "../utils/popupLogin";
 import { withDenied, withPidCode, type SsoRequest } from "../utils/sso";
 import type { LoginFlowFlags, LoginSession } from "../types/login";
-import { clearApiCache } from "../../../shared/data/apiCache";
+import { forgetApiCache } from "../../../shared/data/apiCache";
 import { play } from "../../../shared/sfx/player";
 
 /** The one pause before the browser leaves, hardcoded on purpose (no env). */
@@ -132,7 +132,7 @@ export function useConsentActions(
     setPickerError(null);
     try {
       if (!(await peridot.auth.switchAccount(pid))) throw new Error("Couldn't switch account.");
-      clearApiCache();
+      forgetApiCache();
       play("account-switched");
       flags.delivered = false;
       setPicker(null);

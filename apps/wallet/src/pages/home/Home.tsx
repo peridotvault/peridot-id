@@ -16,7 +16,7 @@ import {
   type Rates,
 } from "../../shared/data/currency";
 import { portfolioHistory } from "../../shared/data/portfolio";
-import { cachedRead, clearApiCache, peekCached, isCacheScopeChange, setCacheIdentity } from "../../shared/data/apiCache";
+import { cachedRead, cachedIdentity, clearApiCache, peekCached, isCacheScopeChange, setCacheIdentity } from "../../shared/data/apiCache";
 import { endNetworkTransition, getNetworkMode, subscribeNetworkMode } from "../../shared/data/networkMode";
 import {
   filterChainAccountsForNetwork,
@@ -357,6 +357,9 @@ function useHomeData(peridot: PeridotClient) {
   const load = useCallback(async () => {
     const current = ++generation.current;
     const active = () => current === generation.current;
+    // Who the rows belonged to when this attempt started: a clear that keeps
+    // the same identity is an invalidation, not a session change.
+    const startIdentity = cachedIdentity();
     const source = getAssetSource();
     setComplete(false);
     setBusy(true);
@@ -586,7 +589,11 @@ function useHomeData(peridot: PeridotClient) {
     } catch (e) {
       if (!active()) return;
       if (isCacheScopeChange(e)) {
-        if (recoveries.current++ < 2) setReloadEpoch((epoch) => epoch + 1);
+        // A clear from elsewhere (another tab, a selection or network switch)
+        // moves the cache generation without touching the session; retrying is
+        // safe and invisible. Only a different identity is worth asking about.
+        const sameAccount = cachedIdentity() === startIdentity;
+        if (recoveries.current++ < (sameAccount ? 4 : 2)) setReloadEpoch((epoch) => epoch + 1);
         else setError("The session changed. Refresh the page to continue.");
         return;
       }

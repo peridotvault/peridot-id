@@ -16,7 +16,7 @@ import { useSignInMethods } from "../../feat/auth/hooks/useSignInMethods";
 import { useConsentActions } from "../../feat/auth/hooks/useConsentActions";
 import { useHeaderProfile } from "../../shared/hooks/useHeaderProfile";
 import { useAccountMenu } from "../../shared/hooks/useAccountMenu";
-import { clearApiCache } from "../../shared/data/apiCache";
+import { forgetApiCache } from "../../shared/data/apiCache";
 import { PidClaimForm } from "../../feat/auth/components/PidClaimForm";
 import { EmailOtpForm } from "../../feat/auth/components/EmailOtpForm";
 import { LoginOptions } from "../../feat/auth/components/LoginOptions";
@@ -114,7 +114,7 @@ export function Login({
   // tap. Also for app logins, where each row shows whether that identity's
   // provider is enabled for the app.
   const accounts = useAccountMenu(() => {
-    clearApiCache();
+    forgetApiCache();
     onLoggedIn();
   }, appClientId ? allowedMethods : null);
   const showAccounts = accounts.accounts.length > 0;
