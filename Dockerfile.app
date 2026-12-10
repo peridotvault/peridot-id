@@ -82,7 +82,7 @@ server {
     # must revalidate, otherwise an installed device can keep serving an old
     # build. `expires -1` writes the no-cache header. Any add_header here drops
     # the server-level set (nginx inheritance), so they are repeated verbatim.
-    location ~ ^/(sw\.js|registerSW\.js|manifest\.webmanifest|workbox-[^/]+\.js)$ {
+    location ~ ^/(sw\.js|manifest\.webmanifest|workbox-[^/]+\.js)$ {
         expires -1;
         add_header Content-Security-Policy "default-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'self' https:; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self' https://api.peridot.id https:; upgrade-insecure-requests" always;
         add_header Referrer-Policy "strict-origin-when-cross-origin" always;

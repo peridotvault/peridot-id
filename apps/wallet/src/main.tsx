@@ -1,4 +1,5 @@
 import "./shared/app/shims";
+import { registerPwa } from "./shared/app/pwa";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
@@ -29,3 +30,4 @@ async function start(): Promise<void> {
 }
 
 void start();
+registerPwa();

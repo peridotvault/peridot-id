@@ -21,7 +21,9 @@ export default defineConfig(({ mode }) => {
       // system fonts offline.
       VitePWA({
         registerType: "autoUpdate",
-        injectRegister: "script-defer",
+        // Registered from `shared/app/pwa.ts` instead, so the tab can reload
+        // itself (idle only) once the new worker takes control.
+        injectRegister: null,
         manifest: {
           name: "PeridotID Wallet",
           short_name: "PeridotID",
@@ -40,6 +42,11 @@ export default defineConfig(({ mode }) => {
         workbox: {
           globPatterns: ["**/*.{js,css,html,svg,woff2}"],
           navigateFallback: "/index.html",
+          // The new worker takes over open tabs immediately; `pwa.ts` reloads
+          // them when nobody is typing, so an open tab never keeps requesting
+          // chunks the new precache already deleted.
+          skipWaiting: true,
+          clientsClaim: true,
           // The Solana vendor chunk is over workbox's 2 MiB default; without
           // this the app shell would silently miss its biggest file offline.
           maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
