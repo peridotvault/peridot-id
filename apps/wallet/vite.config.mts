@@ -16,13 +16,13 @@ export default defineConfig(({ mode }) => {
       tailwindcss(),
       // Installable + offline app shell. The worker precaches the build only:
       // API reads stay network-first (balances must never come from HTTP cache;
-      // durable offline data lives in IndexedDB). Google Fonts are the one
-      // cross-origin asset cached, or the installed app would fall back to
-      // system fonts offline.
+      // durable offline data lives in IndexedDB as `device`-tier rows, which is
+      // also what an offline boot reads). Google Fonts are the one cross-origin
+      // asset cached, or the installed app would fall back to system fonts.
       VitePWA({
-        registerType: "autoUpdate",
-        // Registered from `shared/app/pwa.ts` instead, so the tab can reload
-        // itself (idle only) once the new worker takes control.
+        // A waiting build is announced by `shared/app/pwa.ts` and swapped only
+        // when the user confirms: a reload must never land mid-send.
+        registerType: "prompt",
         injectRegister: null,
         manifest: {
           name: "PeridotID Wallet",
@@ -42,11 +42,9 @@ export default defineConfig(({ mode }) => {
         workbox: {
           globPatterns: ["**/*.{js,css,html,svg,woff2}"],
           navigateFallback: "/index.html",
-          // The new worker takes over open tabs immediately; `pwa.ts` reloads
-          // them when nobody is typing, so an open tab never keeps requesting
-          // chunks the new precache already deleted.
-          skipWaiting: true,
-          clientsClaim: true,
+          // No skipWaiting/clientsClaim: the waiting worker only takes over
+          // when the update prompt is confirmed, so an open tab never has its
+          // chunks pruned underneath it while the user is still working.
           // The Solana vendor chunk is over workbox's 2 MiB default; without
           // this the app shell would silently miss its biggest file offline.
           maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,

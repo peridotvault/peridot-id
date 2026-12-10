@@ -14,6 +14,8 @@ import { theme } from "./shared/styles/theme";
 import { AppColumn } from "./shared/components/shell/AppColumn";
 import { InfoRail } from "./shared/components/shell/InfoRail";
 import { useStartupGate } from "./shared/hooks/useStartupGate";
+import { useOffline } from "./shared/hooks/useOffline";
+import { UpdatePrompt } from "./shared/components/shell/UpdatePrompt";
 import { useSessionBootstrap, type Screen } from "./shared/hooks/useSessionBootstrap";
 import { Consent } from "./pages/auth/Consent";
 import { useSessionSync } from "./shared/hooks/useSessionSync";
@@ -122,6 +124,7 @@ export default function App() {
     paused: !!embedParams && !embed.bearer,
   });
   const gate = useStartupGate();
+  const offline = useOffline();
   // Web Audio starts on the first real gesture; StrictMode remounts re-attach
   // the listeners without ever creating a second player.
   useEffect(() => {
@@ -407,6 +410,16 @@ export default function App() {
         Skip to content
       </a>
       <div style={flatten([styles.safe, { backgroundColor: theme.colors.background }])} className="flex flex-col">
+          {offline && session.authed && (
+            // Offline boot reads the last saved copy (device-tier cache); the
+            // banner is the honest label on those numbers, not a blocker.
+            <div
+              role="status"
+              className="border-b border-border bg-card px-4 py-2 text-center font-sans text-xs text-muted-foreground"
+            >
+              Offline — showing the data saved on this device. Balances, prices and history may be out of date.
+            </div>
+          )}
           {popupRequest ? (
             session.authed ? (
               <Approve
@@ -513,6 +526,7 @@ export default function App() {
             </div>
           </AppColumn>
         )}
+        <UpdatePrompt />
       </div>
     </AppContext.Provider>
   );

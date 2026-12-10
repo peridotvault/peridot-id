@@ -18,6 +18,7 @@
 // window via endNetworkTransition().
 
 import type { Chain } from "@peridotvault/pid-types";
+import { readBootNetworkMode } from "../app/bootMode.ts";
 import { prefStorage } from "./db.ts";
 
 // NOTE: this module is intentionally import-free (type-only imports erase
@@ -189,6 +190,34 @@ let chainsInFlight: Promise<Chain[]> | null = null;
 /** Bumped on every successful registry refresh — reactive views subscribe. */
 let chainsVersion = 0;
 
+// Registry rows are the only chain metadata on the client (logos, RPC URLs,
+// decimals labels). Persisted per network so an offline boot can still build
+// Home rows instead of dropping every EVM holding; the 30s TTL above still
+// forces a refresh whenever the API is reachable.
+const CHAINS_STORE = `pid_chains_cache_v1:${readBootNetworkMode()}`;
+
+function readStoredChains(): Chain[] | null {
+  try {
+    const raw = window.localStorage.getItem(CHAINS_STORE);
+    const rows: unknown = raw ? JSON.parse(raw) : null;
+    return Array.isArray(rows) ? (rows as Chain[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredChains(rows: Chain[]): void {
+  try {
+    window.localStorage.setItem(CHAINS_STORE, JSON.stringify(rows));
+  } catch {
+    /* quota/private mode — the in-memory rows still serve this load */
+  }
+}
+
+// Seed from the last successful refresh (synchronously: Home reads rows during
+// render). `chainsAt` stays 0, so the first request still refreshes them.
+if (typeof window !== "undefined") cachedChains = readStoredChains();
+
 export function getChainsVersion(): number {
   return chainsVersion;
 }
@@ -248,6 +277,7 @@ export function refreshRegistryChains(configuredBaseUrl?: string): Promise<Chain
     cachedChains = body as Chain[];
     chainsAt = Date.now();
     chainsVersion += 1;
+    writeStoredChains(cachedChains);
     sanitizeAgainstRegistry(cachedChains);
     emit();
     return cachedChains;

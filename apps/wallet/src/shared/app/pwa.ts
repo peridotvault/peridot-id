@@ -1,42 +1,77 @@
 /**
  * Service worker lifecycle for the installed wallet.
  *
- * An installed app is rarely reloaded, so two things have to happen without the
- * user doing anything: re-check for a new build whenever the tab gets focus,
- * and swap the running bundle after the new worker takes control. The swap is a
- * reload, so it waits until no field has focus — an update must never eat a
- * half-typed amount or note. Chunks are content-hashed: once the new precache
- * drops the old ones, a page still running the old bundle would 404 on a lazy
- * import, which is why the reload is allowed at all.
+ * The browser downloads the new precache in the background, so the app cannot
+ * report bytes; what it can do is notice the waiting worker (`prompt` mode, no
+ * skipWaiting) and ask before swapping. A swap is a full reload, so the user
+ * decides — an update must never land mid-send. The worker is re-checked on
+ * every focus, because an installed app is rarely navigated to otherwise.
+ *
+ * Hand-rolled instead of `virtual:pwa-register` + `workbox-window`: the only
+ * thing needed is "is anything waiting" + one SKIP_WAITING message.
  */
+export type UpdateState = "idle" | "available" | "applying";
+
+let state: UpdateState = "idle";
+let registration: ServiceWorkerRegistration | null = null;
+const listeners = new Set<() => void>();
+
+const setState = (next: UpdateState): void => {
+  if (state === next) return;
+  state = next;
+  for (const fn of listeners) fn();
+};
+
+export const subscribeUpdate = (fn: () => void): (() => void) => {
+  listeners.add(fn);
+  return () => {
+    listeners.delete(fn);
+  };
+};
+export const updateSnapshot = (): UpdateState => state;
+
+/** Hand over to the waiting worker; `controllerchange` reloads the page. */
+export function applyUpdate(): void {
+  if (state !== "available") return;
+  const waiting = registration?.waiting;
+  if (!waiting) {
+    setState("idle");
+    return;
+  }
+  setState("applying");
+  waiting.postMessage({ type: "SKIP_WAITING" });
+}
+
+/** Keep the current build; the same prompt returns on the next update check. */
+export function dismissUpdate(): void {
+  if (state === "available") setState("idle");
+}
+
 export function registerPwa(): void {
   if (import.meta.env.DEV || !("serviceWorker" in navigator)) return;
-  // First install also fires `controllerchange` (clientsClaim); that page is
-  // already running the current bundle, so it must not reload.
-  const hadController = navigator.serviceWorker.controller !== null;
-  let registration: ServiceWorkerRegistration | null = null;
-  let pending = false;
-  const typing = () => {
-    const el = document.activeElement;
-    return el instanceof HTMLElement && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
-  };
-  const reloadWhenIdle = () => {
-    if (!pending || typing()) return;
-    pending = false;
-    window.location.reload();
-  };
   navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (!hadController) return;
-    pending = true;
-    reloadWhenIdle();
+    // First install also changes the controller, but `applyUpdate` is what puts
+    // the prompt into "applying"; only that reloads.
+    if (state === "applying") window.location.reload();
   });
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") void registration?.update().catch(() => undefined);
-    else reloadWhenIdle();
-  });
-  window.addEventListener("focusout", reloadWhenIdle);
   void navigator.serviceWorker
     .register("/sw.js", { scope: "/" })
-    .then((r) => { registration = r; })
+    .then((r) => {
+      registration = r;
+      // A worker waiting while another one controls the page is a new build.
+      const announce = () => {
+        if (r.waiting && navigator.serviceWorker.controller) setState("available");
+      };
+      announce();
+      r.addEventListener("updatefound", () => {
+        const installing = r.installing;
+        installing?.addEventListener("statechange", () => {
+          if (installing.state === "installed") announce();
+        });
+      });
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") void r.update().catch(() => undefined);
+      });
+    })
     .catch(() => undefined);
 }

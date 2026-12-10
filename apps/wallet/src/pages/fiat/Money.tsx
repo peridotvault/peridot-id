@@ -36,7 +36,7 @@ export function Money({
     setBusy(true);
     setError(null);
     try {
-      const v = await cachedRead("fiat.balance", { ttlMs: 10_000, tier: "session" }, () => peridot.fiat.balance());
+      const v = await cachedRead("fiat.balance", { ttlMs: 10_000, tier: "device", staleOnError: true }, () => peridot.fiat.balance());
       if ("statusCode" in v) throw new Error("Balance is temporarily unavailable.");
       setBalanceIdr(v.balanceIdr);
     } catch (e) {

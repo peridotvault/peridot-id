@@ -17,8 +17,9 @@ export interface CacheRow {
   /** Cache shape version; old rows are ignored, never migrated. */
   v: number;
   value: unknown;
-  /** `local` survives everything; `session` only belongs to the writing tab. */
-  tier: "session" | "local";
+  /** `local` survives everything; `device` survives restarts until logout;
+   *  `session` only belongs to the writing tab. */
+  tier: "session" | "local" | "device";
   /** Tab that wrote a session row (null for local rows). */
   tab: string | null;
 }

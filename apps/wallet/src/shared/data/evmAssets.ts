@@ -134,7 +134,7 @@ export async function readEvmWalletAssets(address: string, chains: Chain[]): Pro
   const rows = chains.filter((c) => c.namespace === "eip155" && c.rpcUrls?.[0]);
   const read = await Promise.all(
     rows.map(async (c) => {
-      const amount = await cachedRead(`evm.balance:${c.reference}:${address}`, { ttlMs: 10_000, tier: "session" }, () => nativeBalance(c.rpcUrls[0], address));
+      const amount = await cachedRead(`evm.balance:${c.reference}:${address}`, { ttlMs: 10_000, tier: "device", staleOnError: true }, () => nativeBalance(c.rpcUrls[0], address));
       return amount && amount !== "0" ? { reference: c.reference, amount } : null;
     }),
   );

@@ -17,7 +17,7 @@ export function useHeaderProfile(refreshKey = ""): HeaderProfile {
 
   useEffect(() => {
     let alive = true;
-    cachedRead("profile.me", { ttlMs: 60_000, tier: "session" }, () => peridot.profile.me())
+    cachedRead("profile.me", { ttlMs: 60_000, tier: "device", staleOnError: true }, () => peridot.profile.me())
       .then((res) => {
         if (!alive || typeof res !== "object" || res === null || "statusCode" in res) return;
         const p = res as Profile;

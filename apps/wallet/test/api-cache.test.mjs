@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import {
   CACHE_PREFIX,
   cacheStorageKey,
+  cachedIdentity,
   setCacheIdentity,
   CACHE_VERSION,
   cachedRead,
@@ -199,4 +200,42 @@ it("scope cancellation is distinguishable from a request failure", async () => {
   await assert.rejects(old, (error) => isCacheScopeChange(error));
   assert.equal(isCacheScopeChange(new Error("offline")), false);
   assert.equal(isCacheScopeChange(null), false);
+});
+
+describe("device tier (offline reads)", () => {
+  it("serves a row that outlived the tab it was written in", async () => {
+    await seed("t-device", { balanceIdr: "9" }, { tier: "device", tab: null });
+    assert.deepEqual(await cachedRead("t-device", { ttlMs: 60_000, tier: "device" }, async () => "net"), { balanceIdr: "9" });
+    invalidate("t-device");
+  });
+
+  it("never serves a session row from another tab", async () => {
+    await seed("t-gone-tab", "old", { tier: "session", tab: "closed" });
+    assert.equal(await cachedRead("t-gone-tab", { ttlMs: 60_000, tier: "device" }, async () => "net"), "net");
+    invalidate("t-gone-tab");
+  });
+
+  it("shows the saved number when the read fails offline", async () => {
+    await seed("t-offline", "last", { tier: "device", tab: null, at: Date.now() - 60_000 });
+    const value = await cachedRead(
+      "t-offline",
+      { ttlMs: 1, tier: "device", staleOnError: true },
+      () => Promise.reject(new TypeError("Failed to fetch")),
+    );
+    assert.equal(value, "last");
+    // Without staleOnError the failure still surfaces (no silent stale data).
+    await assert.rejects(cachedRead("t-offline", { ttlMs: 1, tier: "device" }, () => Promise.reject(new TypeError("Failed to fetch"))));
+    invalidate("t-offline");
+  });
+
+  it("drops device rows and the remembered PID on logout", async () => {
+    setCacheIdentity("device@pid");
+    await seed("t-device-logout", "bal", { tier: "device", tab: null });
+    const key = cacheStorageKey("t-device-logout");
+    assert.equal(cachedIdentity(), "device@pid");
+    clearApiCache();
+    assert.equal(peekCached("t-device-logout"), null);
+    assert.equal(await pidDb().cache.get(key), undefined);
+    assert.equal(cachedIdentity(), null);
+  });
 });

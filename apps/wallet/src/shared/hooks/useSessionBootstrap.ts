@@ -3,7 +3,8 @@ import type { PeridotClient } from "@peridotvault/pid-sdk-js";
 import { needsProvisioning } from "../app/fiatEnsure";
 import { landingScreen } from "../app/landing";
 import { refreshSession } from "../app/sessionRefresh";
-import { cachedRead, clearApiCache, setCacheIdentity } from "../data/apiCache";
+import { cachedRead, cachedIdentity, clearApiCache, setCacheIdentity } from "../data/apiCache";
+import { isOffline } from "../app/offline";
 
 // Shell screen map. Owned here (not in App.tsx) so the session hooks and the
 // shell share one vocabulary; the router JSX stays in App.
@@ -161,9 +162,17 @@ export function useSessionBootstrap(
           setScreen(landingScreen({ authInNewTab: false, pendingClaim: pending, needsSetup: need }));
         }
       }
-    } catch {
-      // not logged in — stay on login
-      setAuthed(false);
+    } catch (e) {
+      // Offline (or the API is unreachable): a device that signed in before
+      // still opens the shell on the data it saved, read-only. Every other
+      // failure stays logged out, and the popup/log-in flows always do.
+      const pid = cachedIdentity();
+      if (alive && pid && !loginContext && (isOffline() || e instanceof TypeError)) {
+        setAuthed(true);
+        setScreen("home");
+      } else {
+        setAuthed(false);
+      }
     } finally {
       // Drop a spent ?pid_code= so it can't be re-read on re-render (web only).
       if (typeof window !== "undefined") {

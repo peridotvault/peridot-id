@@ -144,7 +144,7 @@ async function readWalletAssets(
   peridot: PeridotClient,
   address: string,
 ): Promise<{ balance: number; tokens: TokenBalance[] } | null> {
-  const read = await cachedRead(`wallet.assets:${address}`, { ttlMs: 10_000, tier: "session" }, () =>
+  const read = await cachedRead(`wallet.assets:${address}`, { ttlMs: 10_000, tier: "device", staleOnError: true }, () =>
     peridot.wallet.solanaAssetsOf(address),
   ).catch(() => null);
   return read && typeof read === "object" && "balance" in read ? read : null;
@@ -382,7 +382,7 @@ function useHomeData(peridot: PeridotClient) {
       }
       // POST /v1/account is the per-chain row setup; a chain registered in the
       // dashboard after provisioning only gets its row through it.
-      const acc = await cachedRead("wallet.me", { ttlMs: 10_000, tier: "session" }, () => ensureChainRows(peridot));
+      const acc = await cachedRead("wallet.me", { ttlMs: 10_000, tier: "device", staleOnError: true }, () => ensureChainRows(peridot));
       if (!active()) return;
       if ("statusCode" in acc) {
         const detail = Array.isArray(acc.message) ? acc.message.join(" ") : acc.message;
@@ -406,23 +406,23 @@ function useHomeData(peridot: PeridotClient) {
       // explicitly-typed fallbacks keep the allSettled tuple inference
       // intact when the RPC is skipped.
       const balanceP: Promise<number> = solanaOn
-        ? cachedRead("wallet.balance", { ttlMs: 10_000, tier: "session" }, () => peridot.wallet.getBalance())
+        ? cachedRead("wallet.balance", { ttlMs: 10_000, tier: "device", staleOnError: true }, () => peridot.wallet.getBalance())
         : Promise.resolve(0);
       const tokensP: Promise<unknown> = solanaOn
-        ? cachedRead("wallet.tokens", { ttlMs: 10_000, tier: "session" }, () =>
+        ? cachedRead("wallet.tokens", { ttlMs: 10_000, tier: "device", staleOnError: true }, () =>
             peridot.wallet.tokensEnriched().catch(() => peridot.wallet.tokens()),
           )
         : Promise.resolve([]);
       const activationP: Promise<unknown> = solanaOn
-        ? cachedRead("wallet.activation", { ttlMs: 60_000, tier: "session" }, () => peridot.wallet.activation())
+        ? cachedRead("wallet.activation", { ttlMs: 60_000, tier: "device", staleOnError: true }, () => peridot.wallet.activation())
         : Promise.resolve(null);
       const [p, me, lamports, tok, fiat, creds, act] = await Promise.allSettled([
-        cachedRead("profile.me", { ttlMs: 60_000, tier: "session" }, () => peridot.profile.me()),
-        cachedRead("identity.me", { ttlMs: 60_000, tier: "session" }, () => peridot.identity.me()),
+        cachedRead("profile.me", { ttlMs: 60_000, tier: "device", staleOnError: true }, () => peridot.profile.me()),
+        cachedRead("identity.me", { ttlMs: 60_000, tier: "device", staleOnError: true }, () => peridot.identity.me()),
         balanceP,
         tokensP,
-        cachedRead("fiat.balance", { ttlMs: 10_000, tier: "session" }, () => peridot.fiat.balance()),
-        cachedRead("passkey.list", { ttlMs: 60_000, tier: "session" }, () => peridot.passkey.list()),
+        cachedRead("fiat.balance", { ttlMs: 10_000, tier: "device", staleOnError: true }, () => peridot.fiat.balance()),
+        cachedRead("passkey.list", { ttlMs: 60_000, tier: "device", staleOnError: true }, () => peridot.passkey.list()),
         activationP,
       ]);
 
@@ -458,7 +458,7 @@ function useHomeData(peridot: PeridotClient) {
       const linked =
         src.kind === "account"
           ? []
-          : await cachedRead("auth.wallets", { ttlMs: 60_000, tier: "session" }, () =>
+          : await cachedRead("auth.wallets", { ttlMs: 60_000, tier: "device", staleOnError: true }, () =>
               peridot.auth.wallets(),
             ).catch(() => []);
       const wallets: LinkedWallet[] = Array.isArray(linked) ? linked : [];
@@ -611,7 +611,7 @@ function useHomeData(peridot: PeridotClient) {
       return;
     }
     let alive = true;
-    cachedRead("wallet.nfts", { ttlMs: 60_000, tier: "session" }, () => peridot.wallet.nfts())
+    cachedRead("wallet.nfts", { ttlMs: 60_000, tier: "device", staleOnError: true }, () => peridot.wallet.nfts())
       .then((n) => {
         if (alive) setNfts(Array.isArray(n) ? n : []);
       })

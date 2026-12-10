@@ -5,7 +5,8 @@
 //
 //   memory (hot, per mount) → IndexedDB (Dexie, table `cache`: survives reload,
 //   and for `session` rows only while the same tab lives) → same table with
-//   tier `local` for public slow-moving data.
+//   tier `local` for public slow-moving data, or `device` for display reads
+//   that must still render with no network (balances, profile, activity).
 //
 // `peekCached` stays synchronous, so the very first paint can show the previous
 // balance: `hydrateCache()` warms memory from IndexedDB once at boot, before
@@ -16,6 +17,12 @@
 // on this origin, so only display-grade data is persisted — and every row
 // carries its own timestamp + the module's CACHE_VERSION, so stale rows
 // and post-deploy shape changes self-expire instead of poisoning reads.
+//
+// `device` rows are the offline tier: they outlive the tab (an installed app
+// is reopened, not reloaded) but stay keyed by the verified PID and are
+// dropped by `clearApiCache()` on logout / account switch, so one identity's
+// balances are never readable under another. Reads that use them pass
+// `staleOnError`, because serving the last saved number is the whole point.
 //
 // SDK convention: failures come back as `{ statusCode }` objects, not throws.
 // Those are never cached, so an error state can't stick for a whole TTL.
@@ -35,7 +42,7 @@ import { pidDb, type CacheRow } from "./db.ts";
 /** Mode this page load booted into — the cache's network namespace. */
 const CACHE_NETWORK = readBootNetworkMode();
 
-type Tier = "memory" | "session" | "local";
+type Tier = "memory" | "session" | "local" | "device";
 
 interface CachedOptions {
   /** Freshness window. Money reads use a short coalesce window (dedupes the
@@ -65,17 +72,28 @@ const versions = new Map<string, number>();
 const CHANNEL = `pid_cache_v${CACHE_VERSION}`;
 
 /** Namespaced key: the caller's name only ever addresses this network. */
-let identity = (() => {
-  try { return typeof window === "undefined" ? "anonymous" : window.sessionStorage.getItem(`pid_cache_identity:${CACHE_NETWORK}`) ?? "anonymous"; }
-  catch { return "anonymous"; }
-})();
+const IDENTITY_STORAGE_KEY = `pid_cache_identity:${CACHE_NETWORK}`;
+const readStoredIdentity = (): string => {
+  try {
+    return window.localStorage.getItem(IDENTITY_STORAGE_KEY) ?? "anonymous";
+  } catch {
+    return "anonymous";
+  }
+};
+let identity = typeof window === "undefined" ? "anonymous" : readStoredIdentity();
+/** PID whose rows this device holds; null while signed out. */
+export const cachedIdentity = (): string | null => (identity === "anonymous" ? null : identity);
 export const cacheStorageKey = (key: string): string => CACHE_PREFIX + (publicKey(key) ? key : `user:${identity}:${key}`);
 const scoped = cacheStorageKey;
 export function setCacheIdentity(pid: string): void {
   if (identity === pid) return;
   clearApiCache();
   identity = pid;
-  try { window.sessionStorage.setItem(`pid_cache_identity:${CACHE_NETWORK}`, pid); } catch { /* memory scope */ }
+  try {
+    window.localStorage.setItem(IDENTITY_STORAGE_KEY, pid);
+  } catch {
+    /* private mode — this load still scopes reads to the pid */
+  }
 }
 
 const store = new Map<string, Entry>();
@@ -103,20 +121,21 @@ function tabId(): string {
 
 const TAB = tabId();
 
-function rowFor(key: string, tier: Tier, value: unknown): CacheRow {
+function rowFor(key: string, tier: "session" | "local" | "device", value: unknown): CacheRow {
   return {
     key: scoped(key),
     at: Date.now(),
     v: CACHE_VERSION,
     value,
-    tier: tier === "local" ? "local" : "session",
-    tab: tier === "local" ? null : TAB,
+    tier,
+    tab: tier === "session" ? TAB : null,
   };
 }
 
-/** A row this tab may use: this network, this cache shape, this tab or local. */
+/** A row this tab may use: this network, this cache shape, and either this tab,
+ *  this device (`device`) or everyone (`local`). */
 function usable(row: CacheRow | undefined): row is CacheRow {
-  return !!row && row.v === CACHE_VERSION && (row.tier === "local" || row.tab === TAB);
+  return !!row && row.v === CACHE_VERSION && (row.tier !== "session" || row.tab === TAB);
 }
 
 async function readRow(key: string): Promise<CacheRow | null> {
@@ -258,6 +277,14 @@ function clearPrivate(): void {
   for (const k of store.keys()) if (!publicKey(k.slice(CACHE_PREFIX.length))) store.delete(k);
   for (const k of inflight.keys()) if (!publicKey(k.slice(CACHE_PREFIX.length))) inflight.delete(k);
   dropAllRows();
+  // No rows survive, so the remembered PID must not either: the next load is
+  // anonymous until a session proves who it is.
+  identity = "anonymous";
+  try {
+    window.localStorage.removeItem(IDENTITY_STORAGE_KEY);
+  } catch {
+    /* private mode — memory scope already reset */
+  }
 }
 
 export function clearApiCache(): void {

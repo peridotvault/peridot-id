@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FiatDepositView, FiatLedgerEntry, PeridotClient } from "@peridotvault/pid-sdk-js";
 import { pendingDeposit } from "../utils/history";
-import { cachedRead, invalidate, peekCached } from "../../../shared/data/apiCache";
+import { cachedRead, cachedIdentity, invalidate, peekCached } from "../../../shared/data/apiCache";
 
 type Feed = { rows: FiatLedgerEntry[]; nextCursor: string | null };
 const merge = (older: FiatLedgerEntry[], newer: FiatLedgerEntry[]) => [...new Map([...older, ...newer].map((r) => [r.id, r])).values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -18,20 +18,23 @@ export function useFiatHistory(peridot: PeridotClient) {
     const current = ++generation.current;
     setBusy(true); setError(null);
     try {
-      const identity = await peridot.identity.me();
-      if (!identity || "statusCode" in identity) throw new Error("Sign in to load activity");
+      // Offline keeps the saved feed: the identity falls back to the one this
+      // device already verified, which is what keys the cached rows.
+      const identity = await peridot.identity.me().catch(() => null);
+      const pid = identity && !("statusCode" in identity) ? identity.pid : cachedIdentity();
+      if (!pid) throw new Error("Sign in to load activity");
       if (current !== generation.current) return;
-      if (owner.current !== identity.pid) {
-        owner.current = identity.pid; loaded.current = []; setEntries([]); setDeposits([]); setNextCursor(null);
+      if (owner.current !== pid) {
+        owner.current = pid; loaded.current = []; setEntries([]); setDeposits([]); setNextCursor(null);
       }
-      const key = `fiat.activity:${identity.pid}`;
-      const depositKey = `fiat.deposits:${identity.pid}`;
+      const key = `fiat.activity:${pid}`;
+      const depositKey = `fiat.deposits:${pid}`;
       const cached = peekCached<Feed>(key);
       if (current !== generation.current) return;
       if (cached && !before) { loaded.current = merge(loaded.current, cached.rows); setEntries(loaded.current); setNextCursor(cached.nextCursor); }
       const oldDeposits = peekCached<FiatDepositView[]>(depositKey);
       if (oldDeposits) setDeposits(oldDeposits);
-      const feed = await cachedRead<Feed>(before ? `${key}:${before}` : key, { ttlMs: 10_000, tier: "session", staleOnError: true }, async () => {
+      const feed = await cachedRead<Feed>(before ? `${key}:${before}` : key, { ttlMs: 10_000, tier: "device", staleOnError: true }, async () => {
         const page = await peridot.fiat.activity(before);
         return { ...page, rows: merge(cached?.rows ?? [], page.rows) };
       });
@@ -39,7 +42,7 @@ export function useFiatHistory(peridot: PeridotClient) {
       loaded.current = merge(loaded.current, feed.rows);
       setEntries(loaded.current); setNextCursor(feed.nextCursor);
       if (before) return;
-      const view = await cachedRead(depositKey, { ttlMs: 10_000, tier: "session", staleOnError: true }, () => peridot.fiat.deposits());
+      const view = await cachedRead(depositKey, { ttlMs: 10_000, tier: "device", staleOnError: true }, () => peridot.fiat.deposits());
       if (current !== generation.current) return;
       setDeposits(view);
       const healed = await Promise.all(view.filter(pendingDeposit).slice(0, 3).map((x) => peridot.fiat.syncTransaction(x.id).catch(() => null)));
