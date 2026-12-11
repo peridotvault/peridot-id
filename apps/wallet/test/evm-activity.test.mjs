@@ -1,11 +1,13 @@
-// EVM activity: trade/transfer identity, incremental sync, and the localStorage
+// EVM activity: trade/transfer identity, incremental sync, and the IndexedDB
 // store that survives reload + logout. Run: `node --test test/` from apps/wallet.
+import "fake-indexeddb/auto";
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import {
   activityRefs, coinIdLabel, coinIdOf, expandTransfers, loadActivity, readTradePage,
   readTransferPage, saveActivity, syncActivity, tradesOfCoin, transfersOfCoin,
-} from "../src/shared/data/evmActivity.ts";
+} from "../src/feat/chain/utils/activity.ts";
+import { pidDb } from "../src/shared/data/db.ts";
 
 const chain = (reference) => ({ reference, namespace: "eip155", rpcUrls: ["http://rpc"] });
 const apiTrade = {
@@ -116,10 +118,11 @@ describe("evm activity", () => {
     assert.equal(first.complete, false);
     assert.equal(first.transfers.length, 1);
     assert.equal(first.trades.length, 2);
-    // Saved under a key that does not carry the PID: logout cannot wipe it.
-    assert.equal(loadActivity("8453", address).transfers.length, 1);
-    assert.ok([...store.keys()].every((k) => k.startsWith("pid_evm_activity:") && !k.includes("@pid")));
-    assert.equal([...store.keys()].length, 1);
+    // Saved by chain + address, never by PID: logout cannot wipe it.
+    assert.equal((await loadActivity("8453", address)).transfers.length, 1);
+    const rows = await pidDb().activity.where("scope").startsWith("activity:v2:").toArray();
+    assert.ok(rows.length > 0, "rows land in IndexedDB");
+    assert.ok(rows.every((r) => !r.scope.includes("@pid")));
 
     urls.length = 0;
     const second = await syncActivity(address, "8453");
@@ -129,7 +132,26 @@ describe("evm activity", () => {
     assert.equal(second.transfers.length, 1, "the same row is not duplicated");
   });
 
-  it("caps at 1000 buys and 1000 sells per token, never per wallet", () => {
+  it("moves a pre-Dexie localStorage bucket into IndexedDB once", async () => {
+    const address = "0x66666666666666666666666666666666666666af";
+    const saved = {
+      trades: [{ id: "t1", at: 1_700_000_000_000, chain: "8453", side: "buy", asset: "evm:0xaaa", amount: "1", counterAsset: "evm:ethereum", counterAmount: "1", valueUsd: 1, txHash: "0xt" }],
+      tradesComplete: true,
+      transfers: [{ id: "x1", at: 1_690_000_000_000, chain: "8453", direction: "in", asset: "evm:0xbbb", amount: "2", txHash: "0xx" }],
+      complete: false,
+    };
+    store.set(`pid_evm_activity:v2:8453:${address}`, JSON.stringify(saved));
+
+    const loaded = await loadActivity("8453", address);
+    assert.deepEqual(loaded.trades.map((t) => t.id), ["t1"]);
+    assert.equal(loaded.tradesComplete, true);
+    assert.equal(loaded.complete, false);
+    assert.equal(store.size, 0, "the old localStorage key is gone");
+    const rows = await pidDb().activity.where("scope").equals(`activity:v2:8453:${address}`).toArray();
+    assert.equal(rows.length, 3, "trades + transfers + the sync row");
+  });
+
+  it("caps at 1000 buys and 1000 sells per token, never per wallet", async () => {
     const address = "0x55555555555555555555555555555555555555cd";
     const base = 1_700_000_000_000;
     const trade = (asset, side, i) => ({
@@ -146,14 +168,14 @@ describe("evm activity", () => {
       ...Array.from({ length: 1200 }, (_, i) => trade(busy, "sell", i)),
       trade(quiet, "buy", 5000),
     ].sort((a, b) => b.at - a.at);
-    saveActivity("8453", address, {
+    await saveActivity("8453", address, {
       trades,
       tradesComplete: true,
       transfers: Array.from({ length: 1500 }, (_, i) => transfer(busy, i)),
       complete: true,
     });
 
-    const saved = loadActivity("8453", address);
+    const saved = await loadActivity("8453", address);
     assert.equal(saved.trades.filter((t) => t.asset === busy && t.side === "buy").length, 1000);
     assert.equal(saved.trades.filter((t) => t.asset === busy && t.side === "sell").length, 1000);
     assert.equal(saved.trades.filter((t) => t.asset === quiet).length, 1, "a quiet token keeps its row");
@@ -163,7 +185,7 @@ describe("evm activity", () => {
   });
 
   it("never erases saved rows when a read fails", async () => {
-    saveActivity("1", "0x44444444444444444444444444444444444444ab", {
+    await saveActivity("1", "0x44444444444444444444444444444444444444ab", {
       trades: [],
       tradesComplete: true,
       transfers: [{ id: "0xold", at: 1, chain: "1", direction: "in", asset: "evm:0xdac17f958d2ee523a2206206994597c13d831ec7", amount: "0.5", txHash: "0xold" }],

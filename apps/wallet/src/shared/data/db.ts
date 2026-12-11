@@ -33,10 +33,15 @@ export interface HistoryRow { scope: string; id: string; value: WalletTransactio
 
 export interface PortfolioRow { scope: string; at: number; usd: number; idr: number; }
 
+/** One stored activity row; `scope` is the domain's own bucket key, the value
+ *  stays opaque here so the database never learns a feature's shape. */
+export interface ActivityRow { scope: string; id: string; value: unknown; }
+
 class PidDatabase extends Dexie {
   portfolio!: Table<PortfolioRow, [string, number]>;
   history!: Table<HistoryRow, [string, string]>;
   historySync!: Table<{ scope: string; value: unknown }, string>;
+  activity!: Table<ActivityRow, [string, string]>;
   cache!: Table<CacheRow, string>;
   prefs!: Table<PrefRow, string>;
 
@@ -45,6 +50,7 @@ class PidDatabase extends Dexie {
     this.version(1).stores({ cache: "key, at", prefs: "key" });
     this.version(2).stores({ history: "[scope+id], scope", historySync: "scope" });
     this.version(3).stores({ portfolio: "[scope+at], scope" });
+    this.version(4).stores({ activity: "[scope+id], scope" });
   }
 }
 

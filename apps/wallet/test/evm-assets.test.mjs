@@ -2,7 +2,7 @@
 // by CoinGecko id. Run: `node --test test/` from apps/wallet.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { buildEvmRows, chainLabel, nativeCoinId, nativeMint } from "../src/shared/data/evmAssets.ts";
+import { buildEvmRows, chainLabel, nativeCoinId, nativeMint } from "../src/feat/chain/utils/evmAssets.ts";
 
 const chain = (reference, name, nativeSymbol, decimals = 18) => ({
   reference,

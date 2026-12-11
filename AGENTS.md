@@ -163,9 +163,9 @@ not "simplify" them away:
   never assumed 18 — printing base units with a guessed scale shows a wrong
   amount.
 - Reads are cached so the plan is not burned: API memory per
-  `address+chain+before` (`TRADES_TTL`), browser `localStorage` per wallet
-  (`pid_evm_activity:v2:<chain>:<address>`). Don't add per-render or per-open
-  fetches; extend the cache instead.
+  `address+chain+before` (`TRADES_TTL`), browser IndexedDB (Dexie `activity`
+  table) per wallet + chain, rows capped per token. Don't add per-render or
+  per-open fetches; extend the cache instead.
 - Provider keys and hosts stay server-side. Client code never calls
   `pro-api.coingecko.com` / Blockscout hosts (CI guard); it reads `/v1/market/*`.
 

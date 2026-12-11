@@ -3,8 +3,9 @@
 // provider host — CI bans those URLs here, and the paid key stays on the API.
 // A trade is a swap (buy/sell); a transfer is a deposit or a withdrawal.
 import type { Chain } from "@peridotvault/pid-types";
-import { API_BASE_URL } from "../app/config.ts";
-import { cachedRead, peekCached } from "./apiCache.ts";
+import { API_BASE_URL } from "../../../shared/app/config.ts";
+import { cachedRead, peekCached } from "../../../shared/data/apiCache.ts";
+import { pidDb, type ActivityRow } from "../../../shared/data/db.ts";
 import { INDEXED_EVM_CHAINS, nativeCoinId } from "./evmAssets.ts";
 
 /** Chains the API indexes for wallet trades (mainnets only). */
@@ -202,26 +203,35 @@ export interface SavedActivity {
   complete: boolean;
 }
 
+// One row per trade/transfer plus one `sync` row per scope carrying the
+// completeness flags, in IndexedDB (Dexie `activity`). No byte cap: a busy
+// wallet shares no quota with the rest of the origin any more.
+//
 // v2 drops rows written while a chain index was still a transfer source: the
 // feed is token movements only now, so a stored gas-coin row must not survive.
 const STORAGE_VERSION = 2;
 /** Cap per token, not per wallet: 1000 buys and 1000 sells (transfers: 1000). */
 const MAX_PER_TOKEN = 1000;
-/** One key still has to fit the ~5MB local quota; tokens share it. */
-const MAX_BYTES = 2_500_000;
 const EMPTY: SavedActivity = { trades: [], tradesComplete: false, transfers: [], complete: true };
-const storageKey = (chain: string, address: string): string =>
+/** Pre-Dexie key: read once per scope on the first load, then deleted. */
+const legacyKey = (chain: string, address: string): string =>
   `pid_evm_activity:v${STORAGE_VERSION}:${chain}:${address.toLowerCase()}`;
+const scopeOf = (chain: string, address: string): string =>
+  `activity:v${STORAGE_VERSION}:${chain}:${address.toLowerCase()}`;
+/** Discriminated so trades, transfers and the flags share one scope. */
+type StoredRow =
+  | { kind: "trade"; row: CoinTrade }
+  | { kind: "transfer"; row: CoinTransfer }
+  | { kind: "sync"; tradesComplete: boolean; complete: boolean };
+const memory = new Map<string, SavedActivity>();
+const failed = new Set<string>();
 
-/**
- * Saved activity is keyed by chain + address, never by PID, and lives in
- * localStorage: it survives reloads and logout by design (public chain data,
- * no session material). A read that fails never erases what is already stored.
- */
-export function loadActivity(chain: string, address: string): SavedActivity {
+const newest = <T extends { at: number }>(rows: T[]): T[] => rows.sort((a, b) => b.at - a.at);
+
+function readLegacy(chain: string, address: string): SavedActivity | null {
   try {
-    const raw = globalThis.localStorage?.getItem(storageKey(chain, address));
-    if (!raw) return { ...EMPTY };
+    const raw = globalThis.localStorage?.getItem(legacyKey(chain, address));
+    if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<SavedActivity>;
     return {
       trades: Array.isArray(parsed.trades) ? parsed.trades : [],
@@ -231,28 +241,82 @@ export function loadActivity(chain: string, address: string): SavedActivity {
       complete: parsed.complete !== false,
     };
   } catch {
-    return { ...EMPTY };
+    return null;
   }
 }
 
-export function saveActivity(chain: string, address: string, value: SavedActivity): void {
+function removeLegacy(chain: string, address: string): void {
+  try {
+    globalThis.localStorage?.removeItem(legacyKey(chain, address));
+  } catch {
+    // private mode: the key was never readable either
+  }
+}
+
+/**
+ * Saved activity is keyed by chain + address, never by PID: it survives
+ * reloads and logout by design (public chain data, no session material). A
+ * read that fails never erases what is already stored.
+ */
+export async function loadActivity(chain: string, address: string): Promise<SavedActivity> {
+  const scope = scopeOf(chain, address);
+  const hit = memory.get(scope);
+  if (hit) return hit;
+  const db = failed.has(scope) ? null : pidDb();
+  if (db) {
+    try {
+      const rows = await db.activity.where("scope").equals(scope).toArray();
+      if (rows.length > 0) {
+        const stored = rows.map((r) => r.value as StoredRow);
+        const saved: SavedActivity = {
+          trades: newest(stored.flatMap((v) => (v.kind === "trade" ? [v.row] : []))),
+          transfers: newest(stored.flatMap((v) => (v.kind === "transfer" ? [v.row] : []))),
+          tradesComplete: stored.some((v) => v.kind === "sync" && v.tradesComplete),
+          complete: stored.every((v) => v.kind !== "sync" || v.complete),
+        };
+        memory.set(scope, saved);
+        return saved;
+      }
+      // Rows from the pre-Dexie store move here on the first read of a scope.
+      const legacy = readLegacy(chain, address);
+      if (legacy) {
+        memory.set(scope, legacy);
+        await saveActivity(chain, address, legacy);
+        removeLegacy(chain, address);
+        return legacy;
+      }
+    } catch {
+      failed.add(scope);
+    }
+  }
+  const empty = { ...EMPTY };
+  memory.set(scope, empty);
+  return empty;
+}
+
+export async function saveActivity(chain: string, address: string, value: SavedActivity): Promise<void> {
   // Capped per token (1000 buys + 1000 sells, 1000 transfers), so a busy token
   // cannot evict another token's rows from this wallet's bucket.
-  let trades = trimPerToken(value.trades, (r) => `${r.asset}:${r.side}`);
-  let transfers = trimPerToken(value.transfers, (r) => r.asset);
-  const half = <T>(rows: T[]): T[] => rows.slice(0, Math.ceil(rows.length / 2));
-  const persisted = (): string => JSON.stringify({ trades, tradesComplete: value.tradesComplete, transfers, complete: value.complete });
-  let json = persisted();
-  // Every token shares one key, so many of them can still outgrow the quota.
-  for (let guard = 0; json.length > MAX_BYTES && guard < 10 && trades.length + transfers.length > 0; guard++) {
-    trades = half(trades);
-    transfers = half(transfers);
-    json = persisted();
-  }
+  const trades = trimPerToken(newest([...value.trades]), (r) => `${r.asset}:${r.side}`);
+  const transfers = trimPerToken(newest([...value.transfers]), (r) => r.asset);
+  const scope = scopeOf(chain, address);
+  memory.set(scope, { trades, tradesComplete: value.tradesComplete, transfers, complete: value.complete });
+  const db = pidDb();
+  if (!db || failed.has(scope)) return;
+  const rows: ActivityRow[] = [
+    ...trades.map((row) => ({ scope, id: row.id, value: { kind: "trade", row } })),
+    ...transfers.map((row) => ({ scope, id: row.id, value: { kind: "transfer", row } })),
+    { scope, id: "sync", value: { kind: "sync", tradesComplete: value.tradesComplete, complete: value.complete } },
+  ];
   try {
-    globalThis.localStorage?.setItem(storageKey(chain, address), json);
+    // shortcut: the whole scope is rewritten per sync (≤3k rows, one atomic
+    // transaction); switch to incremental puts if a profile shows it hot.
+    await db.transaction("rw", db.activity, async () => {
+      await db.activity.where("scope").equals(scope).delete();
+      await db.activity.bulkPut(rows);
+    });
   } catch {
-    // quota or private mode: keep working from the API, just do not persist
+    failed.add(scope);
   }
 }
 
@@ -282,7 +346,7 @@ const trimPerToken = <T>(rows: T[], bucket: (row: T) => string): T[] => {
  * and afterwards costs a single newest-page read.
  */
 export async function syncActivity(address: string, chain: string): Promise<SavedActivity> {
-  const saved = loadActivity(chain, address);
+  const saved = await loadActivity(chain, address);
   // Each feed walks its own past: a finished feed reads only its newest page.
   const tradeBefore = saved.tradesComplete ? undefined : saved.trades[saved.trades.length - 1]?.at;
   const transferBefore = saved.complete ? undefined : saved.transfers[saved.transfers.length - 1]?.at;
@@ -298,19 +362,21 @@ export async function syncActivity(address: string, chain: string): Promise<Save
     transfers: mergeRows(saved.transfers, transferPage?.rows ?? []),
     complete: transferPage ? transferPage.complete : saved.complete,
   };
-  saveActivity(chain, address, next);
+  await saveActivity(chain, address, next);
   return next;
 }
 
-/** Saved buys/sells + transfers of one coin, straight from localStorage (no network). */
-export function savedCoin(coinKey: string, chains: Chain[]): { trades: CoinTrade[]; transfers: CoinTransfer[] } {
+/** Saved buys/sells + transfers of one coin, straight from storage (no network). */
+export async function savedCoin(coinKey: string, chains: Chain[]): Promise<{ trades: CoinTrade[]; transfers: CoinTransfer[] }> {
   const linked = peekCached<{ namespace: string; address: string }[]>("auth.wallets") ?? [];
   const addresses = (Array.isArray(linked) ? linked : []).filter((w) => w.namespace === "evm").map((w) => w.address);
   const trades: CoinTrade[] = [];
   const transfers: CoinTransfer[] = [];
   for (const address of addresses) {
+    // Sequential on purpose: the first scope of each chain+address warms the
+    // memory mirror, so every later read is a map hit.
     for (const chain of activityRefs(chains)) {
-      const saved = loadActivity(chain, address);
+      const saved = await loadActivity(chain, address);
       trades.push(...saved.trades);
       transfers.push(...saved.transfers);
     }

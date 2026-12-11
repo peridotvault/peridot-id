@@ -15,7 +15,7 @@ const storage = new WasabiStorageService(new ConfigService());
 const dryRun = process.argv.includes("--dry-run");
 
 // Native coin marks the wallet renders before any registry load
-// (apps/wallet `shared/data/evmAssets.ts` + `feat/chain/utils/coins.ts` hardcode
+// (apps/wallet `feat/chain/utils/evmAssets.ts` + `feat/chain/utils/coins.ts` hardcode
 // `public/tokens/<SYMBOL>.png`, so these must stay PNG).
 const NATIVE_MARKS: { symbol: string; url: string }[] = [
   { symbol: "SOL", url: "https://coin-images.coingecko.com/coins/images/4128/large/solana.png" },

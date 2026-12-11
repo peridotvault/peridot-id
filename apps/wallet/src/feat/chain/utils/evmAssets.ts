@@ -4,11 +4,11 @@
 // PeridotID program/factory has nothing to do with an external wallet.
 import type { Chain } from "@peridotvault/pid-types";
 import type { TokenBalance } from "@peridotvault/pid-solana";
-import { API_BASE_URL } from "../app/config.ts";
-import { apiLogoUrl } from "../app/logo.ts";
-import { cachedRead } from "./apiCache.ts";
-import { getQuotes, marketAsset } from "./marketApi.ts";
-import type { TokenMarket } from "./market.ts";
+import { API_BASE_URL } from "../../../shared/app/config.ts";
+import { apiLogoUrl } from "../../../shared/app/logo.ts";
+import { cachedRead } from "../../../shared/data/apiCache.ts";
+import { getQuotes, marketAsset } from "../../../shared/data/marketApi.ts";
+import type { TokenMarket } from "../../../shared/data/market.ts";
 
 /** Provider id per chain reference (`marketAsset` maps it to a `coin:*` id). */
 const PRICE_IDS: Record<string, string> = {

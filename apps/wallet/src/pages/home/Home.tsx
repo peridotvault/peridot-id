@@ -54,7 +54,7 @@ import {
   type HistoryRange,
   type TokenMarket,
 } from "../../shared/data/market";
-import { chainLabel, nativeCoinId, readEvmWalletAssets, type WalletAssets } from "../../shared/data/evmAssets";
+import { chainLabel, nativeCoinId, readEvmWalletAssets, type WalletAssets } from "../../feat/chain/utils/evmAssets";
 import { useWideLayout } from "../../shared/hooks/useWideLayout";
 import { ProviderSelect } from "../../shared/components/shell/ProviderSelect";
 import { Card } from "../../shared/components/ui/Card";

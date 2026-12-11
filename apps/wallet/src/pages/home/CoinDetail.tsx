@@ -13,7 +13,7 @@ import { UIButton } from "../../shared/components/ui/UIButton";
 import { usePeridot } from "../../shared/app/AppContext";
 import { useChainHistory } from "../../feat/chain/hooks/useChainHistory";
 import { transfersOf } from "../../feat/chain/utils/purchases";
-import { activityRefs, coinIdLabel, savedCoin, syncActivity, tradesOfCoin, transfersOfCoin, type CoinTrade, type CoinTransfer } from "../../shared/data/evmActivity";
+import { activityRefs, coinIdLabel, savedCoin, syncActivity, tradesOfCoin, transfersOfCoin, type CoinTrade, type CoinTransfer } from "../../feat/chain/utils/activity";
 import { cachedRead } from "../../shared/data/apiCache";
 import { getCachedChains } from "../../shared/data/selectedChains";
 import { fmtDate } from "../../shared/data/format";
@@ -339,12 +339,13 @@ function useEvmActivity(
       return;
     }
     const chains = getCachedChains() ?? [];
-    // Saved rows first (localStorage, survives reload and logout), then one sync
-    // round per wallet+chain: the newest page plus one chunk further back while
-    // the past is unfinished.
-    setActivity(savedCoin(coinKey, chains));
+    // Saved rows first (device storage, survives reload and logout), then one
+    // sync round per wallet+chain: the newest page plus one chunk further back
+    // while the past is unfinished.
     let alive = true;
     void (async () => {
+      const saved = await savedCoin(coinKey, chains);
+      if (alive) setActivity(saved);
       const linked = await cachedRead("auth.wallets", { ttlMs: 60_000, tier: "device", staleOnError: true }, () =>
         peridot.auth.wallets(),
       ).catch(() => []);
