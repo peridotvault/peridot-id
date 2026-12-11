@@ -307,13 +307,19 @@ fields (address, note, email, OTP) stay `TextField`.
   (top layer, focus trap, Escape, focus returned); content is a transparent
   full-bleed layer so the caller still owns the surface. `Modal` and
   `BottomSheet` keep their props and their scrim/panel markup.
-- Deliberately not ported: `TextField` (shadcn Input's default border/height
-  would double the call sites' `s.input` styling), `ScrollArea` (native scroll
-  + themed scrollbar in `base.css` is already all it needs), `ToggleRow`
-  (ui-sdk `Switch` is a control; the row is a single button — wrong nesting).
+- Deliberately not ported: `ScrollArea` (native scroll + themed scrollbar in
+  `base.css` is already all it needs). `NumberField` stays ours (grouped IDR
+  format + `parseAmountInput` have tests; ui-sdk's Number Input does not
+  guarantee the same grouping).
+- Phase 15 moved the rest onto ui-sdk parts (see below).
 - Before touching these, read `node_modules/@ui-sdk/react/docs/llms.txt` and the
   matching `docs/components/*.md`; `@ui-sdk/core/web.css` default look lands in
   `layer(components)`, below Tailwind utilities, so utilities win.
+  Its default *skin* (32px button height, inline padding, border, hover fill,
+  32px field height) is neutralised for our parts in `styles/base.css` →
+  `@layer components`; without that reset a ui-sdk part overrides the caller's
+  size (the sheet scrim collapsed to 32px, because a fixed height beats
+  `inset: 0`).
 
 ## Done (Phase 13 — shadcn token contract)
 
@@ -451,3 +457,30 @@ fields (address, note, email, OTP) stay `TextField`.
   in-file `FeedRow`. New variants extend tables, not branches.
   Rejected: `ApiCache` class (module singleton is idiomatic), splitting
   `useHomeData`, branded primitives (over-engineering).
+
+## Done (Phase 15 — every interactive control is a ui-sdk part)
+
+Rule: a screen never writes its own interactive markup. Either it uses a part
+from `@ui-sdk/react` directly, or one of the primitives below (which wraps a
+part and owns the skin). No `role="dialog"`, no hand-rolled Escape/arrow
+handling, no `createPortal` popover in `pages/` or `feat/`.
+
+| Our primitive | ui-sdk part | Skin |
+| --- | --- | --- |
+| `ui/Pressable.tsx` | `button` | none (reset look); RN-shaped props (`onPress`, `accessibility*`) |
+| `ui/Button.tsx` (`UIButton`) | `button` | `buttonVariants` cva (outline/primary/danger, `min-h-13 px-5`) |
+| `ui/IconButton.tsx` | `button` (via Pressable) | filled/ghost |
+| `ui/TextField.tsx` | `input` | `FIELD_CLASS` (`rounded-md border bg-elevated px-3 py-3 text-base`) |
+| `ui/Label.tsx` | `label` | `text-xs font-medium text-muted-foreground` |
+| `ui/ToggleRow.tsx` | `switch` + `thumb` | calendar-free 20x40 switch, row is a `<label>` |
+| `ui/Dialog.tsx` (`Modal`, `BottomSheet`) | `dialog` + `dialog-content` | transparent full-bleed layer; caller owns surface |
+| `packages/ui` `Popover` | — (ours) | popover/menu chrome shared with the dashboard |
+
+Stays ours on purpose: `NumberField` (grouped IDR format, `numberInput` tests),
+`ScrollArea` (native scroll + themed scrollbar), `Sparkline`, `AsciiRidges`,
+`BrandMark`, `Section`/`Card`/`ListRow` (pure layout). `react-embed` stays
+style-free and dependency-free — never ui-sdk.
+
+The reset that keeps ui-sdk's default skin off our parts lives in
+`shared/styles/base.css` (`@layer components`); adding a new ui-sdk part whose
+default size/border/background would leak means adding it there.

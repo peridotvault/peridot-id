@@ -168,3 +168,42 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ui-sdk ships a default skin for the parts it renders (32px button, inline
+   padding, border, hover fill, 32px field height). The dashboard owns its
+   skin, so that default is neutralised: this block sits in the same
+   `components` layer as the ui-sdk sheet (imported above) but later, so it
+   wins there, while Tailwind utilities (a later layer) still win. */
+@layer components {
+  [data-slot="button"] {
+    width: auto;
+    height: auto;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 0;
+    white-space: normal;
+  }
+
+  [data-slot="button"]:hover:not([data-disabled]) {
+    background: none;
+  }
+
+  [data-slot="input"],
+  [data-slot="textarea"] {
+    height: auto;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+  }
+}

@@ -1,7 +1,8 @@
-import { useState, type ButtonHTMLAttributes } from "react";
+import { Button } from "@ui-sdk/react/button";
+import { useState, type ComponentProps } from "react";
 import { flatten, type StyleProp } from "../../styles/stylesheet";
 
-type PressableProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "style"> & {
+type PressableProps = Omit<ComponentProps<typeof Button>, "style" | "onClick"> & {
   style?: StyleProp | ((state: { pressed: boolean }) => StyleProp);
   onPress?: () => void;
   accessibilityLabel?: string;
@@ -11,9 +12,9 @@ type PressableProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "style"> & {
   sfx?: "close" | "scrim" | "action";
 };
 
-// DOM-first pressable: a plain <button> with the wallet's reset look and
-// pressed/disabled treatment. Same call-shape as the old RN shim so call
-// sites only change the import.
+// DOM-first pressable: ui-sdk's Button (native <button>) with the wallet's
+// reset look and pressed/disabled treatment. Same call-shape as the old RN shim
+// so call sites only change the import.
 export function Pressable({
   style,
   onPress,
@@ -28,7 +29,7 @@ export function Pressable({
   const [pressed, setPressed] = useState(false);
   const flat = flatten(typeof style === "function" ? style({ pressed }) : style);
   return (
-    <button
+    <Button
       type="button"
       {...rest}
       data-sfx={sfx}
@@ -59,7 +60,7 @@ export function Pressable({
       }}
     >
       {children}
-    </button>
+    </Button>
   );
 }
 

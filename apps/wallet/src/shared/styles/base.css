@@ -258,3 +258,44 @@ textarea::placeholder {
     animation: none;
   }
 }
+
+/* ui-sdk ships a default button skin (fixed 32px height, 12px inline padding,
+   border, centred flex, hover fill). Our wrappers (Pressable, Button,
+   IconButton) own the skin, so it is neutralised here: `components` is the
+   same layer the ui-sdk sheet lands in, imported before this file, so this
+   block wins there while Tailwind utilities (a later layer) still win. */
+@layer components {
+  [data-slot="button"] {
+    width: auto;
+    height: auto;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 0;
+    white-space: normal;
+  }
+
+  [data-slot="button"]:hover:not([data-disabled]) {
+    background: none;
+  }
+
+  /* Same for fields: ui-sdk's 32px height and inline padding would flatten a
+     field that sizes itself from its own class list. */
+  [data-slot="input"],
+  [data-slot="textarea"] {
+    height: auto;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+  }
+}

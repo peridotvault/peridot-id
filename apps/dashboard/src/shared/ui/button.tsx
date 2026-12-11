@@ -1,11 +1,14 @@
+import { Button as SdkButton } from "@ui-sdk/react/button";
 import { cva, type VariantProps } from "class-variance-authority";
-import type { ComponentPropsWithoutRef } from "react";
+import type { ComponentProps, ComponentPropsWithoutRef } from "react";
 import { cn } from "../lib/cn";
 
 // shadcn Button in the dashboard's skin (peridotbase): 6px corners, one
 // padding scale, 150ms ease-out, pressed scale. `default` is the primary
 // action (peridot green) — solid white is gone so a button always reads as
-// clickable against the near-black surface.
+// clickable against the near-black surface. ui-sdk's Button supplies the
+// native <button>, the pending state and the disabled-focus behavior; the skin
+// is the cva table below.
 export const buttonVariants = cva(
   "inline-flex shrink-0 select-none items-center justify-center gap-2 whitespace-nowrap rounded-sm border border-transparent font-medium transition-[color,background-color,border-color,box-shadow,transform] duration-150 ease-out active:scale-[0.98] focus-ring disabled:pointer-events-none disabled:opacity-50",
   {
@@ -31,17 +34,22 @@ export const buttonVariants = cva(
   },
 );
 
-type ButtonProps = ComponentPropsWithoutRef<"button"> & VariantProps<typeof buttonVariants>;
+// Native props at the boundary: every screen already types handlers against
+// <button>, and ui-sdk's action details are not part of the dashboard's API.
+type ButtonProps = Omit<ComponentPropsWithoutRef<"button">, "className"> & {
+  className?: string;
+} & VariantProps<typeof buttonVariants>;
 
 export function Button({ className, variant, size, type = "button", ...props }: ButtonProps) {
+  const sdkProps = props as ComponentProps<typeof SdkButton>;
   return (
-    <button
+    <SdkButton
+      {...sdkProps}
       type={type}
       data-slot="button"
       data-variant={variant ?? "outline"}
       data-size={size ?? "xs"}
       className={cn(buttonVariants({ variant, size }), className)}
-      {...props}
     />
   );
 }

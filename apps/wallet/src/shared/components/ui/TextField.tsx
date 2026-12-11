@@ -1,3 +1,4 @@
+import { Input } from "@ui-sdk/react/input";
 import type { CSSProperties, InputHTMLAttributes } from "react";
 import { cn } from "../../styles/cn";
 import { flatten, type StyleProp } from "../../styles/stylesheet";
@@ -16,7 +17,7 @@ const KEYBOARD_TYPE: Record<string, { type?: string; inputMode?: InputHTMLAttrib
   "phone-pad": { type: "tel" },
 };
 
-export type TextFieldProps = Omit<InputHTMLAttributes<HTMLInputElement>, "style" | "onChange" | "type" | "autoCorrect"> & {
+export type TextFieldProps = Omit<InputHTMLAttributes<HTMLInputElement>, "style" | "onChange" | "type" | "autoCorrect" | "defaultValue"> & {
   style?: StyleProp;
   onChangeText?: (text: string) => void;
   placeholderTextColor?: string;
@@ -28,8 +29,9 @@ export type TextFieldProps = Omit<InputHTMLAttributes<HTMLInputElement>, "style"
   onSubmitEditing?: () => void;
 };
 
-// DOM-first text field: a plain <input> with the wallet's RN-shaped call
-// props (keyboardType, secureTextEntry, onChangeText, …) mapped to DOM.
+// DOM-first text field on ui-sdk's Input (native <input> with the controlled
+// value conventions) carrying the wallet's RN-shaped call props
+// (keyboardType, secureTextEntry, onChangeText, …).
 export function TextField({
   style,
   className,
@@ -47,21 +49,20 @@ export function TextField({
 }: TextFieldProps) {
   const mapped = (keyboardType && KEYBOARD_TYPE[keyboardType]) || {};
   return (
-    <input
+    <Input
       {...rest}
-      data-slot="input"
-      className={cn(FIELD_CLASS, className)}
-      value={value}
+      value={value == null ? undefined : String(value)}
       placeholder={placeholder}
       spellCheck={autoCorrect === false ? false : undefined}
       disabled={editable === false}
       type={secureTextEntry ? "password" : mapped.type || "text"}
       inputMode={mapped.inputMode}
       enterKeyHint={returnKeyType}
-      onChange={(e) => onChangeText?.(e.target.value)}
+      onValueChange={(text) => onChangeText?.(text)}
       onKeyDown={(e) => {
         if (e.key === "Enter") onSubmitEditing?.();
       }}
+      className={cn(FIELD_CLASS, className)}
       style={{ minWidth: 0, ...flatten(style), ...(placeholderTextColor ? { "--placeholder": placeholderTextColor } : null) } as CSSProperties}
     />
   );
