@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { confirm } from "@ui-sdk/react/alert-dialog";
 import type { McpConnectionView } from "@peridotvault/pid-types";
 import { Bot, Link2 } from "../../shared/components/icons";
 import { usePeridot } from "../../shared/app/AppContext";
@@ -53,7 +54,14 @@ export function Agents() {
   };
 
   const disconnect = async (id: string, label: string) => {
-    if (!window.confirm(`Disconnect ${label}?`)) return;
+    if (
+      !(await confirm({
+        title: `Disconnect ${label}?`,
+        description: "It stops signing in here; reconnect it from this screen any time.",
+        confirmLabel: "Disconnect",
+      }))
+    )
+      return;
     setBusy(true);
     setError(null);
     try {

@@ -475,6 +475,14 @@ handling, no `createPortal` popover in `pages/` or `feat/`.
 | `ui/ToggleRow.tsx` | `switch` + `thumb` | calendar-free 20x40 switch, row is a `<label>` |
 | `ui/Dialog.tsx` (`Modal`, `BottomSheet`) | `dialog` + `dialog-content` | transparent full-bleed layer; caller owns surface |
 | `packages/ui` `Popover` | — (ours) | popover/menu chrome shared with the dashboard |
+| `confirm()` (not ours) | `alert-dialog` via `OverlayHost` (App.tsx) | `@layer components` rules in `base.css` |
+
+Destructive/irreversible actions ask with `confirm()` from
+`@ui-sdk/react/alert-dialog`, never `window.confirm` (CI-guarded). It resolves
+`true` on the agreeing answer; `false` covers Cancel, Escape and refused
+dismissals. The dialog has no backdrop part, so the dim is a `100vmax` shadow
+spread in the same CSS block, and its two closes get our outline / destructive
+skin there too.
 
 Stays ours on purpose: `NumberField` (grouped IDR format, `numberInput` tests),
 `ScrollArea` (native scroll + themed scrollbar), `Sparkline`, `AsciiRidges`,

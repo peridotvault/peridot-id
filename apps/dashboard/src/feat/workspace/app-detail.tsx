@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { confirm } from "@ui-sdk/react/alert-dialog";
 import { Link, useSearchParams } from "react-router";
 import { Switch } from "../../shared/ui/switch";
 import type { PeridotClient } from "@peridotvault/pid-sdk-js";
@@ -285,7 +286,11 @@ export function AppDetail({
   };
 
   const rotateSecret = async () => {
-    if (!window.confirm("Generate a new backend secret? The previous secret keeps working for 24h (grace window) while you roll out the new one.")) return;
+    if (!(await confirm({
+      title: "Generate a new backend secret?",
+      description: "The previous secret keeps working for 24h (grace window) while you roll out the new one.",
+      confirmLabel: "Rotate",
+    }))) return;
     setBusy(true);
     setError(null);
     try {
@@ -324,7 +329,11 @@ export function AppDetail({
 
   /** Remove the ledger-callback endpoint (and its signing secret). */
   const clearWebhook = async () => {
-    if (!window.confirm("Remove this webhook endpoint? PeridotID will stop signing callbacks to it.")) return;
+    if (!(await confirm({
+      title: "Remove this webhook endpoint?",
+      description: "PeridotID stops signing callbacks to it.",
+      confirmLabel: "Remove",
+    }))) return;
     setBusy(true);
     setError(null);
     try {
@@ -566,9 +575,9 @@ export function AppDetail({
               )}
 
               {section === "keys" && (
-                <Segmented aria-label="App keys">
+                <Segmented aria-label="App keys" value={keysTab} onValueChange={(v) => setKeysTab(v as typeof keysTab)}>
                   {KEY_TABS.map((t) => (
-                    <SegmentedItem key={t.key} active={keysTab === t.key} onClick={() => setKeysTab(t.key)}>
+                    <SegmentedItem key={t.key} value={t.key}>
                       {t.label}
                     </SegmentedItem>
                   ))}

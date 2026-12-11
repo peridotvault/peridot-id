@@ -1,3 +1,4 @@
+import { confirm } from "@ui-sdk/react/alert-dialog";
 import { useCallback, useEffect, useState } from "react";
 import { Pressable } from "../../shared/components/ui/Pressable";
 import { ListRow, RowTile } from "../../shared/components/ui/ListRow";
@@ -38,9 +39,11 @@ export function AppConnections({ onDone }: { onDone: () => void }) {
 
   const disconnect = async (id: string, label: string) => {
     if (
-      !window.confirm(
-        `Disconnect ${label}?\n\nFuture sign-ins there stop. The site keeps its own session — sign out on the site too.`,
-      )
+      !(await confirm({
+        title: `Disconnect ${label}?`,
+        description: "Future sign-ins there stop. The site keeps its own session — sign out on the site too.",
+        confirmLabel: "Disconnect",
+      }))
     )
       return;
     setBusy(true);

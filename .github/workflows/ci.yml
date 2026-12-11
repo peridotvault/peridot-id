@@ -136,6 +136,21 @@ jobs:
             echo "::error::wallet login must use loginTab/openLoginTab — popup login crashes Brave's browser process"
             exit 1
           fi
+      - name: ui-sdk interaction guard
+        run: |
+          # PRD_v6: a screen never writes its own interactive markup. Dialog
+          # semantics, portals and Escape/arrow key handling live in the two
+          # design-system folders (apps/*/src/shared/...); confirmation is an
+          # ui-sdk alert dialog, never a blocking window.confirm.
+          if rg -n 'role="dialog"|aria-modal=|createPortal\(' apps/wallet/src/pages apps/wallet/src/feat apps/dashboard/src/pages apps/dashboard/src/feat --glob '!*.md'; then
+            echo "::error::hand-written dialog/portal in a screen — use the ui-sdk part"
+            exit 1
+          fi
+          if rg -n 'window\.confirm\(' apps/wallet/src apps/dashboard/src --glob '!*.md'; then
+            echo "::error::window.confirm blocks the tab — use confirm() from @ui-sdk/react/alert-dialog"
+            exit 1
+          fi
+
           # Canonical hosts are peridot.id only (ANT-400 hard cutover): any
           # retired-host remnant in INFRA-OWNED surfaces fails the build.
           # Scoped to deploy + image + pipeline files on purpose — app source and

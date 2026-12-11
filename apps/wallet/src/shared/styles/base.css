@@ -14,6 +14,7 @@ body,
   min-height: 100vh;
 }
 
+
 /* dvh is the honest unit (it tracks the mobile URL bar); vh is the fallback
    the minifier would delete if it sat above. A browser that ignores the
    @supports block keeps 100vh instead of dropping the declaration and
@@ -297,5 +298,67 @@ textarea::placeholder {
     background: none;
     color: inherit;
     font: inherit;
+  }
+}
+
+/* The parts we do not wrap — `confirm()`'s alert dialog — have no skin of their
+   own beyond ui-sdk's neutral defaults, and `confirm()` renders no backdrop.
+   Give the dialog the card treatment, the dim (a `100vmax` shadow spread) and
+   the two closes our outline / destructive pair. Do NOT map `--ui-*` globally
+   to get here: that re-enables unrelated ui-sdk rules (`a { color:
+   var(--ui-foreground) }` repainted the footer links). */
+@layer components {
+  [data-slot="alert-dialog-content"] {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    max-width: min(24rem, calc(100vw - 2rem));
+    padding: 1.25rem;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-xl);
+    background: var(--color-card);
+    color: var(--color-card-foreground);
+    box-shadow:
+      0 0 0 100vmax rgb(0 0 0 / 0.72),
+      0 16px 40px rgb(0 0 0 / 0.5);
+  }
+
+  [data-slot="alert-dialog-title"] {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 600;
+  }
+
+  [data-slot="alert-dialog-description"] {
+    margin: 0;
+    font-size: 0.875rem;
+    color: var(--color-muted-foreground);
+  }
+
+  [data-slot="alert-dialog-close"] {
+    height: 2rem;
+    padding-inline: 0.75rem;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--color-foreground);
+    font: inherit;
+    font-size: 0.75rem;
+    font-weight: 500;
+  }
+
+  [data-slot="alert-dialog-close"]:hover {
+    background: color-mix(in oklab, var(--color-muted) 50%, transparent);
+  }
+
+  [data-slot="alert-dialog-close"]:last-child {
+    border-color: transparent;
+    background: var(--color-destructive);
+    color: var(--color-destructive-foreground);
+    font-weight: 600;
+  }
+
+  [data-slot="alert-dialog-close"]:last-child:hover {
+    background: color-mix(in oklab, var(--color-destructive) 85%, transparent);
   }
 }

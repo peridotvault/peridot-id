@@ -1,4 +1,5 @@
 import { BrowserRouter } from "react-router";
+import { OverlayHost } from "@ui-sdk/react/overlays";
 import { WorkspaceProvider, WorkspaceTopbar } from "./shared/components/workspace-provider";
 import { AppRoutes } from "./pages/route";
 
@@ -18,6 +19,7 @@ export default function App() {
         </a>
         <WorkspaceTopbar />
         <AppRoutes />
+        <OverlayHost />
       </WorkspaceProvider>
     </BrowserRouter>
   );

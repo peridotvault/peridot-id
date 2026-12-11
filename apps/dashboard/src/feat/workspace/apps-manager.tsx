@@ -167,13 +167,9 @@ export function AppsManager({ clients, mode }: { clients: Clients; mode: Dashboa
           registrations with test money; mainnet apps move real money.
         </p>
         <div className="mt-4">
-          <Segmented aria-label="Environment">
-            <SegmentedItem active={createEnv === "mainnet"} onClick={() => setCreateEnv("mainnet")}>
-              Mainnet
-            </SegmentedItem>
-            <SegmentedItem active={createEnv === "testnet"} onClick={() => setCreateEnv("testnet")}>
-              Testnet
-            </SegmentedItem>
+          <Segmented aria-label="Environment" value={createEnv} onValueChange={(v) => setCreateEnv(v as typeof createEnv)}>
+            <SegmentedItem value="mainnet">Mainnet</SegmentedItem>
+            <SegmentedItem value="testnet">Testnet</SegmentedItem>
           </Segmented>
         </div>
         <label className="mt-4 block text-xs">

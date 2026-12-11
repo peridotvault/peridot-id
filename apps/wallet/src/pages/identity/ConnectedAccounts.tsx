@@ -1,3 +1,4 @@
+import { confirm } from "@ui-sdk/react/alert-dialog";
 import { useCallback, useEffect, useState } from "react";
 import { Pressable } from "../../shared/components/ui/Pressable";
 import { ListRow, RowTile } from "../../shared/components/ui/ListRow";
@@ -72,9 +73,11 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
 
   const unlink = async (id: string, credential: Pick<IdentityCredential, "provider" | "providerCode">) => {
     if (
-      !window.confirm(
-        `Unlink ${walletLabel(credential)}?\n\nGoogle works as a recovery login. Unlinking it means you rely on your passkeys to sign in.`,
-      )
+      !(await confirm({
+        title: `Unlink ${walletLabel(credential)}?`,
+        description: "Google works as a recovery login. Unlinking it means you rely on your passkeys to sign in.",
+        confirmLabel: "Unlink",
+      }))
     )
       return;
     setBusy(true);

@@ -16,6 +16,7 @@ import { InfoRail } from "./shared/components/shell/InfoRail";
 import { useStartupGate } from "./shared/hooks/useStartupGate";
 import { useOffline } from "./shared/hooks/useOffline";
 import { UpdatePrompt } from "./shared/components/shell/UpdatePrompt";
+import { OverlayHost } from "@ui-sdk/react/overlays";
 import { useSessionBootstrap, type Screen } from "./shared/hooks/useSessionBootstrap";
 import { Consent } from "./pages/auth/Consent";
 import { useSessionSync } from "./shared/hooks/useSessionSync";
@@ -531,6 +532,7 @@ export default function App() {
           </AppColumn>
         )}
         <UpdatePrompt />
+        <OverlayHost />
       </div>
     </AppContext.Provider>
   );

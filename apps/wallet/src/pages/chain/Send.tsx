@@ -1,3 +1,4 @@
+import { confirm } from "@ui-sdk/react/alert-dialog";
 import { useEffect, useRef, useState } from "react";
 import { Section, SectionHead } from "../../shared/components/ui/Section";
 import { TextField } from "../../shared/components/ui/TextField";
@@ -294,12 +295,16 @@ export function Send({ onDone }: { onDone: () => void }) {
 
   // ANT-333: confirm before abandoning an in-flight send.
   const busy = phase === "quoting" || phase === "sending" || phase === "activating";
-  const goBack = () => {
+  const goBack = async () => {
     if (phase === "review") {
       cancelReview();
       return;
     }
-    if (busy && !window.confirm("A send is in progress. Go back anyway?")) return;
+    if (busy && !(await confirm({
+      title: "A send is in progress",
+      description: "Leaving now abandons this send. The transaction may still land on chain.",
+      confirmLabel: "Leave",
+    }))) return;
     onDone();
   };
 

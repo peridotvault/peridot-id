@@ -234,10 +234,16 @@ Details and rollout text: `docs/DATA_ARCHITECTURE.md` step 4.
   `.../docs/core.md` by heading, and read `.../docs/rendering.md` next to it.
 - **Every interactive control is a ui-sdk part.** Screens use a part directly
   or a primitive that wraps one (wallet: pressable/button/text field/label/
-  switch/dialog; dashboard: button/input/textarea/label/switch/dialog). Never
-  hand-write dialog semantics, focus traps, portals or key handling. What stays
-  ours: layout-only pieces (card/section/row/table/badge), `NumberField`, the
-  wallet `ScrollArea`/`Sparkline`, and `react-embed` (style-free, no deps).
+  switch/dialog; dashboard: button/input/textarea/label/switch/dialog/segmented
+  control). Never hand-write dialog semantics, focus traps, portals or key
+  handling. What stays ours: layout-only pieces (card/section/row/table/badge),
+  `NumberField`, the wallet `ScrollArea`/`Sparkline`, and `react-embed`
+  (style-free, no deps).
+- **Confirmation is `confirm()` from `@ui-sdk/react/alert-dialog`**, with
+  `<OverlayHost />` mounted once in each `App.tsx`. Never `window.confirm` (it
+  blocks the tab and cannot be styled; CI-guarded). The dialog has no skin of
+  its own — its brand CSS lives in the same `@layer components` block as the
+  reset, including the dim (`confirm()` renders no backdrop).
 - ui-sdk ships its own default skin (32px controls, borders, hover fills). It
   is neutralised per part in each app's `@layer components` reset
   (`apps/wallet/src/shared/styles/base.css`,
