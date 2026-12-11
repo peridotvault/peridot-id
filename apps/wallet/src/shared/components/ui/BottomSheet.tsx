@@ -11,8 +11,9 @@ import { X } from "../icons";
 // stays mounted this long after `visible` flips false.
 const EXIT_MS = 180;
 
-/** Sheet body padding. `SheetSection` cancels it so the rail runs edge to edge. */
-const SHEET_PAD = "px-5";
+/** Sheet body padding — the app's content inset (`SectionHead`, list rows).
+ *  `SheetSection` cancels it so the rail runs edge to edge. */
+const SHEET_PAD = "px-6";
 
 /**
  * One block of a sheet, separated from the block above by the app's section
@@ -23,7 +24,7 @@ const SHEET_PAD = "px-5";
  */
 export function SheetSection({ className, children, ...rest }: ComponentProps<"section">) {
   return (
-    <Section {...rest} className={cn("-mx-5", className)}>
+    <Section {...rest} className={cn("-mx-6", className)}>
       <div className={cn("flex flex-col gap-3 pt-4", SHEET_PAD)}>{children}</div>
     </Section>
   );
@@ -83,7 +84,7 @@ export function BottomSheet({
           // The panel scrolls, not an inner body: the scrollbar then runs the
           // sheet's full height. The header and footer ride along as sticky
           // bars so both stay reachable.
-          "flex flex-col absolute left-0 right-0 mx-auto max-h-[90%] w-full max-w-[576px] overflow-y-auto overflow-x-hidden bg-background",
+          "flex flex-col absolute left-0 right-0 mx-auto max-h-[90%] w-full max-w-[576px] overflow-y-auto overflow-x-hidden bg-background shadow-2xl",
           // The scrollbar stays visible, so its gutter is reserved on both
           // sides — otherwise the right edge loses the scrollbar's width and
           // the full-bleed chart sits off-centre.
@@ -96,20 +97,18 @@ export function BottomSheet({
         )}
       >
         {/* Padding lives on the header and the body, never on the panel: an
-            inset panel put the header's top padding on top of its own. */}
-        <div
-          className={cn(
-            "sticky top-0 z-10 grid shrink-0 grid-cols-[2rem_1fr_2rem] items-center gap-2 bg-background pb-2 pt-3",
-            SHEET_PAD,
-          )}
-        >
-          <span />
-          <span className="text-center font-sans text-base font-semibold text-foreground">{title}</span>
+            inset panel put the header's top padding on top of its own. The
+            title keeps the body's 24px inset, the close sits one step in from
+            the corner as a quiet 32px ghost — a bordered 40px box beside a
+            16px title is all the eye sees. */}
+        <div className="sticky top-0 z-10 flex shrink-0 items-center gap-2 bg-inherit py-3 pl-6 pr-3">
+          <span className="min-w-0 flex-1 truncate font-sans text-base font-semibold text-foreground">{title}</span>
           <IconButton
             size="sm"
+            variant="ghost"
             label={`Close ${title}`}
             sfx="close"
-            icon={<X size={16} className="text-foreground" />}
+            icon={<X size={18} />}
             onPress={onClose}
             disabled={closeDisabled}
           />
@@ -124,7 +123,7 @@ export function BottomSheet({
           {children}
         </div>
         {footer ? (
-          <div className={cn("sticky bottom-0 z-10 shrink-0 bg-background pb-5 pt-3", SHEET_PAD)}>
+          <div className={cn("sticky bottom-0 z-10 shrink-0 bg-inherit pb-5 pt-3", SHEET_PAD)}>
             {footer}
           </div>
         ) : null}
@@ -136,5 +135,5 @@ export function BottomSheet({
 // The scrim keeps a stylesheet: it is a Pressable whose dim background must
 // beat the shim's inline `background: none` — no class can do that.
 const styles = StyleSheet.create({
-  scrim: { ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(0, 0, 0, 0.6)" },
+  scrim: { ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(0, 0, 0, 0.72)" },
 });

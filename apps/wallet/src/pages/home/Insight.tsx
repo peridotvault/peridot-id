@@ -571,7 +571,7 @@ export function Insight({
               rangeKey={scenarioHorizon}
               currency={currency}
               rates={rates}
-              plotClass="h-64 -mx-5"
+              plotClass="h-64 -mx-6"
               formatValue={(v) => formatAmount(v, currency)}
             />
             <div className="flex flex-row items-center justify-between gap-2 text-xs text-muted-foreground">

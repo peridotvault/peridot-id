@@ -237,8 +237,6 @@ export function LoginOptions({
         visible={walletSheet}
         title="Continue with Wallet"
         onClose={() => setWalletSheet(false)}
-        center
-        className="max-w-[343px] rounded-xl border border-border bg-popover"
       >
         <span className="font-sans text-xs text-muted-foreground">Pick a browser wallet to sign in.</span>
         <div className="flex flex-col gap-2">
@@ -255,7 +253,7 @@ export function LoginOptions({
                 disabled={busy}
                 align="left"
                 icon={provider ? <CatalogIcon provider={provider} fallback={<Wallet size={16} />} /> : <Wallet size={16} />}
-                className="border-line bg-elevated hover:bg-hover"
+                className="bg-elevated hover:bg-hover"
               />
             );
           })}
