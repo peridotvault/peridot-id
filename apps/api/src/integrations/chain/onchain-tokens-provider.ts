@@ -10,9 +10,8 @@
 // id is the airdrop/scam drop every wallet collects. Those signals ride along on
 // the holding so the wallet can leave the row out.
 import type { ProviderToken, TokenProvider } from "./token-provider";
+import { PRO_HOST } from "../market/market-provider";
 import { tradeNetwork } from "../market/coingecko-provider";
-
-const PRO_HOST = "https://pro-api.coingecko.com/api/v3";
 /** Networks the onchain wallet endpoints index (chain reference → network id). */
 export const ONCHAIN_WALLET_CHAINS = ["1", "56", "8453", "42161"] as const;
 
@@ -63,12 +62,14 @@ export class OnchainTokens implements TokenProvider {
     for (const b of balances) {
       const contract = b.address?.toLowerCase() ?? null;
       const amount = b.balance_raw && /^[0-9]+$/.test(b.balance_raw) ? BigInt(b.balance_raw) : 0n;
-      if (!contract || b.token_type === "native" || amount <= 0n) continue;
+      // Undecoded token (no scale): its base units would print a wrong amount.
+      const decimals = typeof b.decimals === "number" && Number.isFinite(b.decimals) ? b.decimals : null;
+      if (!contract || b.token_type === "native" || amount <= 0n || decimals === null) continue;
       rows.push({
         token: contract,
         symbol: b.symbol ?? null,
         name: b.name ?? null,
-        decimals: Number(b.decimals ?? 18),
+        decimals,
         amount: amount.toString(),
         priceUsd: num(b.price_usd),
         image: null,

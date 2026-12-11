@@ -164,7 +164,7 @@ not "simplify" them away:
   amount.
 - Reads are cached so the plan is not burned: API memory per
   `address+chain+before` (`TRADES_TTL`), browser `localStorage` per wallet
-  (`pid_evm_activity:v1:<chain>:<address>`). Don't add per-render or per-open
+  (`pid_evm_activity:v2:<chain>:<address>`). Don't add per-render or per-open
   fetches; extend the cache instead.
 - Provider keys and hosts stay server-side. Client code never calls
   `pro-api.coingecko.com` / Blockscout hosts (CI guard); it reads `/v1/market/*`.

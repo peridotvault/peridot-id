@@ -1,8 +1,8 @@
 import { Module } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { BlockscoutTransfers, TRANSFER_PROVIDER } from "../../../../integrations/chain/blockscout-provider";
+import { BlockscoutTokens } from "../../../../integrations/chain/blockscout-provider";
 import { OnchainTokens } from "../../../../integrations/chain/onchain-tokens-provider";
-import { OnchainTransfers } from "../../../../integrations/chain/onchain-transfers-provider";
+import { OnchainTransfers, TRANSFER_PROVIDER } from "../../../../integrations/chain/onchain-transfers-provider";
 import { TOKEN_PROVIDER } from "../../../../integrations/chain/token-provider";
 import { CoinGeckoProvider } from "../../../../integrations/market/coingecko-provider";
 import { MARKET_PROVIDER } from "../../../../integrations/market/market-provider";
@@ -13,8 +13,9 @@ import { MarketService } from "./market.service";
     MarketRepository,
     MarketService,
     { provide: MARKET_PROVIDER, useClass: CoinGeckoProvider },
-    // Wallet transfers come only from the onchain index (chains 1/56/8453/42161).
-    // No Pro key means the feed is off, not that another provider silently answers.
+    // Wallet trades and transfers come only from the onchain index
+    // (chains 1/56/8453/42161). No Pro key means the feed is off, not that
+    // another provider silently answers.
     {
       provide: TRANSFER_PROVIDER,
       useFactory: (config: ConfigService) => {
@@ -29,7 +30,7 @@ import { MarketService } from "./market.service";
       provide: TOKEN_PROVIDER,
       useFactory: (config: ConfigService) => {
         const key = config.get<string>("COINGECKO_PRO_API_KEY");
-        return key ? new OnchainTokens(key) : new BlockscoutTransfers(config.get<string>("BLOCKSCOUT_API_KEY"));
+        return key ? new OnchainTokens(key) : new BlockscoutTokens(config.get<string>("BLOCKSCOUT_API_KEY"));
       },
       inject: [ConfigService],
     },

@@ -3,11 +3,11 @@ import { validate } from "class-validator";
 import { MarketService } from "../../../../src/modules/money/services/market/market.service";
 import { MarketHistoryQuery, MarketQuotesQuery, MarketWalletParams, MarketWalletTokensQuery, MarketWalletTradesQuery, MarketWalletTransfersQuery } from "../../../../src/modules/money/schemas/market/market.dto";
 import { CoinGeckoProvider } from "../../../../src/integrations/market/coingecko-provider";
-import type { ProviderTrade } from "../../../../src/integrations/market/market-provider";
-import { BlockscoutTransfers, type TransferPage } from "../../../../src/integrations/chain/blockscout-provider";
+import type { ProviderTradePage } from "../../../../src/integrations/market/market-provider";
 import type { ProviderToken } from "../../../../src/integrations/chain/token-provider";
 import { OnchainTokens } from "../../../../src/integrations/chain/onchain-tokens-provider";
-import { OnchainTransfers } from "../../../../src/integrations/chain/onchain-transfers-provider";
+import { BlockscoutTokens } from "../../../../src/integrations/chain/blockscout-provider";
+import { OnchainTransfers, type TransferPage } from "../../../../src/integrations/chain/onchain-transfers-provider";
 import { FiatActivityRepository } from "../../../../src/modules/money/repositories/fiat/fiat-activity.repository";
 
 const quote = (asset = "coin:sol") => ({ asset, priceUsd: 100, source: "test", observedAt: Date.now(), stale: false });
@@ -23,7 +23,7 @@ function setup() {
       points.set(key, [...new Map([...(points.get(key) ?? []), ...fresh])].sort((a, b) => a[0] - b[0]));
     }),
   };
-  const provider = { name: "test", quotes: jest.fn(async (assets: string[]) => assets.map(quote)), history: jest.fn(async (_asset: string, from: number, to: number): Promise<[number, number][]> => [[from + 1, 100], [to, 120]]), walletTrades: jest.fn(async (): Promise<ProviderTrade[]> => []) };
+  const provider = { name: "test", quotes: jest.fn(async (assets: string[]) => assets.map(quote)), history: jest.fn(async (_asset: string, from: number, to: number): Promise<[number, number][]> => [[from + 1, 100], [to, 120]]), walletTrades: jest.fn(async (): Promise<ProviderTradePage> => ({ trades: [], complete: true })) };
   const transfers = {
     chains: ["1", "56", "8453", "42161"],
     transfers: jest.fn(async (): Promise<TransferPage> => ({ rows: [], complete: true })),
@@ -95,12 +95,15 @@ test("a held ERC-20 or SPL token charts from the onchain index, never a free-for
 test("wallet trades dedupe concurrent reads and lower-case the address", async () => {
   const { service, provider } = setup();
   const trade = { id: "t1", chain: "8453", txHash: "0xab", at: "2026-12-10T00:00:00Z", kind: "buy" as const, fromToken: "0xweth", fromAmount: "0.1", toToken: "0xtoken", toAmount: "10", valueUsd: 12 };
-  provider.walletTrades.mockResolvedValueOnce([trade]);
+  provider.walletTrades.mockResolvedValueOnce({ trades: [trade], complete: false });
   const address = "0x848A5a211EA2ad7C69d61ce1922ba66dcCeBC16E";
   const [a, b] = await Promise.all([service.walletTrades(address, "8453"), service.walletTrades(address, "8453")]);
-  expect(a).toEqual([trade]); expect(b).toEqual([trade]);
+  expect(a).toEqual({ trades: [trade], complete: false }); expect(b).toEqual(a);
   expect(provider.walletTrades).toHaveBeenCalledTimes(1);
-  expect(provider.walletTrades).toHaveBeenCalledWith(address.toLowerCase(), "8453");
+  // `before` is part of the cache identity: walking back is a different read.
+  expect(provider.walletTrades).toHaveBeenCalledWith(address.toLowerCase(), "8453", undefined);
+  await service.walletTrades(address, "8453", 1_700_000_000_000);
+  expect(provider.walletTrades).toHaveBeenLastCalledWith(address.toLowerCase(), "8453", 1_700_000_000_000);
 });
 test("trade route validates chain against the covered networks and the address shape", async () => {
   for (const chain of ["https://evil.test", "", "solana"]) {
@@ -112,9 +115,14 @@ test("trade route validates chain against the covered networks and the address s
   }
   expect((await validate(plainToInstance(MarketWalletParams, { address: "0x848a5a211ea2ad7c69d61ce1922ba66dccebc16e" }))).length).toBe(0);
 });
+test("a failed trade read is unknown, never finished", async () => {
+  const { service, provider } = setup();
+  provider.walletTrades.mockRejectedValueOnce(new Error("429"));
+  expect(await service.walletTrades("0x9ee71795738c982ff9500ecd7f1e2457c2f29770", "8453")).toEqual({ trades: [], complete: false });
+});
 test("wallet transfers cache per chain and never query an unindexed one", async () => {
   const { service, transfers } = setup();
-  const row = { id: "native:0xaa", chain: "1", txHash: "0xaa", at: "2025-12-23T12:49:11Z", direction: "in" as const, token: null, symbol: null, amount: "1498324411609971", decimals: 18, counterparty: "0x5babe600" };
+  const row = { id: "token:0xaa", chain: "1", txHash: "0xaa", at: "2025-12-23T12:49:11Z", direction: "in" as const, token: "0xdac17f958d2ee523a2206206994597c13d831ec7", symbol: "USDT", amount: "1500000", decimals: 6, counterparty: "0x5babe600" };
   transfers.transfers.mockResolvedValueOnce({ rows: [row], complete: false });
   const address = "0x9EE71795738C982FF9500ECD7F1e2457c2f29770";
   expect(await service.walletTransfers(address, "1")).toEqual({ transfers: [row], complete: false });
@@ -148,6 +156,8 @@ test("onchain transfers find the newest active month and map in/out rows", async
           row({ tx_hash: "0xaa", direction: "in", token_address: "0xDC17F9", amount_raw: "1500", block_timestamp: "2026-09-11T04:16:11Z", from_address: "0xABC", to_address: who, symbol: "USDT", decimals: 6 }),
           // Undecoded token: no decimals, so its base units cannot be printed.
           row({ tx_hash: "0xbb", direction: "out", token_address: "0xBEEF", amount_raw: "1", block_timestamp: "2026-09-10T04:16:11Z", from_address: who, to_address: "0xDEF", symbol: null, decimals: null }),
+          // No symbol either: a row the UI could not label is dropped, not blanked.
+          row({ tx_hash: "0xcc", direction: "in", token_address: "0xCAFE", amount_raw: "5", block_timestamp: "2026-09-10T04:00:00Z", from_address: "0xABC", to_address: who, symbol: null, decimals: 6 }),
         ]
       : [];
     return { ok: true, status: 200, json: async () => ({ data, meta: { next_cursor: null } }) } as any;
@@ -179,6 +189,49 @@ test("onchain transfers find the newest active month and map in/out rows", async
     globalThis.fetch = original;
   }
 });
+test("onchain trades walk explicit windows and stop only on an empty lookback", async () => {
+  const who = "0x9ee71795738c982ff9500ecd7f1e2457c2f29770";
+  const original = globalThis.fetch;
+  const urls: string[] = [];
+  const NOW = Date.parse("2026-12-11T00:00:00Z");
+  // Last trade ten weeks ago: outside the endpoint's default seven-day answer.
+  const ACTIVE = NOW - 70 * 86_400_000;
+  const trade = { id: "t1", attributes: { block_timestamp: new Date(ACTIVE).toISOString(), tx_hash: "0xab", kind: "buy", from_token_address: "0xWETH", from_token_amount: "0.1", to_token_address: "0xTOKEN", to_token_amount: "10", volume_in_usd: "12" } };
+  const quiet = async (url: string) => {
+    const u = String(url);
+    urls.push(u);
+    const q = new URL(u).searchParams;
+    const from = Number(q.get("from")) * 1000, to = Number(q.get("to")) * 1000;
+    const data = ACTIVE >= from && ACTIVE < to ? [trade] : [];
+    return { ok: true, status: 200, json: async () => ({ data, meta: { next_cursor: null } }) } as any;
+  };
+  globalThis.fetch = quiet as any;
+  try {
+    const provider = new CoinGeckoProvider({ get: (k: string) => (k === "COINGECKO_PRO_API_KEY" ? "pro-key" : undefined) } as any);
+    const page = await provider.walletTrades(who, "8453", NOW);
+    expect(page.trades.map((t) => [t.txHash, t.kind, t.chain])).toEqual([["0xab", "buy", "8453"]]);
+    // Rows found: the past is not finished, the next open steps back one window.
+    expect(page.complete).toBe(false);
+    // Every request is an explicit window, never a lone bound or wider than 30 days.
+    for (const u of urls) {
+      const q = new URL(u).searchParams;
+      const span = Number(q.get("to")) - Number(q.get("from"));
+      expect(q.get("from")).not.toBeNull();
+      expect(q.get("to")).not.toBeNull();
+      expect(span).toBeGreaterThan(0);
+      expect(span).toBeLessThanOrEqual(30 * 86_400);
+    }
+    // The dormant month is reached by walking, not by asking for everything at once.
+    expect(urls.length).toBeGreaterThan(1);
+    // A chain the onchain index does not map is never sent upstream as a path.
+    urls.length = 0;
+    expect(await provider.walletTrades(who, "https://evil.test", NOW)).toEqual({ trades: [], complete: true });
+    expect(urls).toEqual([]);
+    // Two years without a trade: nothing to list, and the walk is finished.
+    globalThis.fetch = (async () => ({ ok: true, status: 200, json: async () => ({ data: [], meta: { next_cursor: null } }) })) as any;
+    expect(await provider.walletTrades(who, "8453", NOW)).toEqual({ trades: [], complete: true });
+  } finally { globalThis.fetch = original; }
+});
 test("wallet tokens list ERC-20 holdings and never query an unindexed chain", async () => {
   const { service, transfers } = setup();
   const usdt = { token: "0xdac17f958d2ee523a2206206994597c13d831ec7", symbol: "USDT", name: "Tether USD", decimals: 6, amount: "38817289", priceUsd: 1, image: null, liquidityUsd: 5e6, volumeUsd24h: 1e6, marketCapUsd: 1e8, verified: true, marketIndexed: true };
@@ -201,13 +254,14 @@ test("blockscout token balances are ERC-20 only, lower-cased, zero dropped", asy
       { value: "38817289", token: { address_hash: "0xdAC17F958D2ee523a2206206994597C13D831ec7", symbol: "USDT", name: "Tether USD", decimals: "6", type: "ERC-20", icon_url: "https://img.test/usdt.png" } },
       { value: "0", token: { address_hash: "0xdead", symbol: "ZERO", name: "Zero", decimals: "18", type: "ERC-20" } },
       { value: "1", token: { address_hash: "0xbeef", symbol: "NFT", name: "NFT", decimals: "0", type: "ERC-721" } },
+      { value: "7", token: { address_hash: "0xcafe", symbol: "UND", name: "Undecoded", decimals: null, type: "ERC-20" } },
     ]),
   })) as any;
   try {
-    expect(await new BlockscoutTransfers().tokens(who, "1")).toEqual([
+    expect(await new BlockscoutTokens().tokens(who, "1")).toEqual([
       { token: "0xdac17f958d2ee523a2206206994597c13d831ec7", symbol: "USDT", name: "Tether USD", decimals: 6, amount: "38817289", priceUsd: null, image: "https://img.test/usdt.png", liquidityUsd: null, volumeUsd24h: null, marketCapUsd: null, verified: false, marketIndexed: false },
     ]);
-    expect(await new BlockscoutTransfers().tokens(who, "https://evil.test")).toEqual([]);
+    expect(await new BlockscoutTokens().tokens(who, "https://evil.test")).toEqual([]);
   } finally {
     globalThis.fetch = original;
   }
@@ -270,64 +324,6 @@ test("coingecko holdings keep ERC-20 only, priced, native skipped", async () => 
     expect(urls[1]).toContain("/onchain/networks/base/tokens/multi/0xa8993039e7118a36b1abd94e60c513959b163d6b");
     // A chain the onchain index does not cover is never sent upstream.
     expect(await new OnchainTokens("key").tokens("0x9ee71795738c982ff9500ecd7f1e2457c2f29770", "143")).toEqual([]);
-  } finally {
-    globalThis.fetch = original;
-  }
-});
-test("blockscout rows keep only real value moves, both directions, ERC-20 only", async () => {
-  const who = "0x9ee71795738c982ff9500ecd7f1e2457c2f29770";
-  const pages: Record<string, unknown> = {
-    transactions: { items: [
-      { hash: "0xaa", timestamp: "2025-12-23T12:49:11.000000Z", from: { hash: "0x5babe600" }, to: { hash: "0x9EE71795738C982FF9500ECD7F1e2457c2f29770" }, value: "1498324411609971", status: "ok" },
-      { hash: "0xbb", timestamp: "2025-12-03T03:24:11.000000Z", from: { hash: who }, to: { hash: "0xdac17f958d2ee523a2206206994597c13d831ec7" }, value: "0", status: "ok" },
-      { hash: "0xcc", timestamp: "2025-12-03T03:25:11.000000Z", from: { hash: who }, to: { hash: "0xdead" }, value: "7", status: "error" },
-    ] },
-    "token-transfers": { items: [
-      { transaction_hash: "0xdd", timestamp: "2025-12-03T03:27:11.000000Z", log_index: 3, from: { hash: who }, to: { hash: "0x5427fefa" }, total: { value: "38817289", decimals: "6" }, token: { address_hash: "0xdAC17F958D2ee523a2206206994597C13D831ec7", symbol: "USDT", decimals: "6", type: "ERC-20" } },
-      { transaction_hash: "0xee", timestamp: "2025-12-03T03:27:12.000000Z", log_index: 4, from: { hash: "0x1" }, to: { hash: who }, total: { value: "1", decimals: "0" }, token: { address_hash: "0xnft", symbol: "NFT", type: "ERC-721" } },
-    ] },
-  };
-  const original = globalThis.fetch;
-  const calls: string[] = [];
-  globalThis.fetch = (async (url: string) => {
-    calls.push(String(url));
-    const body = String(url).endsWith("/transactions") ? pages.transactions : pages["token-transfers"];
-    return { ok: true, status: 200, json: async () => body } as any;
-  }) as any;
-  try {
-    const page = await new BlockscoutTransfers().transfers(who, "1");
-    const rows = page.rows;
-    expect(page.complete).toBe(true);
-    expect(rows.map((r) => r.id)).toEqual(["native:0xaa", "token:0xdd:0xdac17f958d2ee523a2206206994597c13d831ec7:3"]);
-    expect(rows[0]).toMatchObject({ direction: "in", token: null, counterparty: "0x5babe600" });
-    expect(rows[1]).toMatchObject({ direction: "out", symbol: "USDT", decimals: 6, amount: "38817289" });
-    // The host is built from the registry chain, never from the request.
-    expect(calls.every((u) => u.startsWith("https://eth.blockscout.com/api/v2/addresses/"))).toBe(true);
-    expect(await new BlockscoutTransfers().transfers(who, "https://evil.test")).toEqual({ rows: [], complete: true });
-  } finally {
-    globalThis.fetch = original;
-  }
-});
-test("a backwards walk stops at the oldest known row and reports the rest", async () => {
-  const who = "0x9ee71795738c982ff9500ecd7f1e2457c2f29770";
-  const original = globalThis.fetch;
-  const urls: string[] = [];
-  globalThis.fetch = (async (url: string) => {
-    const u = String(url);
-    urls.push(u);
-    if (u.includes("token-transfers")) return { ok: true, status: 200, json: async () => ({ items: [] }) } as any;
-    // Page 1 is newer than the caller's oldest row, page 2 bridges it.
-    const body = u.includes("?")
-      ? { items: [{ hash: "0xold", timestamp: "2023-01-01T00:00:00Z", from: { hash: "0x1" }, to: { hash: who }, value: "5", status: "ok" }], next_page_params: { block_number: 5, index: 0, items_count: 1 } }
-      : { items: [{ hash: "0xnew", timestamp: "2025-01-01T00:00:00Z", from: { hash: "0x1" }, to: { hash: who }, value: "5", status: "ok" }], next_page_params: { block_number: 10, index: 0, items_count: 1 } };
-    return { ok: true, status: 200, json: async () => body } as any;
-  }) as any;
-  try {
-    const before = Date.parse("2024-01-01T00:00:00Z");
-    const page = await new BlockscoutTransfers().transfers(who, "1", before);
-    expect(page.rows.map((r) => r.txHash)).toEqual(["0xnew", "0xold"]);
-    expect(page.complete).toBe(false);
-    expect(urls.some((u) => /\/transactions\?block_number=10/.test(u))).toBe(true);
   } finally {
     globalThis.fetch = original;
   }

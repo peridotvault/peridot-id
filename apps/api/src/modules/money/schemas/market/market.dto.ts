@@ -34,6 +34,14 @@ export class MarketWalletParams {
 export class MarketWalletTradesQuery {
   @IsIn(Object.keys(TRADE_NETWORKS))
   chain!: string;
+  /** Oldest row the caller already holds (ms epoch); omit for the newest page. */
+  @IsOptional() @Type(() => Number) @IsInt() @Min(0)
+  before?: number;
+}
+export interface MarketWalletTradePage {
+  trades: MarketWalletTrade[];
+  /** False = the address has older trades still unread. */
+  complete: boolean;
 }
 export class MarketWalletTransfersQuery {
   @IsIn(ONCHAIN_WALLET_CHAINS)
@@ -55,9 +63,10 @@ export interface MarketWalletTransfer {
   /** ISO timestamp. */
   at: string;
   direction: "in" | "out";
-  /** ERC-20 contract, lowercase; null when the gas coin moved. */
-  token: string | null;
-  symbol: string | null;
+  /** ERC-20 / SPL contract, lowercase. The gas coin is not a token movement. */
+  token: string;
+  /** Token symbol from the index; undecoded rows are never listed. */
+  symbol: string;
   /** Base units. */
   amount: string;
   decimals: number;

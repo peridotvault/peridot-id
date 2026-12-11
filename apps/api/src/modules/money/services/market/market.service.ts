@@ -1,9 +1,9 @@
 import { Inject, Injectable, ServiceUnavailableException } from "@nestjs/common";
-import { TRANSFER_PROVIDER, type TransferProvider } from "../../../../integrations/chain/blockscout-provider";
+import { TRANSFER_PROVIDER, type TransferProvider } from "../../../../integrations/chain/onchain-transfers-provider";
 import { TOKEN_PROVIDER, type TokenProvider } from "../../../../integrations/chain/token-provider";
 import { MARKET_PROVIDER, type MarketProvider } from "../../../../integrations/market/market-provider";
 import { MarketRepository } from "../../repositories/market/market.repository";
-import type { MarketHistory, MarketQuote, MarketWalletToken, MarketWalletTrade, MarketWalletTransfer, MarketWalletTransferPage } from "../../schemas/market/market.dto";
+import type { MarketHistory, MarketQuote, MarketWalletToken, MarketWalletTradePage, MarketWalletTransferPage } from "../../schemas/market/market.dto";
 
 const QUOTE_TTL = 300_000;
 const TRADES_TTL = 60_000;
@@ -90,23 +90,33 @@ export class MarketService {
     return { quotes, missing: unique.filter((a) => !quotes.some((q) => q.asset === a)) };
   }
   /**
-   * One wallet's DEX trades on one chain. Coalesced and cached briefly: the
-   * upstream is a paid API and a wallet screen reads it per coin detail open.
+   * One wallet's DEX trades on one chain, newest active window first. `before`
+   * walks backwards through the address's past (30-day windows, newest first);
+   * the caller stores what it gets, so a long history fills over several opens.
+   * Failures degrade to an unknown page, never to a finished one.
    */
-  async walletTrades(address: string, chain: string): Promise<MarketWalletTrade[]> {
-    const key = `trades:${chain}:${address.toLowerCase()}`;
+  async walletTrades(address: string, chain: string, before?: number): Promise<MarketWalletTradePage> {
+    const key = `trades:${chain}:${address.toLowerCase()}:${before ?? 0}`;
     const hit = this.memory.get(key);
-    if (hit && Date.now() - hit.at < TRADES_TTL) return hit.value as MarketWalletTrade[];
-    const value = await this.refresh(key, () => this.provider.walletTrades(address.toLowerCase(), chain));
+    if (hit && Date.now() - hit.at < TRADES_TTL) return hit.value as MarketWalletTradePage;
+    const value = await this.refresh(key, async () => {
+      try {
+        return await this.provider.walletTrades(address.toLowerCase(), chain, before);
+      } catch {
+        // Unknown, not finished: the client keeps walking back on the next open.
+        return { trades: [], complete: false } as MarketWalletTradePage;
+      }
+    });
     this.remember(key, value, Date.now());
     return value;
   }
   /**
-   * One wallet's plain transfers on one chain (native + ERC-20). A transfer is
-   * not a trade, so it is read from the chain index instead of the DEX feed.
-   * `before` walks backwards through the address's past; the caller stores what
-   * it gets, so a long history is filled over several opens. Failures degrade to
-   * an empty page: a bot-challenged explorer must not break the coin screen.
+   * One wallet's plain token transfers on one chain, from the onchain index.
+   * A transfer is not a trade, so it is read from the transfers feed instead of
+   * the DEX one. `before` walks backwards through the address's past; the
+   * caller stores what it gets, so a long history is filled over several opens.
+   * Failures degrade to an empty page: an unavailable index must not break the
+   * coin screen.
    */
   async walletTransfers(address: string, chain: string, before?: number): Promise<MarketWalletTransferPage> {
     if (!this.transfers.chains.includes(chain)) return { transfers: [], complete: true };

@@ -86,14 +86,23 @@ export function activityRefs(chains: Chain[]): string[] {
   return refs.length ? refs : known;
 }
 
-/** DEX trades of one wallet on one chain, cached 60s. */
-export async function readTrades(address: string, chain: string): Promise<CoinTrade[]> {
-  return cachedRead(`evm.trades:${chain}:${address}`, { ttlMs: 60_000, tier: "device", staleOnError: true }, async () => {
-    const res = await fetch(`${API_BASE_URL}/v1/market/wallets/${encodeURIComponent(address)}/trades?chain=${chain}`, { signal: AbortSignal.timeout(12_000) });
-    if (!res.ok) throw new Error(`Trades HTTP ${res.status}`);
-    const json = (await res.json()) as { trades?: ApiTrade[] };
-    return Array.isArray(json.trades) ? expand(json.trades) : [];
-  });
+/** DEX trades of one wallet on one chain, cached 60s (`before` walks back). */
+export async function readTradePage(
+  address: string,
+  chain: string,
+  before?: number,
+): Promise<{ rows: CoinTrade[]; complete: boolean }> {
+  return cachedRead(
+    `evm.trades:${chain}:${address}:${before ?? 0}`,
+    { ttlMs: 60_000, tier: "device", staleOnError: true },
+    async () => {
+      const query = `chain=${chain}${before ? `&before=${before}` : ""}`;
+      const res = await fetch(`${API_BASE_URL}/v1/market/wallets/${encodeURIComponent(address)}/trades?${query}`, { signal: AbortSignal.timeout(12_000) });
+      if (!res.ok) throw new Error(`Trades HTTP ${res.status}`);
+      const json = (await res.json()) as { trades?: ApiTrade[]; complete?: boolean };
+      return { rows: Array.isArray(json.trades) ? expand(json.trades) : [], complete: json.complete !== false };
+    },
+  );
 }
 
 /** Coin detail filter: this coin only, newest first. */
@@ -101,7 +110,7 @@ export function tradesOfCoin(trades: CoinTrade[], coinKey: string): CoinTrade[] 
   return trades.filter((t) => t.asset === coinKey).sort((a, b) => b.at - a.at);
 }
 
-/** Chains the API answers transfers for (onchain index, chain index for the gas coin). */
+/** Chains the API answers transfers for (CoinGecko Onchain token movements). */
 export const TRANSFER_CHAINS = INDEXED_EVM_CHAINS;
 
 export interface ApiTransfer {
@@ -110,9 +119,9 @@ export interface ApiTransfer {
   txHash: string;
   at: string;
   direction: "in" | "out";
-  /** ERC-20 contract; null when the gas coin moved. */
-  token: string | null;
-  symbol: string | null;
+  /** ERC-20 / SPL contract; the gas coin never appears in this feed. */
+  token: string;
+  symbol: string;
   /** Base units. */
   amount: string;
   decimals: number;
@@ -171,7 +180,7 @@ export function expandTransfers(rows: ApiTransfer[]): CoinTransfer[] {
       at,
       chain: t.chain,
       direction: t.direction,
-      asset: t.token ? `evm:${t.token.toLowerCase()}` : nativeCoinId(t.chain),
+      asset: `evm:${t.token.toLowerCase()}`,
       amount: toUnits(t.amount, t.decimals),
       txHash: t.txHash,
     }];
@@ -186,17 +195,21 @@ export function transfersOfCoin(rows: CoinTransfer[], coinKey: string): CoinTran
 /** Everything saved for one wallet on one chain. */
 export interface SavedActivity {
   trades: CoinTrade[];
+  /** False = older trades for this wallet are still unread. */
+  tradesComplete: boolean;
   transfers: CoinTransfer[];
   /** False = older transfers for this wallet are still unread. */
   complete: boolean;
 }
 
-const STORAGE_VERSION = 1;
+// v2 drops rows written while a chain index was still a transfer source: the
+// feed is token movements only now, so a stored gas-coin row must not survive.
+const STORAGE_VERSION = 2;
 /** Cap per token, not per wallet: 1000 buys and 1000 sells (transfers: 1000). */
 const MAX_PER_TOKEN = 1000;
 /** One key still has to fit the ~5MB local quota; tokens share it. */
 const MAX_BYTES = 2_500_000;
-const EMPTY: SavedActivity = { trades: [], transfers: [], complete: true };
+const EMPTY: SavedActivity = { trades: [], tradesComplete: false, transfers: [], complete: true };
 const storageKey = (chain: string, address: string): string =>
   `pid_evm_activity:v${STORAGE_VERSION}:${chain}:${address.toLowerCase()}`;
 
@@ -212,6 +225,8 @@ export function loadActivity(chain: string, address: string): SavedActivity {
     const parsed = JSON.parse(raw) as Partial<SavedActivity>;
     return {
       trades: Array.isArray(parsed.trades) ? parsed.trades : [],
+      // Missing flag = unknown past, so the next sync walks one window back.
+      tradesComplete: parsed.tradesComplete === true,
       transfers: Array.isArray(parsed.transfers) ? parsed.transfers : [],
       complete: parsed.complete !== false,
     };
@@ -226,12 +241,13 @@ export function saveActivity(chain: string, address: string, value: SavedActivit
   let trades = trimPerToken(value.trades, (r) => `${r.asset}:${r.side}`);
   let transfers = trimPerToken(value.transfers, (r) => r.asset);
   const half = <T>(rows: T[]): T[] => rows.slice(0, Math.ceil(rows.length / 2));
-  let json = JSON.stringify({ trades, transfers, complete: value.complete });
+  const persisted = (): string => JSON.stringify({ trades, tradesComplete: value.tradesComplete, transfers, complete: value.complete });
+  let json = persisted();
   // Every token shares one key, so many of them can still outgrow the quota.
   for (let guard = 0; json.length > MAX_BYTES && guard < 10 && trades.length + transfers.length > 0; guard++) {
     trades = half(trades);
     transfers = half(transfers);
-    json = JSON.stringify({ trades, transfers, complete: value.complete });
+    json = persisted();
   }
   try {
     globalThis.localStorage?.setItem(storageKey(chain, address), json);
@@ -267,17 +283,20 @@ const trimPerToken = <T>(rows: T[], bucket: (row: T) => string): T[] => {
  */
 export async function syncActivity(address: string, chain: string): Promise<SavedActivity> {
   const saved = loadActivity(chain, address);
-  const before = saved.complete ? undefined : saved.transfers[saved.transfers.length - 1]?.at;
+  // Each feed walks its own past: a finished feed reads only its newest page.
+  const tradeBefore = saved.tradesComplete ? undefined : saved.trades[saved.trades.length - 1]?.at;
+  const transferBefore = saved.complete ? undefined : saved.transfers[saved.transfers.length - 1]?.at;
   // A chain neither feed indexes has no page to read: do not ask for one.
   const indexed = (TRANSFER_CHAINS as readonly string[]).includes(chain);
-  const [rows, page] = await Promise.all([
-    readTrades(address, chain).catch(() => [] as CoinTrade[]),
-    indexed ? readTransferPage(address, chain, before).catch(() => null) : Promise.resolve(null),
+  const [tradePage, transferPage] = await Promise.all([
+    readTradePage(address, chain, tradeBefore).catch(() => null),
+    indexed ? readTransferPage(address, chain, transferBefore).catch(() => null) : Promise.resolve(null),
   ]);
   const next: SavedActivity = {
-    trades: mergeRows(saved.trades, rows),
-    transfers: mergeRows(saved.transfers, page?.rows ?? []),
-    complete: page ? page.complete : saved.complete,
+    trades: mergeRows(saved.trades, tradePage?.rows ?? []),
+    tradesComplete: tradePage ? tradePage.complete : saved.tradesComplete,
+    transfers: mergeRows(saved.transfers, transferPage?.rows ?? []),
+    complete: transferPage ? transferPage.complete : saved.complete,
   };
   saveActivity(chain, address, next);
   return next;

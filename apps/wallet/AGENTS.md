@@ -154,7 +154,7 @@ rg -n "min-h-dvh|min-h-screen|100dvh|100vh|border-l\b|border-r\b" \
 rg -n 'SectionHead className="[^"]*\bpt-([6-9]|[1-9][0-9])' $W/src/pages && exit 1
 # market provider ids/hosts/keys live on the API: clients read /v1/market/*
 # and the logo proxy only (CI runs the same guard across the client packages).
-rg -n "api\.coingecko\.com|api\.geckoterminal\.com|coin-images\.coingecko\.com" $W/src && exit 1
+rg -n "api\.coingecko\.com|pro-api\.coingecko\.com|blockscout\.com|coin-images\.coingecko\.com" $W/src && exit 1
 ```
 
 ## Execute gate (unknown-target disclosure)

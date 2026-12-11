@@ -3,7 +3,7 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import {
-  activityRefs, coinIdLabel, coinIdOf, expandTransfers, loadActivity, readTrades,
+  activityRefs, coinIdLabel, coinIdOf, expandTransfers, loadActivity, readTradePage,
   readTransferPage, saveActivity, syncActivity, tradesOfCoin, transfersOfCoin,
 } from "../src/shared/data/evmActivity.ts";
 
@@ -14,10 +14,11 @@ const apiTrade = {
   toToken: "0x07b3d902783c3c12b077508c3b5c00113d1291d0", toAmount: "500",
   valueUsd: 380,
 };
+// A transfer is a token movement: the gas coin never appears in this feed.
 const apiTransfer = (over = {}) => ({
-  id: "native:0xaa", chain: "8453", txHash: "0xaa", at: "2025-12-23T12:49:11Z",
-  direction: "in", token: null, symbol: null, amount: "1498324411609971", decimals: 18,
-  counterparty: "0x5babe600", ...over,
+  id: "token:0xaa:0xdac1:1", chain: "8453", txHash: "0xaa", at: "2025-12-23T12:49:11Z",
+  direction: "in", token: "0xdAC17F958D2ee523a2206206994597C13D831ec7", symbol: "USDT",
+  amount: "1500000", decimals: 6, counterparty: "0x5babe600", ...over,
 });
 
 let originalFetch;
@@ -48,8 +49,10 @@ describe("evm activity", () => {
   });
 
   it("expands one trade into a buy and a sell row, price kept, newest first", async () => {
-    globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ trades: [apiTrade] }) });
-    const rows = await readTrades("0x11111111111111111111111111111111111111aa", "8453");
+    globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => ({ trades: [apiTrade], complete: false }) });
+    const page = await readTradePage("0x11111111111111111111111111111111111111aa", "8453");
+    assert.equal(page.complete, false);
+    const rows = page.rows;
     assert.equal(rows.length, 2);
     const eth = tradesOfCoin(rows, "evm:ethereum");
     assert.equal(eth.length, 1);
@@ -75,25 +78,24 @@ describe("evm activity", () => {
         status: 200,
         json: async () => ({ transfers: [
           apiTransfer(),
-          apiTransfer({ id: "token:0xbb:0xdac1:3", txHash: "0xbb", at: "2025-12-03T03:27:11Z", direction: "out", token: "0xdAC17F958D2ee523a2206206994597C13D831ec7", symbol: "USDT", amount: "38817289", decimals: 6 }),
-          apiTransfer({ id: "native:0xcc", txHash: "0xcc", at: "not-a-date" }),
+          apiTransfer({ id: "token:0xbb:0xdac1:3", txHash: "0xbb", at: "2025-12-03T03:27:11Z", direction: "out", amount: "38817289" }),
+          apiTransfer({ id: "token:0xcc:0xdac1:4", txHash: "0xcc", at: "not-a-date" }),
         ], complete: false }),
       };
     };
     const page = await readTransferPage("0x22222222222222222222222222222222222222cd", "8453");
     assert.equal(page.complete, false);
-    const eth = transfersOfCoin(page.rows, "evm:ethereum");
-    assert.deepEqual(eth.map((t) => [t.direction, t.amount]), [["in", "0.001498324411609971"]]);
     const usdt = transfersOfCoin(page.rows, "evm:0xdac17f958d2ee523a2206206994597c13d831ec7");
-    assert.deepEqual(usdt.map((t) => [t.direction, t.amount]), [["out", "38.817289"]]);
+    // Newest first, and the row without a parseable timestamp is dropped.
+    assert.deepEqual(usdt.map((t) => [t.direction, t.amount]), [["in", "1.5"], ["out", "38.817289"]]);
     assert.match(calls[0], /\/v1\/market\/wallets\/0x[0-9a-f]+\/transfers\?chain=8453$/);
   });
 
   it("formats raw base units without floating point loss", () => {
     const rows = expandTransfers([
-      apiTransfer({ id: "a", amount: "1000000000000000000" }),
-      apiTransfer({ id: "b", amount: "123456789012345678901" }),
-      apiTransfer({ id: "c", amount: "0" }),
+      apiTransfer({ id: "a", amount: "1000000000000000000", decimals: 18 }),
+      apiTransfer({ id: "b", amount: "123456789012345678901", decimals: 18 }),
+      apiTransfer({ id: "c", amount: "0", decimals: 18 }),
     ]);
     assert.deepEqual(rows.map((r) => r.amount), ["1", "123.456789012345678901", "0"]);
   });
@@ -103,7 +105,7 @@ describe("evm activity", () => {
     const urls = [];
     globalThis.fetch = async (url) => {
       urls.push(String(url));
-      if (String(url).includes("/trades")) return { ok: true, status: 200, json: async () => ({ trades: [apiTrade] }) };
+      if (String(url).includes("/trades")) return { ok: true, status: 200, json: async () => ({ trades: [apiTrade], complete: true }) };
       // Newest page says there is older history left.
       return { ok: true, status: 200, json: async () => ({
         transfers: [apiTransfer({ at: "2026-12-01T00:00:00Z", id: "native:0xnew", txHash: "0xnew" })],
@@ -121,8 +123,9 @@ describe("evm activity", () => {
 
     urls.length = 0;
     const second = await syncActivity(address, "8453");
-    // Incomplete past => it also walked back from the oldest saved row.
+    // Incomplete transfers walk back from the oldest saved row; finished trades do not.
     assert.ok(urls.some((u) => /transfers\?chain=8453&before=\d+$/.test(u)));
+    assert.ok(!urls.some((u) => /trades\?chain=8453&before=/.test(u)));
     assert.equal(second.transfers.length, 1, "the same row is not duplicated");
   });
 
@@ -145,6 +148,7 @@ describe("evm activity", () => {
     ].sort((a, b) => b.at - a.at);
     saveActivity("8453", address, {
       trades,
+      tradesComplete: true,
       transfers: Array.from({ length: 1500 }, (_, i) => transfer(busy, i)),
       complete: true,
     });
@@ -161,7 +165,8 @@ describe("evm activity", () => {
   it("never erases saved rows when a read fails", async () => {
     saveActivity("1", "0x44444444444444444444444444444444444444ab", {
       trades: [],
-      transfers: [{ id: "native:0xold", at: 1, chain: "1", direction: "in", asset: "evm:ethereum", amount: "0.5", txHash: "0xold" }],
+      tradesComplete: true,
+      transfers: [{ id: "0xold", at: 1, chain: "1", direction: "in", asset: "evm:0xdac17f958d2ee523a2206206994597c13d831ec7", amount: "0.5", txHash: "0xold" }],
       complete: true,
     });
     globalThis.fetch = async () => ({ ok: false, status: 503, json: async () => ({}) });

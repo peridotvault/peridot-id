@@ -302,7 +302,7 @@ jobs:
           # Provider ids, hosts and keys live on the API (integrations/market).
           # Wallets and SDKs read /v1/market/* only, so no Pro key can reach a
           # bundle and no client spends its own rate budget on a third party.
-          if rg -n "api\.coingecko\.com|api\.geckoterminal\.com|coin-images\.coingecko\.com" \
+          if rg -n "api\.coingecko\.com|pro-api\.coingecko\.com|blockscout\.com|coin-images\.coingecko\.com" \
             apps/wallet/src apps/dashboard/src packages/sdk-js/src packages/core/src packages/solana/src; then
             echo "::error::direct market provider or CDN call in a client — go through /v1/market/* and the logo proxy"
             exit 1

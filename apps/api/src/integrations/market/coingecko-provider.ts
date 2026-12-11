@@ -1,6 +1,6 @@
 import { Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import type { MarketProvider, ProviderQuote, ProviderTrade } from "./market-provider";
+import { newestActiveWindow, PRO_HOST, WINDOW_STEP_MS, type MarketProvider, type ProviderQuote, type ProviderTrade, type ProviderTradePage } from "./market-provider";
 
 const COINS: Record<string, string> = { "coin:sol": "solana", "coin:usdc": "usd-coin", "coin:eth": "ethereum", "coin:bnb": "binancecoin", "coin:mon": "monad" };
 /**
@@ -12,8 +12,10 @@ export const TRADE_NETWORKS: Record<string, string> = { "1": "eth", "56": "bsc",
 export const tradeNetwork = (chain: string): string | null => TRADE_NETWORKS[chain] ?? null;
 const number = (v: unknown): number | undefined => v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? undefined : Number(v);
 
-const PRO_HOST = "https://pro-api.coingecko.com/api/v3";
 const DAY = 86_400_000;
+/** Trades per page; two pages cover a busy 30-day window, the rest waits. */
+const TRADES_PER_PAGE = 50;
+const TRADES_PAGES = 2;
 /** SPL mint, or chain + contract: an asset the onchain index charts. */
 const MINT = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const CONTRACT = /^0x[0-9a-fA-F]{40}$/;
@@ -45,7 +47,7 @@ export class CoinGeckoProvider implements MarketProvider {
   private retryAt = 0;
   constructor(private readonly config: ConfigService) {}
 
-  private async json(url: string, cg = true): Promise<any> {
+  private async json(url: string, cg = true, headers: Record<string, string> = {}): Promise<any> {
     if (Date.now() < this.retryAt) throw new Error("Market provider cooling down");
     if (this.active >= 3) {
       if (this.waiters.length >= 60) throw new Error("Market provider busy");
@@ -54,7 +56,7 @@ export class CoinGeckoProvider implements MarketProvider {
     try {
       if (Date.now() < this.retryAt) throw new Error("Market provider cooling down");
       const key = this.config.get<string>("COINGECKO_DEMO_API_KEY");
-      const res = await fetch(url, { signal: AbortSignal.timeout(8000), headers: cg && key ? { "x-cg-demo-api-key": key } : {} });
+      const res = await fetch(url, { signal: AbortSignal.timeout(8000), headers: { ...(cg && key ? { "x-cg-demo-api-key": key } : {}), ...headers } });
       if (res.status === 429) {
         const seconds = Number(res.headers.get("retry-after"));
         this.retryAt = Date.now() + (Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 300) : 60) * 1000;
@@ -81,14 +83,22 @@ export class CoinGeckoProvider implements MarketProvider {
         result.push({ asset, priceUsd: usd, priceIdr: number(q.idr), marketCapUsd: number(q.usd_market_cap), volumeUsd24h: number(q.usd_24h_vol), source: this.name, observedAt: observedAt ? observedAt * 1000 : Date.now(), stale: false });
       }
     }
+    // SPL mints: the same onchain index that prices ERC-20 holdings, so one
+    // provider answers every token (no second host, no second rate budget).
     if (mints.length) {
-      const json = await this.json(`https://api.geckoterminal.com/api/v2/networks/solana/tokens/multi/${mints.map((a) => a.slice(7)).join(",")}`, false);
+      const key = this.config.get<string>("COINGECKO_PRO_API_KEY");
+      if (!key) throw new Error("CoinGecko Onchain is not configured");
+      const json = await this.json(
+        `${PRO_HOST}/onchain/networks/solana/tokens/multi/${mints.map((a) => a.slice(7)).join(",")}`,
+        false,
+        { "x-cg-pro-api-key": key },
+      );
       if (!Array.isArray(json?.data)) throw new Error("Invalid market response");
       for (const item of json.data) {
         const a = item?.attributes;
         const usd = number(a?.price_usd);
         if (!a || usd === undefined || usd <= 0 || !mints.includes(`solana:${a.address}`)) continue;
-        result.push({ asset: `solana:${a.address}`, address: a.address, priceUsd: usd, name: typeof a.name === "string" ? a.name : undefined, symbol: typeof a.symbol === "string" ? a.symbol : undefined, image: typeof a.image_url === "string" ? a.image_url : undefined, marketCapUsd: number(a.market_cap_usd), fdvUsd: number(a.fdv_usd), volumeUsd24h: number(a.volume_usd?.h24), liquidityUsd: number(a.total_reserve_in_usd), marketIndexed: true, source: "geckoterminal", observedAt: Date.now(), stale: false });
+        result.push({ asset: `solana:${a.address}`, address: a.address, priceUsd: usd, name: typeof a.name === "string" ? a.name : undefined, symbol: typeof a.symbol === "string" ? a.symbol : undefined, image: typeof a.image_url === "string" ? a.image_url : undefined, marketCapUsd: number(a.market_cap_usd), fdvUsd: number(a.fdv_usd), volumeUsd24h: number(a.volume_usd?.h24), liquidityUsd: number(a.total_reserve_in_usd), marketIndexed: true, source: "coingecko-onchain", observedAt: Date.now(), stale: false });
       }
     }
     return result;
@@ -96,39 +106,68 @@ export class CoinGeckoProvider implements MarketProvider {
   /**
    * Wallet trade history (CoinGecko Onchain, Pro host). DEX swaps only: a plain
    * transfer or a CEX withdrawal is not a trade and never appears here.
+   *
+   * The endpoint answers an explicit window only (max 30 days, `from` and `to`
+   * together; without them, the last 7 days), so a dormant wallet needs a walk:
+   * 30-day windows newest first, `before` (the client's oldest stored trade)
+   * anchoring the next step back. An empty lookback is the finished past.
    */
-  async walletTrades(address: string, chain: string): Promise<ProviderTrade[]> {
+  async walletTrades(address: string, chain: string, before?: number): Promise<ProviderTradePage> {
     const network = tradeNetwork(chain);
-    if (!network) return [];
+    if (!network) return { trades: [], complete: true };
+    const who = address.toLowerCase();
+    const ceiling = before && before > 0 ? before : Date.now();
+    const end = await newestActiveWindow(async (windowEnd) => {
+      const probe = await this.tradePage(network, who, windowEnd - WINDOW_STEP_MS, windowEnd, 1, null);
+      return probe.rows.length > 0;
+    }, ceiling);
+    if (end === null) return { trades: [], complete: true };
+    const trades: ProviderTrade[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < TRADES_PAGES; page++) {
+      const read = await this.tradePage(network, who, end - WINDOW_STEP_MS, end, TRADES_PER_PAGE, cursor);
+      for (const row of read.rows) {
+        const a = row?.attributes;
+        if (!a || (a.kind !== "buy" && a.kind !== "sell")) continue;
+        const at = typeof a.block_timestamp === "string" ? a.block_timestamp : null;
+        if (!at || typeof a.tx_hash !== "string") continue;
+        trades.push({
+          id: String(row.id ?? `${a.tx_hash}:${a.kind}`),
+          chain,
+          txHash: a.tx_hash,
+          at,
+          kind: a.kind,
+          fromToken: String(a.from_token_address ?? "").toLowerCase(),
+          fromAmount: String(a.from_token_amount ?? ""),
+          toToken: String(a.to_token_address ?? "").toLowerCase(),
+          toAmount: String(a.to_token_amount ?? ""),
+          valueUsd: number(a.volume_in_usd) ?? null,
+        });
+      }
+      cursor = read.cursor;
+      if (!cursor) break;
+    }
+    // Rows found: the past is not finished, the next open steps one window back.
+    return { trades, complete: false };
+  }
+  /** One page of trades inside one window; a quiet window reads as empty. */
+  private async tradePage(network: string, address: string, from: number, to: number, perPage: number, cursor: string | null): Promise<{ rows: any[]; cursor: string | null }> {
     const key = this.config.get<string>("COINGECKO_PRO_API_KEY");
     if (!key) throw new Error("CoinGecko Onchain is not configured");
-    const res = await fetch(
-      `https://pro-api.coingecko.com/api/v3/onchain/networks/${network}/wallets/${encodeURIComponent(address)}/trades?per_page=50`,
-      { signal: AbortSignal.timeout(8000), headers: { "x-cg-pro-api-key": key } },
-    );
+    const query = new URLSearchParams({
+      per_page: String(perPage),
+      from: String(Math.max(0, Math.floor(from / 1000))),
+      to: String(Math.floor(to / 1000)),
+    });
+    if (cursor) query.set("cursor", cursor);
+    const res = await fetch(`${PRO_HOST}/onchain/networks/${network}/wallets/${encodeURIComponent(address)}/trades?${query}`, {
+      signal: AbortSignal.timeout(8000),
+      headers: { "x-cg-pro-api-key": key },
+    });
     if (!res.ok) throw new Error(`Onchain provider HTTP ${res.status}`);
     const json = await res.json();
-    const rows = Array.isArray(json?.data) ? json.data : [];
-    const trades: ProviderTrade[] = [];
-    for (const row of rows) {
-      const a = row?.attributes;
-      if (!a || (a.kind !== "buy" && a.kind !== "sell")) continue;
-      const at = typeof a.block_timestamp === "string" ? a.block_timestamp : null;
-      if (!at || typeof a.tx_hash !== "string") continue;
-      trades.push({
-        id: String(row.id ?? `${a.tx_hash}:${a.kind}`),
-        chain,
-        txHash: a.tx_hash,
-        at,
-        kind: a.kind,
-        fromToken: String(a.from_token_address ?? "").toLowerCase(),
-        fromAmount: String(a.from_token_amount ?? ""),
-        toToken: String(a.to_token_address ?? "").toLowerCase(),
-        toAmount: String(a.to_token_amount ?? ""),
-        valueUsd: number(a.volume_in_usd) ?? null,
-      });
-    }
-    return trades;
+    const next = json?.meta?.next_cursor;
+    return { rows: Array.isArray(json?.data) ? json.data : [], cursor: typeof next === "string" && next ? next : null };
   }
   async history(asset: string, from: number, to: number): Promise<[number, number][]> {
     if (!COINS[asset]) return this.onchainHistory(asset, from, to);

@@ -17,7 +17,7 @@ export class MarketController {
   @Get("wallets/:address/trades")
   @Throttle({ default: { limit: 30, ttl: 60000 } })
   async walletTrades(@Param() params: MarketWalletParams, @Query() query: MarketWalletTradesQuery) {
-    return { trades: await this.market.walletTrades(params.address, query.chain) };
+    return this.market.walletTrades(params.address, query.chain, query.before);
   }
   // Plain transfers (deposits, withdrawals) next to the DEX trades — a transfer
   // is not a buy or a sell, so it must not come out of the trade feed.
