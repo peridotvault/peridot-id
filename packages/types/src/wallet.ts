@@ -53,7 +53,7 @@ export interface IntentCreate {
 export interface WalletTransaction {
   id: string;
   intentId: string | null;
-  type: "DEPOSIT" | "WITHDRAW" | "ACTIVATION" | null;
+  type: "DEPOSIT" | "WITHDRAW" | "ACTIVATION" | "TRADE" | null;
   amount: string | null;
   asset: string | null;
   direction: "in" | "out" | null;
@@ -64,6 +64,17 @@ export interface WalletTransaction {
   status: "prepared" | "submitted" | "confirmed" | "failed";
   createdAt: string;
   confirmedAt: string | null;
+  /**
+   * Present on a TRADE row only: the asset that paid for (or was received for)
+   * this leg in the same transaction, read from the balance deltas. The chain
+   * proves the pair, never a price — the wallet shows no cost or profit.
+   */
+  trade?: {
+    asset: string;
+    /** Base-unit decimal string. */
+    amount: string;
+    decimals: number;
+  };
   /**
    * Settled fee split for this transaction (ANT-748, parent ANT-743 pure 50%).
    * Present when the recorder knew the legs (this-device sends, or a backend

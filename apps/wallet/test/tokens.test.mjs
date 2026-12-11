@@ -5,7 +5,7 @@
 // Run: `node --test test/` from apps/wallet.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { buildCoins, coinSlug, contractOf, shortMint, SOL_COIN_KEY } from "../src/feat/chain/utils/coins.ts";
+import { buildCoins, coinSlug, contractOf, historyAsset, shortMint, isSpamToken, largestCoins, SPAM_MARKET_USD, SPAM_VOLUME_USD, SOL_COIN_KEY } from "../src/feat/chain/utils/coins.ts";
 
 const USDC_DEV = "4zMMC6tc2RJf5zkCBqsqJ5mTcgnEHXUsdt8E3uBcps15";
 const UNKNOWN = "11111111111111111111111111111112";
@@ -123,6 +123,75 @@ describe("buildCoins", () => {
       assert.equal(coinSlug(SOL_COIN_KEY), "sol");
       assert.equal(coinSlug("solana:EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"), "epjfwdd5aufqssqem2qn1xzybapc8g4weggkzwytdt1v");
     });
+  });
+});
+
+describe("spam tokens", () => {
+  it("leaves a contract token out when the indexed market shows no market behind it", () => {
+    const spam = "So11111111111111111111111111111111111111113";
+    const legit = "So11111111111111111111111111111111111111114";
+    const market = new Map([
+      // Airdrop: no coin id, no cap, no volume, no pool.
+      [spam, { symbol: "SPAM", priceUsd: 0.0001, marketIndexed: true, marketCapUsd: 0, volumeUsd24h: 0, liquidityUsd: 0 }],
+      // Deep pool, no CoinGecko coin id: still a coin worth a row.
+      [legit, { symbol: "AAV", priceUsd: 657, marketIndexed: true, volumeUsd24h: 0, liquidityUsd: 25_000 }],
+    ]);
+    const coins = buildCoins(
+      [
+        sol(1),
+        holding({ mint: spam, amount: "50", decimals: 0, symbol: "SPAM" }),
+        holding({ mint: legit, amount: "1000000000000000000", decimals: 18, symbol: "AAV" }),
+        // Verified coin: kept no matter how small the balance is (USDC under $1).
+        holding({ coinKey: `solana:${USDC_DEV}`, mint: USDC_DEV, amount: "500000", decimals: 6, symbol: "USDC" }),
+        // No market data at all is unknown, not spam.
+        holding({ mint: UNKNOWN, amount: "5", decimals: 0, symbol: "NEW" }),
+      ],
+      new Map([...market, [USDC_DEV, { symbol: "USDC", priceUsd: 1, marketIndexed: true, verified: true, marketCapUsd: 3e10, volumeUsd24h: 1e9 }]]),
+    );
+    assert.deepEqual(coins.map((c) => c.symbol), ["SOL", "AAV", "USDC", "NEW"]);
+  });
+
+  it("keeps natives, pinned rows and unindexed tokens out of the spam rule", () => {
+    const spamQuote = { marketIndexed: true, marketCapUsd: 0, volumeUsd24h: 0, liquidityUsd: 0 };
+    assert.equal(isSpamToken(SOL_COIN_KEY, false, spamQuote), false, "native coins are never spam");
+    assert.equal(isSpamToken("solana:spam", true, spamQuote), false, "pinned registry rows are never spam");
+    assert.equal(isSpamToken("solana:new", false, undefined), false, "no market data means unknown");
+    assert.equal(isSpamToken("solana:new", false, { marketIndexed: true, liquidityUsd: SPAM_MARKET_USD }), false, "a real pool passes");
+    assert.equal(isSpamToken("solana:new", false, { marketIndexed: true, liquidityUsd: 2400, volumeUsd24h: 0.13 }), true, "dust trades are not a market");
+    assert.equal(isSpamToken("solana:new", false, { marketIndexed: true, liquidityUsd: 2400, volumeUsd24h: SPAM_VOLUME_USD }), false, "real volume passes");
+    assert.equal(isSpamToken("solana:new", false, { marketIndexed: true, marketCapUsd: SPAM_MARKET_USD }), false, "a real market cap passes");
+    assert.equal(isSpamToken("solana:new", false, spamQuote), true);
+  });
+});
+
+describe("historyAsset", () => {
+  it("charts natives by coin id and held tokens by their onchain asset", () => {
+    const contract = "0x2f8a339b5889ffac4c5a956787cda593b3c36867";
+    const coins = buildCoins([
+      sol(1_000_000_000),
+      holding({ coinKey: `solana:${USDC_DEV}`, mint: USDC_DEV, amount: "1", symbol: "USDC" }),
+      // ERC-20 leg: the mint carries the chain the chart index needs.
+      holding({ coinKey: `evm:${contract}`, mint: `eip155:56:${contract}`, chain: "BNB Chain", amount: "1", decimals: 18, symbol: "CMC20" }),
+      holding({ coinKey: "evm:ethereum", mint: "eip155:1", chain: "Ethereum", amount: "1", decimals: 18, symbol: "ETH" }),
+    ]);
+    const byKey = new Map(coins.map((c) => [c.key, c]));
+    assert.equal(historyAsset(byKey.get(SOL_COIN_KEY)), "solana");
+    assert.equal(historyAsset(byKey.get(`solana:${USDC_DEV}`)), `solana:${USDC_DEV}`);
+    assert.equal(historyAsset(byKey.get(`evm:${contract}`)), `eip155:56:${contract}`);
+    assert.equal(historyAsset(byKey.get("evm:ethereum")), "ethereum");
+  });
+});
+
+describe("largestCoins", () => {
+  it("keeps the biggest rows and drops the rest", () => {
+    const coins = [
+      { key: "a", raw: "1", decimals: 0, priceUsd: 5 },
+      { key: "b", raw: "1", decimals: 0 }, // unpriced rows rank last
+      { key: "c", raw: "2000", decimals: 3, priceUsd: 100 },
+      { key: "d", raw: "1", decimals: 0, priceUsd: 7 },
+    ];
+    assert.deepEqual(largestCoins(coins, 2).map((c) => c.key), ["c", "d"]);
+    assert.deepEqual(largestCoins(coins, 10).map((c) => c.key), ["c", "d", "a", "b"]);
   });
 });
 

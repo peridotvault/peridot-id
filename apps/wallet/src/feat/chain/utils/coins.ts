@@ -32,6 +32,8 @@ export interface AssetHolding {
 /** A single chain + provider leg inside a coin row. */
 export interface CoinHolding {
   key: string;
+  /** Chain-qualified mint of this leg (`eip155:56:0x…`, an SPL mint, `solana:SOL`). */
+  mint: string;
   provider: string;
   providerImage?: string;
   chain: string;
@@ -92,7 +94,50 @@ export function coinSlug(key: string): string {
 /** CoinGecko id behind a coin group (SOL and EVM natives only; SPL has none). */
 export function historyId(coinKey: string): string | null {
   if (coinKey === SOL_COIN_KEY) return "solana";
-  return coinKey.startsWith("evm:") ? coinKey.slice(4) : null;
+  const id = coinKey.startsWith("evm:") ? coinKey.slice(4) : null;
+  // An ERC-20 key is a contract, not a CoinGecko id: asking for its chart would
+  // only produce a failed market read.
+  return id && !id.startsWith("0x") ? id : null;
+}
+
+/**
+ * Asset whose price series charts this row: the coin id for a native coin, and
+ * the onchain index asset for a held token (`solana:<mint>`,
+ * `eip155:<chain>:<contract>`). Null when nothing prices it over time.
+ */
+export function historyAsset(coin: Coin): string | null {
+  const native = historyId(coin.key);
+  if (native !== null) return native;
+  if (coin.key.startsWith("solana:")) return coin.key;
+  // An ERC-20 row merges the same contract across chains; the first leg's chain
+  // charts it (a token held on two chains charts from the first one).
+  const mint = coin.holdings[0]?.mint ?? "";
+  return /^eip155:\d+:.+$/.test(mint) ? mint : null;
+}
+
+/**
+ * A spam drop has no real market behind it: no CoinGecko coin id, no market cap,
+ * no pool worth $10k and no 24h volume worth $100. Any ONE of those being real
+ * keeps the token (a token can be legitimate before a market cap exists).
+ */
+export const SPAM_MARKET_USD = 10_000;
+export const SPAM_VOLUME_USD = 100;
+
+/**
+ * Airdrop/scam contract token: the market index knows the token but reports
+ * nothing that backs the balance. Native coins and pinned registry rows are
+ * never spam, and a token with no market data at all is unknown — listed, not
+ * hidden.
+ */
+export function isSpamToken(coinKey: string, pinned: boolean | undefined, quote?: TokenMarket): boolean {
+  // `historyId` is null exactly for contract tokens (ERC-20 / SPL).
+  if (pinned || historyId(coinKey) !== null) return false;
+  if (!quote?.marketIndexed) return false;
+  if (quote.verified) return false;
+  if ((quote.marketCapUsd ?? 0) >= SPAM_MARKET_USD) return false;
+  if ((quote.liquidityUsd ?? 0) >= SPAM_MARKET_USD) return false;
+  if ((quote.volumeUsd24h ?? 0) >= SPAM_VOLUME_USD) return false;
+  return true;
 }
 
 export function shortMint(mint: string): string {
@@ -102,6 +147,12 @@ export function shortMint(mint: string): string {
 /** Token contract behind a coin row; null for a native coin (none exists). */
 export function contractOf(coinKey: string): string | null {
   return coinKey.startsWith("solana:") && coinKey !== SOL_COIN_KEY ? coinKey.slice(7) : null;
+}
+
+/** The `limit` biggest rows Home shows: largest USD value first, unpriced last. */
+export function largestCoins(coins: Coin[], limit: number): Coin[] {
+  const usd = (c: Coin) => (c.priceUsd === undefined ? 0 : (Number(c.raw) / 10 ** c.decimals) * c.priceUsd);
+  return [...coins].sort((a, b) => usd(b) - usd(a)).slice(0, limit);
 }
 
 /**
@@ -120,6 +171,9 @@ export function buildCoins(
     // Exception: registry-pinned rows (e.g. USDC) always render as entry points.
     if (h.amount === "0" && !h.pinned) continue;
     const quote = market?.get(h.mint);
+    // A scrub token has no market behind it: leave it out entirely rather than
+    // give it a row (its transfers stay in the history feeds).
+    if (isSpamToken(h.coinKey, h.pinned, quote)) continue;
     // CoinGecko is the primary source for label + logo + price; the curated
     // registry only fills gaps (and still decides visibility).
     const priceUsd =
@@ -146,6 +200,7 @@ export function buildCoins(
     group.totalRaw += BigInt(h.amount);
     group.holdings.push({
       key: `${h.provider}:${h.chain}`,
+      mint: h.mint,
       provider: h.provider,
       providerImage: h.providerImage,
       chain: h.chain,

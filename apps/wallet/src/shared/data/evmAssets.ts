@@ -4,6 +4,7 @@
 // PeridotID program/factory has nothing to do with an external wallet.
 import type { Chain } from "@peridotvault/pid-types";
 import type { TokenBalance } from "@peridotvault/pid-solana";
+import { API_BASE_URL } from "../app/config.ts";
 import { apiLogoUrl } from "../app/logo.ts";
 import { cachedRead } from "./apiCache.ts";
 import { getQuotes, marketAsset } from "./marketApi.ts";
@@ -24,6 +25,16 @@ const PRICE_IDS: Record<string, string> = {
 
 /** Pseudo-mint for a chain's native coin — never collides with a Solana mint. */
 export const nativeMint = (reference: string): string => `eip155:${reference}`;
+
+/** Chains the API covers with a transfer feed: CoinGecko Onchain + chain index. */
+export const INDEXED_EVM_CHAINS = ["1", "56", "8453", "42161"] as const;
+
+/** Chains that can list ERC-20 holdings (CoinGecko prices them, or the index). */
+export const TOKEN_CHAINS = ["1", "56", "8453", "42161"] as const;
+
+/** Pseudo-mint of an ERC-20 holding: chain + contract, so tokens never merge. */
+export const tokenMint = (reference: string, contract: string): string =>
+  `eip155:${reference}:${contract.toLowerCase()}`;
 
 /**
  * Grouping identity of the native coin: ETH on Base and Arbitrum is one coin,
@@ -72,6 +83,26 @@ export interface EvmBalance {
   amount: string;
 }
 
+/** One ERC-20 holding from the chain index (base units), priced when known. */
+export interface EvmTokenBalance {
+  reference: string;
+  /** Contract, lowercase. */
+  contract: string;
+  symbol: string | null;
+  name: string | null;
+  decimals: number;
+  amount: string;
+  priceUsd: number | null;
+  /** Logo URL from the index; null when the token has no indexed image. */
+  image: string | null;
+  /** Market signals the spam test reads (null/false when the index has none). */
+  liquidityUsd: number | null;
+  volumeUsd24h: number | null;
+  marketCapUsd: number | null;
+  verified: boolean;
+  marketIndexed: boolean;
+}
+
 export interface WalletAssets {
   tokens: TokenBalance[];
   market: Map<string, TokenMarket>;
@@ -82,6 +113,7 @@ export function buildEvmRows(
   chains: Chain[],
   balances: EvmBalance[],
   quotes: Record<string, TokenMarket> = {},
+  erc20: EvmTokenBalance[] = [],
 ): WalletAssets {
   const byRef = new Map(balances.map((b) => [b.reference, b.amount]));
   const tokens: TokenBalance[] = [];
@@ -102,6 +134,25 @@ export function buildEvmRows(
       priceUsd: quote?.priceUsd,
       marketCapUsd: quote?.marketCapUsd,
       volumeUsd24h: quote?.volumeUsd24h,
+    });
+  }
+  // ERC-20 holdings: the token's own coin row, priced from the provider when it
+  // indexes the contract (an unpriced row still lists, just without a value).
+  for (const t of erc20) {
+    if (!t.amount || t.amount === "0") continue;
+    const mint = tokenMint(t.reference, t.contract);
+    tokens.push({ mint, amount: t.amount, decimals: t.decimals, account: "" });
+    market.set(mint, {
+      name: t.name ?? t.symbol ?? undefined,
+      symbol: t.symbol ?? undefined,
+      image: t.image ?? undefined,
+      address: t.contract,
+      priceUsd: t.priceUsd ?? undefined,
+      liquidityUsd: t.liquidityUsd ?? undefined,
+      volumeUsd24h: t.volumeUsd24h ?? undefined,
+      marketCapUsd: t.marketCapUsd ?? undefined,
+      verified: t.verified,
+      marketIndexed: t.marketIndexed,
     });
   }
   return { tokens, market };
@@ -129,15 +180,58 @@ async function nativeBalance(rpcUrl: string, address: string): Promise<string | 
   }
 }
 
+/** One page of ERC-20 holdings from the chain index, cached per chain+address. */
+async function tokenBalances(reference: string, address: string): Promise<EvmTokenBalance[]> {
+  const res = await fetch(
+    `${API_BASE_URL}/v1/market/wallets/${encodeURIComponent(address)}/tokens?chain=${reference}`,
+    { signal: AbortSignal.timeout(12_000) },
+  );
+  if (!res.ok) throw new Error(`Tokens HTTP ${res.status}`);
+  const json = (await res.json()) as {
+    tokens?: {
+      token: string; symbol: string | null; name: string | null; decimals: number; amount: string;
+      priceUsd: number | null; image?: string | null; liquidityUsd?: number | null; volumeUsd24h?: number | null;
+      marketCapUsd?: number | null; verified?: boolean; marketIndexed?: boolean;
+    }[];
+  };
+  if (!Array.isArray(json.tokens)) return [];
+  return json.tokens.map((t) => ({
+    reference,
+    contract: t.token.toLowerCase(),
+    symbol: t.symbol,
+    name: t.name,
+    decimals: t.decimals,
+    amount: t.amount,
+    priceUsd: t.priceUsd ?? null,
+    image: t.image ?? null,
+    liquidityUsd: t.liquidityUsd ?? null,
+    volumeUsd24h: t.volumeUsd24h ?? null,
+    marketCapUsd: t.marketCapUsd ?? null,
+    verified: t.verified ?? false,
+    marketIndexed: t.marketIndexed ?? false,
+  }));
+}
+
 /** Native balances of an external EVM wallet across the given registry rows. */
 export async function readEvmWalletAssets(address: string, chains: Chain[]): Promise<WalletAssets> {
   const rows = chains.filter((c) => c.namespace === "eip155" && c.rpcUrls?.[0]);
-  const read = await Promise.all(
-    rows.map(async (c) => {
-      const amount = await cachedRead(`evm.balance:${c.reference}:${address}`, { ttlMs: 10_000, tier: "device", staleOnError: true }, () => nativeBalance(c.rpcUrls[0], address));
-      return amount && amount !== "0" ? { reference: c.reference, amount } : null;
-    }),
-  );
+  const indexed = rows.filter((c) => (TOKEN_CHAINS as readonly string[]).includes(c.reference));
+  const [read, erc20] = await Promise.all([
+    Promise.all(
+      rows.map(async (c) => {
+        const amount = await cachedRead(`evm.balance:${c.reference}:${address}`, { ttlMs: 10_000, tier: "device", staleOnError: true }, () => nativeBalance(c.rpcUrls[0], address));
+        return amount && amount !== "0" ? { reference: c.reference, amount } : null;
+      }),
+    ),
+    // ERC-20 holdings come from the index, not the RPC: a failed read must not
+    // erase the rows the last good read produced.
+    Promise.all(
+      indexed.map((c) =>
+        cachedRead(`evm.tokens:${c.reference}:${address}`, { ttlMs: 60_000, tier: "device", staleOnError: true }, () => tokenBalances(c.reference, address)).catch(() => [] as EvmTokenBalance[]),
+      ),
+    ),
+  ]);
   const held = read.filter((b): b is EvmBalance => b !== null);
-  return buildEvmRows(rows, held, await nativeQuotes(held.map((b) => b.reference)));
+  const tokens = erc20.flat();
+  return buildEvmRows(rows, held, await nativeQuotes(held.map((b) => b.reference)), tokens);
 }

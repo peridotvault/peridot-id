@@ -3,7 +3,7 @@
 import { PublicKey } from "@peridotvault/pid-core";
 import { b64url, b64urlToBytes, buildActivatePayload, buildActivatePayloadV2, buildActivatePayloadV3, buildActivatePayloadV4, buildExecutePayloadV4, buildUpdateAuthorityPayloadV2, buildUpdateAuthorityPayloadV3, buildWithdrawPayload, buildWithdrawPayloadV2, buildWithdrawSolPayloadV4, buildWithdrawTokenPayload, buildWithdrawTokenPayloadV2, buildWithdrawTokenPayloadV4, executeCallHash, pidToSeed32, SolanaAdapter, SolanaRpc } from "@peridotvault/pid-solana";
 import type { NftItem, ParsedTx, PasskeySigner, TokenBalance, TokenInfo, TransactionStatus } from "@peridotvault/pid-solana";
-import type { ApiError, Authority, Chain, ChainAccount, RegistryToken, WalletTransaction } from "@peridotvault/pid-types";
+import type { ApiError, Authority, Chain, ChainAccount, LinkedWallet, RegistryToken, WalletTransaction } from "@peridotvault/pid-types";
 import { FeePayerManager, type SecretStore } from "@peridotvault/pid-core";
 import { LocalHistoryStore, type HistoryStore, type HistorySyncState } from "@peridotvault/pid-core";
 import { CACHE_TTL, cachedRead, invalidateCache, cacheGeneration } from "../internal/cache.js";
@@ -987,13 +987,39 @@ export class PeridotWallet {
     this.historyFlights.set(key, task);
     return task;
   }
+  /**
+   * Solana addresses of every linked external wallet. Best effort: a failed
+   * read leaves history on the smart account instead of failing the sync.
+   */
+  private async linkedSolanaAddresses(): Promise<string[]> {
+    try {
+      const res = await this.api.get<LinkedWallet[]>("/v1/auth/wallet");
+      if (!res.ok || !Array.isArray(res.data)) return [];
+      return (res.data as LinkedWallet[])
+        .filter((w) => w.namespace === "solana" && !!w.address)
+        .map((w) => w.address);
+    } catch {
+      return [];
+    }
+  }
   private async syncHistory(account: string, scope: string, limit: number, epoch: number): Promise<WalletTransaction[]> {
     const cached = (await this.historyStore.get(scope)) ?? [];
     const state: HistorySyncState = (await this.historyStore.getSync?.(scope)) ?? { watchers: {} };
     const next = structuredClone(state);
     const adapter = await this.solana();
     const tokens = await this.tokens().catch(() => []);
-    const watchers = [...new Set([account, ...tokens.map((t) => t.account), ...Object.keys(state.watchers)])];
+    // Every wallet the identity connected, not just its smart account: a buy
+    // on a Phantom address still belongs to the same person's history.
+    const owners = [account, ...(await this.linkedSolanaAddresses()).filter((a) => a !== account)];
+    // Linked wallets' token accounts, so their SPL activity is watched too.
+    const linkedTokens = await parallel(owners.slice(1), 2, async (owner) => {
+      try {
+        return (await adapter.getTokenBalancesOf(owner)).map((t) => t.account);
+      } catch {
+        return [];
+      }
+    });
+    const watchers = [...new Set([...owners, ...tokens.map((t) => t.account), ...linkedTokens.flat(), ...Object.keys(state.watchers)])];
     const signatures = new Set<string>();
     // Each account has independent forward and backward cursors. Closed ATAs remain watched.
     await parallel(watchers, 4, async (address) => {
@@ -1029,7 +1055,9 @@ export class PeridotWallet {
       try {
         const tx = await adapter.parseTransaction(signature);
         if (!tx) { complete = false; return []; }
-        return parseTx(tx, account, this.api.networkMode?.() ?? "mainnet");
+        // Parsed once, matched per owned address (a token owner need not be an
+        // account key, so every owner is considered).
+        return owners.flatMap((owner) => parseTx(tx, owner, this.api.networkMode?.() ?? "mainnet"));
       } catch { complete = false; return []; }
     });
     if (epoch !== cacheGeneration()) throw new Error("Wallet session changed");
@@ -1061,31 +1089,71 @@ export function parseTx(tx: ParsedTx, smartAccount: string, network = "mainnet")
   const ownIdx = tx.accountKeys.findIndex((k) => k === smartAccount);
   const rows: WalletTransaction[] = [];
 
-  if (ownIdx >= 0 && tx.preBalances && tx.postBalances) {
-    const solDelta = (tx.postBalances[ownIdx] ?? 0) - (tx.preBalances[ownIdx] ?? 0);
-    if (solDelta !== 0) {
-      const activated = (tx.logs ?? []).some((l) => l.includes("PeridotEvent::AccountActivated"));
-      rows.push({
-        ...base,
-        id: tx.signature,
-        type: activated ? "ACTIVATION" : solDelta > 0 ? "DEPOSIT" : "WITHDRAW",
-        amount: String(Math.abs(solDelta)),
-        asset: "SOL",
-        direction: solDelta > 0 ? "in" : "out",
-        counterparty: counterpartyOf(tx, smartAccount, solDelta > 0 ? "in" : "out") ?? null,
-      });
-      // SOL and token legs can coexist (e.g. swaps and account creation).
+  const solDelta = ownIdx >= 0 && tx.preBalances && tx.postBalances
+    ? (tx.postBalances[ownIdx] ?? 0) - (tx.preBalances[ownIdx] ?? 0)
+    : 0;
+
+  // Net delta per mint across the smart-account-owned ATAs (+ divisors).
+  const byMint = new Map<string, bigint>();
+  const decimals = new Map<string, number>([["SOL", 9]]);
+  for (const pre of tx.preTokenBalances ?? []) {
+    if (pre.owner === smartAccount) {
+      byMint.set(pre.mint, (byMint.get(pre.mint) ?? 0n) - BigInt(pre.amount));
+      decimals.set(pre.mint, pre.decimals);
+    }
+  }
+  for (const post of tx.postTokenBalances ?? []) {
+    if (post.owner === smartAccount) {
+      byMint.set(post.mint, (byMint.get(post.mint) ?? 0n) + BigInt(post.amount));
+      decimals.set(post.mint, post.decimals);
     }
   }
 
-  // Token-only tx: net deltas per mint across the smart-account-owned ATAs.
-  const byMint = new Map<string, bigint>();
-  for (const pre of tx.preTokenBalances ?? []) {
-    if (pre.owner === smartAccount) byMint.set(pre.mint, (byMint.get(pre.mint) ?? 0n) - BigInt(pre.amount));
+  // Value moved, fee excluded: a wallet that only paid the fee for an inbound
+  // token transfer did not trade anything.
+  const feePaid = tx.accountKeys[0] === smartAccount ? (tx.fee ?? 0) : 0;
+  const legs = [
+    { asset: "SOL", delta: BigInt(solDelta + feePaid) },
+    ...[...byMint].map(([asset, delta]) => ({ asset, delta })),
+  ].filter((leg) => leg.delta !== 0n);
+  const paid = legs.filter((leg) => leg.delta < 0n);
+  const gained = legs.filter((leg) => leg.delta > 0n);
+
+  if (paid.length > 0 && gained.length > 0) {
+    // One transaction moved value both ways: that is a trade. Every gained leg
+    // was bought, every paid leg was sold — both sides matter, because the
+    // token detail of the paying asset must read "Sell" too.
+    // shortcut: the first leg of the opposite side prices the trade (multi-asset payments show one counter), add per-leg pairs when a DEX needs it.
+    const trade = (leg: { asset: string; delta: bigint }, direction: "in" | "out", counter: { asset: string; delta: bigint }) => ({
+      ...base,
+      // Same ids the single-direction rows use, so a re-parse replaces them.
+      id: leg.asset === "SOL" ? tx.signature : `${tx.signature}:${leg.asset}`,
+      type: "TRADE" as const,
+      amount: (leg.delta < 0n ? -leg.delta : leg.delta).toString(),
+      asset: leg.asset,
+      direction,
+      counterparty: counterpartyOf(tx, smartAccount, direction) ?? null,
+      trade: { asset: counter.asset, amount: (counter.delta < 0n ? -counter.delta : counter.delta).toString(), decimals: decimals.get(counter.asset) ?? 0 },
+    });
+    for (const leg of gained) rows.push(trade(leg, "in", paid[0]));
+    for (const leg of paid) rows.push(trade(leg, "out", gained[0]));
+    return rows;
   }
-  for (const post of tx.postTokenBalances ?? []) {
-    if (post.owner === smartAccount) byMint.set(post.mint, (byMint.get(post.mint) ?? 0n) + BigInt(post.amount));
+
+  if (solDelta !== 0) {
+    const activated = (tx.logs ?? []).some((l) => l.includes("PeridotEvent::AccountActivated"));
+    rows.push({
+      ...base,
+      id: tx.signature,
+      type: activated ? "ACTIVATION" : solDelta > 0 ? "DEPOSIT" : "WITHDRAW",
+      amount: String(Math.abs(solDelta)),
+      asset: "SOL",
+      direction: solDelta > 0 ? "in" : "out",
+      counterparty: counterpartyOf(tx, smartAccount, solDelta > 0 ? "in" : "out") ?? null,
+    });
+    // SOL and token legs can coexist (e.g. account creation).
   }
+
   for (const [mint, delta] of byMint) {
     if (delta === 0n) continue;
     rows.push({ ...base, id: `${tx.signature}:${mint}`, type: delta > 0n ? "DEPOSIT" : "WITHDRAW", amount: (delta < 0n ? -delta : delta).toString(), asset: mint, direction: delta > 0n ? "in" : "out", counterparty: null });

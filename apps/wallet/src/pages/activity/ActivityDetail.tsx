@@ -38,7 +38,7 @@ export function ActivityDetail({ tx, onDone }: { tx: WalletTransaction; onDone: 
         <SectionHead className="pt-0 pb-0">
           <PushHeader
             onBack={onDone}
-            title={tx.type === "DEPOSIT" ? "Receive" : tx.type === "WITHDRAW" ? "Send" : tx.type === "ACTIVATION" ? "Activation" : "Transaction"}
+            title={tx.type === "DEPOSIT" ? "Receive" : tx.type === "WITHDRAW" ? "Send" : tx.type === "ACTIVATION" ? "Activation" : tx.type === "TRADE" ? (tx.direction === "out" ? "Sell" : "Buy") : "Transaction"}
           />
         </SectionHead>
       </Section>
@@ -64,6 +64,13 @@ export function ActivityDetail({ tx, onDone }: { tx: WalletTransaction; onDone: 
           <Field label="Amount" value={fmtAmount(tx)} />
           <Field label="Asset" value={tx.asset ?? "—"} />
           <Field label="Counterparty" value={shorten(tx.counterparty)} mono />
+          {tx.trade != null && (
+            <Field
+              label={tx.direction === "out" ? "Received in trade" : "Paid in trade"}
+              value={`${fmtCounter(tx.trade.amount, tx.trade.decimals)} ${tx.trade.asset === "SOL" ? "SOL" : shorten(tx.trade.asset)}`}
+              mono
+            />
+          )}
           <div className="flex flex-col gap-1 px-6 py-3">
             <Label>Fees</Label>
             {tx.fees != null ? (
@@ -106,6 +113,11 @@ function Field({ label, value, mono }: { label: string; value: string; mono?: bo
       <span className={mono ? "select-text font-mono text-sm text-foreground" : "select-text font-sans text-sm text-foreground"}>{value}</span>
     </div>
   );
+}
+
+/** Counter leg of a trade: base units → display units (no symbol, caller adds it). */
+function fmtCounter(baseUnits: string, decimals: number): string {
+  return (Number(baseUnits) / 10 ** decimals).toLocaleString("en-US", { maximumFractionDigits: 6 });
 }
 
 function shorten(v: string | null): string {

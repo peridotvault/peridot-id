@@ -20,6 +20,12 @@ export interface TokenMarket {
   fdvUsd?: number;
   /** USD traded over the last 24h. */
   volumeUsd24h?: number;
+  /** Pool liquidity (USD) behind the price. */
+  liquidityUsd?: number;
+  /** True when the source indexes markets, so missing data means "no market". */
+  marketIndexed?: boolean;
+  /** The source maps this contract to a CoinGecko coin (legitimacy signal). */
+  verified?: boolean;
 }
 
 /** Only requested assets are returned; freshness is tracked independently per mint. */

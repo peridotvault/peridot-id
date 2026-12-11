@@ -1,8 +1,11 @@
 import { pidDb, type PortfolioRow } from "./db.ts";
 import { readBootNetworkMode } from "../app/bootMode.ts";
 const memory = new Map<string, PortfolioRow[]>();
+// Bumping this ignores snapshots recorded under an older value basis: before v2
+// the total counted spam tokens the index prices from fabricated pools.
+const BASIS = "v2";
 export async function portfolioHistory(scope: string, value?: { usd: number; idr: number }): Promise<PortfolioRow[]> {
-  const key = `${readBootNetworkMode()}:${scope}`;
+  const key = `${BASIS}:${readBootNetworkMode()}:${scope}`;
   const at = Math.floor(Date.now() / 300_000) * 300_000;
   let rows = memory.get(key) ?? [];
   if (value && Number.isFinite(value.usd) && Number.isFinite(value.idr) && value.usd >= 0 && value.idr >= 0) {

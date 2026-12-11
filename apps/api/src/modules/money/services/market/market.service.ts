@@ -1,16 +1,24 @@
 import { Inject, Injectable, ServiceUnavailableException } from "@nestjs/common";
+import { TRANSFER_PROVIDER, type TransferProvider } from "../../../../integrations/chain/blockscout-provider";
+import { TOKEN_PROVIDER, type TokenProvider } from "../../../../integrations/chain/token-provider";
 import { MARKET_PROVIDER, type MarketProvider } from "../../../../integrations/market/market-provider";
 import { MarketRepository } from "../../repositories/market/market.repository";
-import type { MarketHistory, MarketQuote } from "../../schemas/market/market.dto";
+import type { MarketHistory, MarketQuote, MarketWalletToken, MarketWalletTrade, MarketWalletTransfer, MarketWalletTransferPage } from "../../schemas/market/market.dto";
 
 const QUOTE_TTL = 300_000;
+const TRADES_TTL = 60_000;
 @Injectable()
 export class MarketService {
   private memory = new Map<string, { at: number; value: unknown }>();
   private inflight = new Map<string, Promise<unknown>>();
   private quoteQueue = new Map<string, { resolve: () => void; reject: (e: unknown) => void }>();
   private retryAt = new Map<string, number>();
-  constructor(private readonly repo: MarketRepository, @Inject(MARKET_PROVIDER) private readonly provider: MarketProvider) {}
+  constructor(
+    private readonly repo: MarketRepository,
+    @Inject(MARKET_PROVIDER) private readonly provider: MarketProvider,
+    @Inject(TRANSFER_PROVIDER) private readonly transfers: TransferProvider,
+    @Inject(TOKEN_PROVIDER) private readonly tokens: TokenProvider,
+  ) {}
   private remember(key: string, value: unknown, at: number) {
     if (this.memory.size >= 1000) this.memory.delete(this.memory.keys().next().value!);
     this.memory.set(key, { at, value });
@@ -80,6 +88,62 @@ export class MarketService {
     }
     if (!quotes.length) throw new ServiceUnavailableException("Market data temporarily unavailable");
     return { quotes, missing: unique.filter((a) => !quotes.some((q) => q.asset === a)) };
+  }
+  /**
+   * One wallet's DEX trades on one chain. Coalesced and cached briefly: the
+   * upstream is a paid API and a wallet screen reads it per coin detail open.
+   */
+  async walletTrades(address: string, chain: string): Promise<MarketWalletTrade[]> {
+    const key = `trades:${chain}:${address.toLowerCase()}`;
+    const hit = this.memory.get(key);
+    if (hit && Date.now() - hit.at < TRADES_TTL) return hit.value as MarketWalletTrade[];
+    const value = await this.refresh(key, () => this.provider.walletTrades(address.toLowerCase(), chain));
+    this.remember(key, value, Date.now());
+    return value;
+  }
+  /**
+   * One wallet's plain transfers on one chain (native + ERC-20). A transfer is
+   * not a trade, so it is read from the chain index instead of the DEX feed.
+   * `before` walks backwards through the address's past; the caller stores what
+   * it gets, so a long history is filled over several opens. Failures degrade to
+   * an empty page: a bot-challenged explorer must not break the coin screen.
+   */
+  async walletTransfers(address: string, chain: string, before?: number): Promise<MarketWalletTransferPage> {
+    if (!this.transfers.chains.includes(chain)) return { transfers: [], complete: true };
+    const key = `transfers:${chain}:${address.toLowerCase()}:${before ?? 0}`;
+    const hit = this.memory.get(key);
+    if (hit && Date.now() - hit.at < TRADES_TTL) return hit.value as MarketWalletTransferPage;
+    const value = await this.refresh(key, async () => {
+      try {
+        const page = await this.transfers.transfers(address.toLowerCase(), chain, before);
+        return { transfers: page.rows, complete: page.complete } as MarketWalletTransferPage;
+      } catch {
+        // Unknown, not finished: the client keeps walking back on the next open.
+        return { transfers: [], complete: false } as MarketWalletTransferPage;
+      }
+    });
+    this.remember(key, value, Date.now());
+    return value;
+  }
+  /**
+   * ERC-20 balances of one wallet on one chain, priced when the provider indexes
+   * the token. Home lists a held token as its own coin row, which is the only
+   * way its transfer history has a page.
+   */
+  async walletTokens(address: string, chain: string): Promise<MarketWalletToken[]> {
+    if (!this.tokens.chains.includes(chain)) return [];
+    const key = `tokens:${chain}:${address.toLowerCase()}`;
+    const hit = this.memory.get(key);
+    if (hit && Date.now() - hit.at < TRADES_TTL) return hit.value as MarketWalletToken[];
+    const value = await this.refresh(key, async () => {
+      try {
+        return await this.tokens.tokens(address.toLowerCase(), chain);
+      } catch {
+        return [] as MarketWalletToken[];
+      }
+    });
+    this.remember(key, value, Date.now());
+    return value;
   }
   async history(asset: string, days: number): Promise<MarketHistory> {
     const resolution = days <= 1 ? 300_000 : days <= 90 ? 3_600_000 : 86_400_000;

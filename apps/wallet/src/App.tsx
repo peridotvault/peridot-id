@@ -41,6 +41,7 @@ const {
   home: Home,
   "coin-detail": CoinDetail,
   insight: Insight,
+  tokens: AllTokens,
   money: Money,
   agents: Agents,
   activity: Activity,
@@ -299,6 +300,8 @@ export default function App() {
         return <Swap onDone={pop} />;
       case "insight":
         return <Insight onDone={pop} snapshot={insightSnapshot} />;
+      case "tokens":
+        return <AllTokens onDone={pop} snapshot={insightSnapshot} onOpenCoin={openCoin} />;
       case "topup":
         return <Topup onDone={pop} />;
       case "passkey":
@@ -493,6 +496,7 @@ export default function App() {
                   goReceive={() => push("receive")}
                   goSwap={() => push("swap")}
                   goInsight={() => push("insight")}
+                  goTokens={() => push("tokens")}
                   onSnapshot={setInsightSnapshot}
                   goPasskeys={openPasskey}
                   goAddProvider={() => push("connected")}

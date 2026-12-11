@@ -5,6 +5,7 @@ import { cachedRead, peekCached } from "./apiCache.ts";
 export interface Quote {
   asset: string; priceUsd: number; priceIdr?: number; name?: string; symbol?: string;
   image?: string; address?: string; marketCapUsd?: number; fdvUsd?: number; volumeUsd24h?: number;
+  liquidityUsd?: number; marketIndexed?: boolean;
   source: string; observedAt: number; stale: boolean;
 }
 export interface PriceHistory {

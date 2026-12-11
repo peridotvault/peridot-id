@@ -15,7 +15,7 @@ import { Chart, FORECAST_COLOR } from "../../shared/components/ui/Sparkline";
 import { buildHistorySeries, getPriceHistoryDays, type HistoryLeg, type HistoryPoint } from "../../shared/data/market";
 import { parseAmountInput } from "../../shared/data/numberInput";
 import { readPref, writePref } from "../../shared/data/db";
-import { historyId, type Coin, type InsightSnapshot } from "../../feat/chain/utils/coins";
+import { historyAsset, type Coin, type InsightSnapshot } from "../../feat/chain/utils/coins";
 import {
   BUCKETS,
   bucketOf,
@@ -206,7 +206,7 @@ export function Insight({
   const legs = useMemo<HistoryLeg[]>(() => {
     const list: HistoryLeg[] = coins.map((c) => {
       const units = Number(c.raw) / 10 ** c.decimals;
-      return { id: historyId(c.key), units, valueUsd: c.priceUsd === undefined ? 0 : units * c.priceUsd };
+      return { id: historyAsset(c), units, valueUsd: c.priceUsd === undefined ? 0 : units * c.priceUsd };
     });
     const coinsUsd = list.reduce((sum, l) => sum + l.valueUsd, 0);
     const cashUsd = Math.max(0, total / (currency === "USD" ? 1 : idrPerUsd) - coinsUsd);

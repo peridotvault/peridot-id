@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { contractOf, historyId, shortMint, type Coin } from "../../feat/chain/utils/coins";
+import { contractOf, historyAsset, shortMint, type Coin } from "../../feat/chain/utils/coins";
 import { CoinIcon, HoldingRow } from "../../feat/chain/components/CoinHoldings";
 import { useCopyAddress } from "../../feat/chain/hooks/useCopyAddress";
 import { PushHeader } from "../../shared/components/ui/PushHeader";
@@ -13,6 +13,9 @@ import { UIButton } from "../../shared/components/ui/UIButton";
 import { usePeridot } from "../../shared/app/AppContext";
 import { useChainHistory } from "../../feat/chain/hooks/useChainHistory";
 import { transfersOf } from "../../feat/chain/utils/purchases";
+import { activityRefs, coinIdLabel, savedCoin, syncActivity, tradesOfCoin, transfersOfCoin, type CoinTrade, type CoinTransfer } from "../../shared/data/evmActivity";
+import { cachedRead } from "../../shared/data/apiCache";
+import { getCachedChains } from "../../shared/data/selectedChains";
 import { fmtDate } from "../../shared/data/format";
 import { ArrowDownLeft, ArrowUpRight, Check, Copy, Share } from "../../shared/components/icons";
 import {
@@ -37,7 +40,10 @@ import {
  * Coin detail: the market (price, move over the selected range, chart with its
  * range tabs — same block as Home's total), then "Your Balance" (one row per
  * wallet + chain since a coin can live in more than one place), then the
- * reference detail blocks (token, market). SPL mints have no CoinGecko
+ * reference detail blocks (token, market), then "History" — this token's own
+ * movements, newest first, with in labelled Buy and out labelled Sell (the
+ * wallet has no trade execution, so a transfer is the only evidence it has).
+ * SPL mints have no CoinGecko
  * history, so the chart is empty and the move is unknown; the price still
  * renders. Rows the coin has no data for drop instead of showing zeros.
  */
@@ -60,7 +66,7 @@ export function CoinDetail({
   }, []);
 
   const [range, setRange] = useState<HistoryRange>("1D");
-  const id = historyId(coin.key);
+  const id = historyAsset(coin);
   const [series, setSeries] = useState<HistoryPoint[] | null>(null);
   useEffect(() => {
     if (id === null) return;
@@ -85,11 +91,27 @@ export function CoinDetail({
   const delta = deltaUsd === null ? null : priceInCurrency(deltaUsd, currency, rates);
   const tone = delta === null ? "text-muted-foreground" : delta < 0 ? "text-danger" : "text-success";
 
-  // On-chain movements are transfers; receipt prices are not execution costs.
+  // On-chain movements: a paired leg is a trade (buys/sells), a lone leg is a
+  // transfer. Receipt prices are not execution costs.
   const { peridot } = usePeridot();
   const { items: txs } = useChainHistory(peridot);
   const asset = coin.key === "solana:SOL" ? "SOL" : contractOf(coin.key);
   const transfers = useMemo(() => asset ? transfersOf(txs, asset) : [], [txs, asset]);
+  const { trades: evmTrades, transfers: evmTransfers } = useEvmActivity(peridot, coin.key);
+  // One feed per token: Solana transfers and EVM activity, newest first. An EVM
+  // swap also moves the token, so a transfer already shown as a trade is dropped.
+  const historyLines = useMemo(() => {
+    const traded = new Set(evmTrades.map((t) => t.txHash));
+    return [
+      ...transfers.map((t) => ({ id: t.id, at: t.at, text: historyValue(t, coin.decimals, coin.symbol) })),
+      ...evmTrades.map((t) => ({ id: t.id, at: t.at, text: tradeValue(t, coin.symbol) })),
+      ...evmTransfers
+        .filter((t) => !traded.has(t.txHash))
+        .map((t) => ({ id: t.id, at: t.at, text: `${
+          t.direction === "in" ? "Received" : "Sent"
+        } · ${formatFixed(Number(t.amount), 4)} ${coin.symbol}` })),
+    ].sort((a, b) => b.at - a.at);
+  }, [transfers, evmTrades, evmTransfers, coin.decimals, coin.symbol]);
 
   // Share opens the card preview; the PNG is drawn by drawShareCard below.
   // Chart and percentage describe market price, not investment performance.
@@ -264,22 +286,85 @@ export function CoinDetail({
         </Section>
       )}
 
-      {transfers.length > 0 && (
-        <Section>
-          <SectionTitle>Smart account transfers</SectionTitle>
-          <p className="px-6 pb-3 text-xs text-muted-foreground">Transfers do not establish a purchase price or profit.</p>
+      <Section>
+        <SectionTitle>History</SectionTitle>
+        {historyLines.length === 0 ? (
+          <p className="px-6 pb-3 text-xs text-muted-foreground">No trades or transfers for this token yet.</p>
+        ) : (
           <div className="flex flex-col pb-2">
-            {transfers.map((t) => (
-              <DetailRow key={t.id} label={fmtDate(new Date(t.at).toISOString())}
-                value={`${t.direction === "in" ? "Received" : "Sent"} · ${formatFixed(Number(t.amount) / 10 ** coin.decimals, 4)} ${coin.symbol}`} />
+            {historyLines.map((line) => (
+              <DetailRow key={line.id} label={fmtDate(new Date(line.at).toISOString())} value={line.text} />
             ))}
           </div>
-        </Section>
-      )}
+        )}
+      </Section>
 
       <ShareCardModal visible={shareOpen} data={shareData} onClose={() => setShareOpen(false)} />
     </div>
   );
+}
+
+/** One History line: side, amount, and — when the chain proved a trade — what it was traded against. */
+function historyValue(
+  t: ReturnType<typeof transfersOf>[number],
+  decimals: number,
+  symbol: string,
+): string {
+  const side = t.trade === null ? (t.direction === "in" ? "Received" : "Sent") : t.direction === "in" ? "Buy" : "Sell";
+  const amount = `${formatFixed(Number(t.amount) / 10 ** decimals, 4)} ${symbol}`;
+  if (t.trade === null) return `${side} · ${amount}`;
+  const counter = t.trade.asset === "SOL" ? "SOL" : shortMint(t.trade.asset);
+  return `${side} · ${amount} · ${formatFixed(Number(t.trade.amount) / 10 ** t.trade.decimals, 4)} ${counter}`;
+}
+
+/** One EVM trade line: side, amount, and the asset it was swapped against. */
+function tradeValue(t: CoinTrade, symbol: string): string {
+  const side = t.side === "buy" ? "Buy" : "Sell";
+  const counter = `${formatFixed(Number(t.counterAmount), 4)} ${coinIdLabel(t.counterAsset, symbol)}`;
+  return `${side} · ${formatFixed(Number(t.amount), 4)} ${symbol} · ${counter}`;
+}
+
+/**
+ * EVM activity feed for one coin: every linked EVM wallet, indexed chains only.
+ * Route-private (assembly of auth + market reads), so it stays in this screen.
+ */
+function useEvmActivity(
+  peridot: ReturnType<typeof usePeridot>["peridot"],
+  coinKey: string,
+): { trades: CoinTrade[]; transfers: CoinTransfer[] } {
+  const [activity, setActivity] = useState<{ trades: CoinTrade[]; transfers: CoinTransfer[] }>({ trades: [], transfers: [] });
+  useEffect(() => {
+    if (!coinKey.startsWith("evm:")) {
+      setActivity({ trades: [], transfers: [] });
+      return;
+    }
+    const chains = getCachedChains() ?? [];
+    // Saved rows first (localStorage, survives reload and logout), then one sync
+    // round per wallet+chain: the newest page plus one chunk further back while
+    // the past is unfinished.
+    setActivity(savedCoin(coinKey, chains));
+    let alive = true;
+    void (async () => {
+      const linked = await cachedRead("auth.wallets", { ttlMs: 60_000, tier: "device", staleOnError: true }, () =>
+        peridot.auth.wallets(),
+      ).catch(() => []);
+      const addresses = (Array.isArray(linked) ? linked : [])
+        .filter((w) => w.namespace === "evm")
+        .map((w) => w.address);
+      if (!addresses.length) return;
+      const results = await Promise.all(
+        addresses.flatMap((address) => activityRefs(chains).map((chain) => syncActivity(address, chain).catch(() => null))),
+      );
+      if (!alive) return;
+      const trades = results.flatMap((r) => r?.trades ?? []);
+      const transfers = results.flatMap((r) => r?.transfers ?? []);
+      setActivity({ trades: tradesOfCoin(trades, coinKey), transfers: transfersOfCoin(transfers, coinKey) });
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [coinKey, peridot]);
+  return activity;
 }
 
 /** Everything the share card draws — plain values, so the canvas never reads React state. */

@@ -6,6 +6,11 @@ test("transfers preserve exact amounts and match canonical mint rather than symb
   assert.equal(transfersOf([row], "mint-a")[0].amount, row.amount);
   assert.equal(transfersOf([row], "USDC").length, 0);
 });
+test("a trade keeps its counter leg, a plain transfer does not", () => {
+  const trade = { ...row, type: "TRADE", trade: { asset: "SOL", amount: "1000000000", decimals: 9 } };
+  assert.deepEqual(transfersOf([trade], "mint-a")[0].trade, trade.trade);
+  assert.equal(transfersOf([row], "mint-a")[0].trade, null);
+});
 test("pending and failed transactions never become completed transfers", () => {
   assert.equal(transfersOf([{ ...row, status: "failed" }, { ...row, status: "prepared" }], "mint-a").length, 0);
 });

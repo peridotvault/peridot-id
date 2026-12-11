@@ -22,5 +22,11 @@ const TX_META: Record<string, { label: string; icon: typeof ArrowUpRight; color:
 const DEFAULT_META = { label: "Transaction", icon: RefreshCw, color: theme.colors.mutedForeground };
 
 export function meta(t: WalletTransaction): { label: string; icon: typeof ArrowUpRight; color: string } {
+  // A trade's side is what the holder did, not the leg direction.
+  if (t.type === "TRADE") {
+    return t.direction === "out"
+      ? { label: "Sell", icon: ArrowUpRight, color: theme.colors.foreground }
+      : { label: "Buy", icon: ArrowDownLeft, color: theme.colors.success };
+  }
   return TX_META[t.type ?? ""] ?? DEFAULT_META;
 }

@@ -29,7 +29,10 @@ import {
 import {
   buildCoins,
   coinSlug,
+  historyAsset,
   historyId,
+  isSpamToken,
+  largestCoins,
   SOL_COIN_KEY,
   SOL_IMAGE,
   type AssetHolding,
@@ -51,7 +54,7 @@ import {
   type HistoryRange,
   type TokenMarket,
 } from "../../shared/data/market";
-import { chainLabel, nativeCoinId, nativeMint, readEvmWalletAssets, type WalletAssets } from "../../shared/data/evmAssets";
+import { chainLabel, nativeCoinId, readEvmWalletAssets, type WalletAssets } from "../../shared/data/evmAssets";
 import { useWideLayout } from "../../shared/hooks/useWideLayout";
 import { ProviderSelect } from "../../shared/components/shell/ProviderSelect";
 import { Card } from "../../shared/components/ui/Card";
@@ -112,10 +115,10 @@ function solTokenHolding(
   };
 }
 
-function evmHolding(token: TokenBalance, chain: Chain, tag: ProviderTag): AssetHolding {
-  const reference = token.mint.replace("eip155:", "");
+/** Native mint is `eip155:<ref>`, an ERC-20 mint adds `:<contract>`. */
+function evmHolding(token: TokenBalance, chain: Chain, contract: string | undefined, tag: ProviderTag): AssetHolding {
   return {
-    coinKey: nativeCoinId(reference),
+    coinKey: contract ? `evm:${contract.toLowerCase()}` : nativeCoinId(chain.reference),
     mint: token.mint,
     amount: token.amount,
     decimals: token.decimals,
@@ -155,6 +158,8 @@ interface HomeProps {
   goReceive: () => void;
   goSwap: () => void;
   goInsight: () => void;
+  /** Opens the all-tokens screen (Home lists the five largest rows). */
+  goTokens: () => void;
   /** Publishes the loaded portfolio to the shell for the Insight screen. */
   onSnapshot: (snapshot: InsightSnapshot) => void;
   goPasskeys: () => void;
@@ -173,6 +178,7 @@ export function Home({
   goReceive,
   goSwap,
   goInsight,
+  goTokens,
   onSnapshot,
   goPasskeys,
   goAddProvider,
@@ -186,7 +192,16 @@ export function Home({
   // ANT-625 FR2: read-only selection chip (no toggle on Home — Settings is
   // the single place). Links to the Chains group in Settings.
   const sel = useSelectedChains();
-  const coins = useMemo(() => buildCoins(d.holdings, d.market, d.rates?.solUsd), [d.holdings, d.market, d.rates?.solUsd]);
+  // A scam/airdrop token is not an asset: it gets no row and adds nothing to
+  // the total (its fake pool price must not inflate the balance card).
+  const holdings = useMemo(
+    () => d.holdings.filter((h) => !isSpamToken(h.coinKey, h.pinned, d.market.get(h.mint))),
+    [d.holdings, d.market],
+  );
+  const coins = useMemo(() => buildCoins(holdings, d.market, d.rates?.solUsd), [holdings, d.market, d.rates?.solUsd]);
+  // Home is a summary: the five largest rows, the rest behind the heading's
+  // chevron (the chart, total and snapshot still use every coin).
+  const topCoins = useMemo(() => largestCoins(coins, 5), [coins]);
   // A shared /token/<slug> link opens its coin as soon as the balances that
   // prove it exists are loaded; the slug is cleared so Back does not reopen it.
   useEffect(() => {
@@ -197,7 +212,7 @@ export function Home({
     onOpenCoin(hit);
   }, [coins, onCoinOpened, onOpenCoin, pendingCoinSlug]);
   const totalValue = calcTotal({
-    holdings: d.holdings,
+    holdings,
     balanceIdr: d.balanceIdr,
     currency: d.currency,
     rates: d.rates,
@@ -213,7 +228,7 @@ export function Home({
     const fx = d.rates?.idrPerUsd ?? 16000;
     const list: HistoryLeg[] = coins.map((c) => {
       const units = Number(c.raw) / 10 ** c.decimals;
-      return { id: historyId(c.key), units, valueUsd: c.priceUsd === undefined ? 0 : units * c.priceUsd };
+      return { id: historyAsset(c), units, valueUsd: c.priceUsd === undefined ? 0 : units * c.priceUsd };
     });
     const coinsUsd = list.reduce((sum, l) => sum + l.valueUsd, 0);
     const cashUsd = Math.max(0, totalValue / (d.currency === "USD" ? 1 : fx) - coinsUsd);
@@ -275,7 +290,8 @@ export function Home({
           signing-block failsafe in the store is the ceiling, not the path).
           The notice renders inside the Tokens section, under its heading. */}
       <AssetSection
-        coins={coins}
+        coins={topCoins}
+        onShowAll={goTokens}
         nfts={d.nfts}
         busy={d.busy}
         currency={d.currency}
@@ -479,8 +495,9 @@ function useHomeData(peridot: PeridotClient) {
       };
       const addEvm = (assets: WalletAssets, tag: ProviderTag) => {
         for (const t of assets.tokens) {
-          const chain = evmChains.find((c) => nativeMint(c.reference) === t.mint);
-          if (chain) holdings.push(evmHolding(t, chain, tag));
+          const [, reference, contract] = t.mint.split(":");
+          const chain = evmChains.find((c) => c.reference === reference);
+          if (chain) holdings.push(evmHolding(t, chain, contract, tag));
         }
         for (const [mint, data] of assets.market) evmMarket.set(mint, data);
       };
@@ -746,9 +763,9 @@ function TotalBalanceSection({
       const covered = observed.length > 0 && observed[0].t <= start + step;
       const estimate = covered ? [] : await estimateHistory(legs, days);
       if (!alive) return;
-      setSeries(
-        mergePortfolioHistory(estimate, observed, step).map((p) => ({ t: p.t, value: priceInCurrency(p.value, currency, rates) })),
-      );
+      // USD in, like every other chart: Sparkline converts to the display
+      // currency for the tooltip (converting here too would square the rate).
+      setSeries(mergePortfolioHistory(estimate, observed, step));
     });
     return () => { alive = false; };
   }, [scope, record, totalValue, currency, rates?.idrPerUsd, range, legs]);

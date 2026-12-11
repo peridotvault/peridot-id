@@ -1,6 +1,8 @@
 import { type ReactNode } from "react";
 import { ListRow } from "../../../shared/components/ui/ListRow";
+import { Pressable } from "../../../shared/components/ui/Pressable";
 import { Section, SectionTitle } from "../../../shared/components/ui/Section";
+import { ChevronRight } from "../../../shared/components/icons";
 import type { NftItem } from "@peridotvault/pid-solana";
 import type { Coin } from "../utils/coins";
 import { formatAmount, type Currency, type Rates } from "../../../shared/data/currency";
@@ -12,6 +14,54 @@ import { CoinIcon } from "./CoinHoldings";
 // lines of their own. A token row links to its coin detail (wallets,
 // allocations, balances), every row, so the list reads the same whatever the
 // user holds.
+/** Coin rows shared by Home's Tokens section and the all-tokens screen. */
+export function CoinRows({
+  coins,
+  busy,
+  currency,
+  rates,
+  onOpenCoin,
+}: {
+  coins: Coin[];
+  busy?: boolean;
+  currency: Currency;
+  rates: Rates | null;
+  onOpenCoin: (coin: Coin) => void;
+}) {
+  return (
+    <div className="flex flex-col">
+      {coins.length === 0 && !busy && (
+        <p className="px-6 py-3 text-xs text-muted-foreground">No assets yet — receive SOL to your address to get started.</p>
+      )}
+      {coins.map((coin) => {
+        const price = coin.priceUsd === undefined ? null : priceInCurrency(coin.priceUsd, currency, rates);
+        const value = price === null ? null : price * (Number(coin.raw) / 10 ** coin.decimals);
+        return (
+          <ListRow
+            key={coin.key}
+            onPress={() => onOpenCoin(coin)}
+            accessibilityLabel={`${coin.name}: wallets, allocations and balances`}
+          >
+            <CoinIcon symbol={coin.symbol} image={coin.image} />
+            <div className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate font-sans text-base font-semibold text-foreground">{coin.name}</span>
+              <span className="truncate font-mono text-xs text-muted-foreground">
+                {price === null ? "—" : formatAmount(price, currency)}
+              </span>
+            </div>
+            <div className="flex shrink-0 flex-col items-end gap-0.5">
+              <span className="font-mono text-base font-medium text-foreground">
+                {value === null ? "—" : formatAmount(value, currency)}
+              </span>
+              <span className="font-mono text-xs text-muted-foreground">{coin.amount}</span>
+            </div>
+          </ListRow>
+        );
+      })}
+    </div>
+  );
+}
+
 export function AssetSection({
   coins,
   nfts,
@@ -20,6 +70,7 @@ export function AssetSection({
   currency,
   rates,
   onOpenCoin,
+  onShowAll,
 }: {
   coins: Coin[];
   nfts: NftItem[];
@@ -29,44 +80,28 @@ export function AssetSection({
   currency: Currency;
   rates: Rates | null;
   onOpenCoin: (coin: Coin) => void;
+  /** Opens the all-tokens screen; the heading becomes a chevron link. */
+  onShowAll?: () => void;
 }) {
   return (
     <>
       <Section>
-        <SectionTitle>Tokens</SectionTitle>
+        <SectionTitle>
+          {onShowAll ? (
+            <Pressable onPress={onShowAll} accessibilityLabel="Show all tokens">
+              <span className="flex items-center gap-1">
+                Tokens
+                <ChevronRight size={18} className="text-muted-foreground" />
+              </span>
+            </Pressable>
+          ) : (
+            "Tokens"
+          )}
+        </SectionTitle>
         {notice ? (
           <div className="px-6 py-4">{notice}</div>
         ) : (
-          <div className="flex flex-col">
-            {coins.length === 0 && !busy && (
-              <p className="px-6 py-3 text-xs text-muted-foreground">No assets yet — receive SOL to your address to get started.</p>
-            )}
-            {coins.map((coin) => {
-              const price = coin.priceUsd === undefined ? null : priceInCurrency(coin.priceUsd, currency, rates);
-              const value = price === null ? null : price * (Number(coin.raw) / 10 ** coin.decimals);
-              return (
-                <ListRow
-                  key={coin.key}
-                  onPress={() => onOpenCoin(coin)}
-                  accessibilityLabel={`${coin.name}: wallets, allocations and balances`}
-                >
-                  <CoinIcon symbol={coin.symbol} image={coin.image} />
-                  <div className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate font-sans text-base font-semibold text-foreground">{coin.name}</span>
-                    <span className="truncate font-mono text-xs text-muted-foreground">
-                      {price === null ? "—" : formatAmount(price, currency)}
-                    </span>
-                  </div>
-                  <div className="flex shrink-0 flex-col items-end gap-0.5">
-                    <span className="font-mono text-base font-medium text-foreground">
-                      {value === null ? "—" : formatAmount(value, currency)}
-                    </span>
-                    <span className="font-mono text-xs text-muted-foreground">{coin.amount}</span>
-                  </div>
-                </ListRow>
-              );
-            })}
-          </div>
+          <CoinRows coins={coins} busy={busy} currency={currency} rates={rates} onOpenCoin={onOpenCoin} />
         )}
       </Section>
 

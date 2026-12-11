@@ -9,6 +9,7 @@ const PATH: Record<Screen, string> = {
   consent: "/consent",
   home: "/",
   "coin-detail": "/",
+  tokens: "/",
   insight: "/insight",
   money: "/money",
   agents: "/agents",

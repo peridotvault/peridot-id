@@ -49,6 +49,25 @@ describe("evm wallet assets", () => {
     assert.deepEqual(tokens, []);
   });
 
+  it("lists a held ERC-20 as its own token row, unpriced", () => {
+    const usdt = "0xdac17f958d2ee523a2206206994597c13d831ec7";
+    const { tokens, market } = buildEvmRows(
+      [chain("1", "Ethereum", "ETH")],
+      [{ reference: "1", amount: "1000000000000000" }],
+      {},
+      [
+        { reference: "1", contract: usdt, symbol: "USDT", name: "Tether USD", decimals: 6, amount: "38817289", priceUsd: 1.0002, image: "https://img.test/usdt.png" },
+        { reference: "1", contract: "0xdead", symbol: null, name: null, decimals: 18, amount: "0", priceUsd: null, image: null },
+      ],
+    );
+    // Native + one ERC-20; the zero balance is dropped.
+    assert.deepEqual(tokens.map((t) => t.mint), [nativeMint("1"), `eip155:1:${usdt}`]);
+    assert.equal(market.get(`eip155:1:${usdt}`).symbol, "USDT");
+    assert.equal(market.get(`eip155:1:${usdt}`).address, usdt, "the contract row shows the contract");
+    assert.equal(market.get(`eip155:1:${usdt}`).priceUsd, 1.0002, "the provider price rides on the token row");
+    assert.equal(market.get(`eip155:1:${usdt}`).image, "https://img.test/usdt.png", "the token logo rides on the market row");
+  });
+
   it("native mint never collides with a Solana mint", () => {
     assert.equal(nativeMint("8453"), "eip155:8453");
   });
