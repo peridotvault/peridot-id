@@ -130,6 +130,47 @@ to the tunnel URL — localhost values never reach DOKU.
 - Only `pid-core` (primitives) and `pid-solana` (chain adapter) may import
   `@solana/web3.js` (web3.js layering rule, CI-enforced).
 
+## Market data providers (CoinGecko first, always)
+
+Applies to any work on wallet history, holdings, logos, quotes or price charts.
+Read this before wiring a provider.
+
+- **CoinGecko Onchain is the default and the primary source.** Wallet trades,
+  plain transfers, ERC-20 holdings and token price series all come from it
+  (`COINGECKO_PRO_API_KEY`, chains `1/56/8453/42161`). If CoinGecko answers a
+  question, do not add, restore or "fall back to" a second provider for it.
+- **Blockscout is never a history source.** It exists only as the ERC-20
+  holdings/logo fallback when no Pro key is set (`BLOCKSCOUT_API_KEY`). Never
+  re-wire `BlockscoutTransfers.transfers` into `TRANSFER_PROVIDER`, and never
+  describe it as the transfer or trade provider in docs or comments.
+- Keep one provider per capability. `TRANSFER_PROVIDER` = `OnchainTransfers`;
+  no Pro key means the feed is off, not that another index silently takes over.
+
+Hard CoinGecko limits — they are the reason history once read as empty, so do
+not "simplify" them away:
+
+- `wallets/{address}/transfers` and `/trades` answer an **explicit window only**:
+  max **30 days** per request; omitting both bounds = **last 7 days**; `from`
+  alone or `to` alone → `400 from and to must be provided together`.
+- A wallet whose last movement is older than a week therefore returns nothing
+  for a naive call. The walk is 30-day windows, **newest first, in batches of
+  six**, up to **24 windows (2 years)**; `before` (the client's oldest stored
+  row) anchors the next step back. An empty lookback = `complete: true`.
+- The transfer feed reports **token movements only**: the native gas coin
+  (ETH/BNB) moving on its own does not appear. Native history stays absent —
+  do not add a provider to fill it without asking the owner first.
+- Rows with `decimals: null` or `symbol: null` (undecoded token) are **skipped**,
+  never assumed 18 — printing base units with a guessed scale shows a wrong
+  amount.
+- Reads are cached so the plan is not burned: API memory per
+  `address+chain+before` (`TRADES_TTL`), browser `localStorage` per wallet
+  (`pid_evm_activity:v1:<chain>:<address>`). Don't add per-render or per-open
+  fetches; extend the cache instead.
+- Provider keys and hosts stay server-side. Client code never calls
+  `pro-api.coingecko.com` / Blockscout hosts (CI guard); it reads `/v1/market/*`.
+
+Details and rollout text: `docs/DATA_ARCHITECTURE.md` step 4.
+
 ## UI / frontend
 
 - `brand.md` is the source of truth for wallet + dashboard color, type and logo.
