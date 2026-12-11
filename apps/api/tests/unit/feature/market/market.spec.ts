@@ -8,7 +8,6 @@ import { BlockscoutTransfers, type TransferPage } from "../../../../src/integrat
 import type { ProviderToken } from "../../../../src/integrations/chain/token-provider";
 import { OnchainTokens } from "../../../../src/integrations/chain/onchain-tokens-provider";
 import { OnchainTransfers } from "../../../../src/integrations/chain/onchain-transfers-provider";
-import { WalletTransfers } from "../../../../src/integrations/chain/wallet-transfers";
 import { FiatActivityRepository } from "../../../../src/modules/money/repositories/fiat/fiat-activity.repository";
 
 const quote = (asset = "coin:sol") => ({ asset, priceUsd: 100, source: "test", observedAt: Date.now(), stale: false });
@@ -132,64 +131,53 @@ test("a failed transfer read is unknown, never finished", async () => {
   const page = await service.walletTransfers("0x9ee71795738c982ff9500ecd7f1e2457c2f29770", "8453");
   expect(page).toEqual({ transfers: [], complete: false });
 });
-test("onchain transfers map in/out rows and skip tokens it could not decode", async () => {
+test("onchain transfers find the newest active month and map in/out rows", async () => {
   const who = "0x9ee71795738c982ff9500ecd7f1e2457c2f29770";
   const original = globalThis.fetch;
   const urls: string[] = [];
+  const ACTIVE = Date.parse("2026-09-11T04:16:11Z");
+  const row = (attrs: Record<string, unknown>) => ({ id: String(attrs.tx_hash), attributes: attrs });
   globalThis.fetch = (async (url: string) => {
-    urls.push(String(url));
-    return {
-      ok: true,
-      status: 200,
-      json: async () => ({
-        data: [
-          { id: "bsc_1_0xaa_7_in", attributes: { tx_hash: "0xaa", direction: "in", token_address: "0xDC17F9", amount_raw: "1500", amount: "0.0015", block_timestamp: "2026-12-11T04:16:11Z", from_address: "0xABC", to_address: who, symbol: "USDT", decimals: 6 } },
+    const u = String(url);
+    urls.push(u);
+    const from = Number(new URL(u).searchParams.get("from")) * 1000;
+    const to = Number(new URL(u).searchParams.get("to")) * 1000;
+    // The window walk: an empty month is a miss, the active month holds the rows.
+    const data = ACTIVE >= from && ACTIVE < to
+      ? [
+          row({ tx_hash: "0xaa", direction: "in", token_address: "0xDC17F9", amount_raw: "1500", block_timestamp: "2026-09-11T04:16:11Z", from_address: "0xABC", to_address: who, symbol: "USDT", decimals: 6 }),
           // Undecoded token: no decimals, so its base units cannot be printed.
-          { id: "bsc_1_0xbb_8_out", attributes: { tx_hash: "0xbb", direction: "out", token_address: "0xBEEF", amount_raw: "1", amount: null, block_timestamp: "2026-12-10T04:16:11Z", from_address: who, to_address: "0xDEF", symbol: null, decimals: null } },
-        ],
-        meta: { next_cursor: null },
-      }),
-    } as any;
+          row({ tx_hash: "0xbb", direction: "out", token_address: "0xBEEF", amount_raw: "1", block_timestamp: "2026-09-10T04:16:11Z", from_address: who, to_address: "0xDEF", symbol: null, decimals: null }),
+        ]
+      : [];
+    return { ok: true, status: 200, json: async () => ({ data, meta: { next_cursor: null } }) } as any;
   }) as any;
   try {
-    expect(await new OnchainTransfers("key").transfers(who, "56", 1_700_000_000_000)).toEqual({
-      rows: [{ id: "bsc_1_0xaa_7_in", chain: "56", txHash: "0xaa", at: "2026-12-11T04:16:11Z", direction: "in", token: "0xdc17f9", symbol: "USDT", amount: "1500", decimals: 6, counterparty: "0xabc" }],
-      // Rows found: the past is not finished, the next open steps back.
+    expect(await new OnchainTransfers("key").transfers(who, "56", Date.parse("2026-12-11T00:00:00Z"))).toEqual({
+      rows: [{ id: "0xaa", chain: "56", txHash: "0xaa", at: "2026-09-11T04:16:11Z", direction: "in", token: "0xdc17f9", symbol: "USDT", amount: "1500", decimals: 6, counterparty: "0xabc" }],
+      // Rows found: the past is not finished, the next open steps back one month.
       complete: false,
     });
     expect(urls[0]).toContain("/onchain/networks/bsc/wallets/");
-    expect(urls[0]).toContain("to=1700000000");
-    // A lone `to` is rejected upstream: the step is a window ending at `before`.
-    expect(urls[0]).toContain("from=1697408000");
+    // Every request is a window, never a lone bound (rejected upstream), and
+    // never wider than the 30 days the endpoint allows.
+    for (const u of urls) {
+      const q = new URL(u).searchParams;
+      const span = Number(q.get("to")) - Number(q.get("from"));
+      expect(q.get("from")).not.toBeNull();
+      expect(span).toBeGreaterThan(0);
+      expect(span).toBeLessThanOrEqual(30 * 86_400);
+    }
     // A chain the onchain index does not map is never sent upstream as a path.
     urls.length = 0;
     expect(await new OnchainTransfers("key").transfers(who, "https://evil.test")).toEqual({ rows: [], complete: true });
     expect(urls).toEqual([]);
-    // An empty walk-back step ends the backfill instead of looping forever.
+    // No movement in the whole lookback: nothing to list, and nothing to walk.
     globalThis.fetch = (async () => ({ ok: true, status: 200, json: async () => ({ data: [], meta: { next_cursor: null } }) })) as any;
     expect(await new OnchainTransfers("key").transfers(who, "56", 1_600_000_000_000)).toEqual({ rows: [], complete: true });
   } finally {
     globalThis.fetch = original;
   }
-});
-test("transfer feed merges both sources and lists one movement once", async () => {
-  const token = { id: "cg:in", chain: "1", txHash: "0xaa", at: "2026-12-11T04:16:11Z", direction: "in" as const, token: "0xdc17f9", symbol: "USDT", amount: "1500", decimals: 6, counterparty: "0xabc" };
-  const sameFromIndex = { ...token, id: "token:0xaa:0xdc17f9:3" };
-  const gas = { id: "native:0xbb", chain: "1", txHash: "0xbb", at: "2026-12-10T04:16:11Z", direction: "out" as const, token: null, symbol: null, amount: "1", decimals: 18, counterparty: "0xdef" };
-  const onchain = { chains: ["1", "56"], transfers: jest.fn(async (): Promise<TransferPage> => ({ rows: [token], complete: true })) };
-  const index = { chains: ["1", "8453"], transfers: jest.fn(async (): Promise<TransferPage> => ({ rows: [sameFromIndex, gas], complete: true })) };
-  const feed = new WalletTransfers(onchain as any, index as any);
-  expect(feed.chains).toEqual(["1", "56", "8453"]);
-  // Same movement from both feeds: one row with a content id, newest first.
-  expect(await feed.transfers("0x9ee", "1")).toEqual({
-    rows: [{ ...token, id: "0xaa:0xdc17f9:in:1500" }, { ...gas, id: "0xbb:native:out:1" }],
-    complete: true,
-  });
-  // A failed half never empties the page.
-  index.transfers.mockRejectedValueOnce(new Error("cloudflare"));
-  expect(await feed.transfers("0x9ee", "1")).toEqual({ rows: [{ ...token, id: "0xaa:0xdc17f9:in:1500" }], complete: true });
-  // A chain only one feed covers is answered by that feed alone.
-  expect(await feed.transfers("0x9ee", "56")).toEqual({ rows: [{ ...token, id: "0xaa:0xdc17f9:in:1500" }], complete: true });
 });
 test("wallet tokens list ERC-20 holdings and never query an unindexed chain", async () => {
   const { service, transfers } = setup();

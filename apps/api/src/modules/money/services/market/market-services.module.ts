@@ -4,7 +4,6 @@ import { BlockscoutTransfers, TRANSFER_PROVIDER } from "../../../../integrations
 import { OnchainTokens } from "../../../../integrations/chain/onchain-tokens-provider";
 import { OnchainTransfers } from "../../../../integrations/chain/onchain-transfers-provider";
 import { TOKEN_PROVIDER } from "../../../../integrations/chain/token-provider";
-import { WalletTransfers } from "../../../../integrations/chain/wallet-transfers";
 import { CoinGeckoProvider } from "../../../../integrations/market/coingecko-provider";
 import { MARKET_PROVIDER } from "../../../../integrations/market/market-provider";
 import { MarketRepository } from "../../repositories/market/market.repository";
@@ -14,15 +13,13 @@ import { MarketService } from "./market.service";
     MarketRepository,
     MarketService,
     { provide: MARKET_PROVIDER, useClass: CoinGeckoProvider },
-    // Token transfers come from the onchain index (covers BSC too); the chain
-    // index adds the gas coin and answers alone when there is no Pro key. The
-    // Blockscout key only switches its half to the unified host.
+    // Wallet transfers come only from the onchain index (chains 1/56/8453/42161).
+    // No Pro key means the feed is off, not that another provider silently answers.
     {
       provide: TRANSFER_PROVIDER,
       useFactory: (config: ConfigService) => {
-        const index = new BlockscoutTransfers(config.get<string>("BLOCKSCOUT_API_KEY"));
         const key = config.get<string>("COINGECKO_PRO_API_KEY");
-        return key ? new WalletTransfers(new OnchainTransfers(key), index) : index;
+        return key ? new OnchainTransfers(key) : { chains: [], transfers: async () => ({ rows: [], complete: true }) };
       },
       inject: [ConfigService],
     },

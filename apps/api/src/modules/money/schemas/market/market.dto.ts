@@ -1,7 +1,7 @@
 import { Transform, Type } from "class-transformer";
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsInt, IsOptional, IsString, Matches, Max, Min } from "class-validator";
 import { TRADE_NETWORKS } from "../../../../integrations/market/coingecko-provider";
-import { WALLET_TRANSFER_CHAINS } from "../../../../integrations/chain/wallet-transfers";
+import { ONCHAIN_WALLET_CHAINS } from "../../../../integrations/chain/onchain-tokens-provider";
 import { TOKEN_CHAINS } from "../../../../integrations/chain/token-provider";
 
 export class MarketQuotesQuery {
@@ -36,7 +36,7 @@ export class MarketWalletTradesQuery {
   chain!: string;
 }
 export class MarketWalletTransfersQuery {
-  @IsIn(WALLET_TRANSFER_CHAINS)
+  @IsIn(ONCHAIN_WALLET_CHAINS)
   chain!: string;
   /** Oldest row the caller already holds (ms epoch); omit for the newest page. */
   @IsOptional() @Type(() => Number) @IsInt() @Min(0)

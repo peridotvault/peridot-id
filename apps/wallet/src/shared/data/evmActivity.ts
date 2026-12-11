@@ -1,5 +1,5 @@
-// Wallet activity for EVM coins: DEX trades (CoinGecko Onchain) and plain
-// transfers (Blockscout), both served by our API. The wallet never talks to a
+// Wallet activity for EVM coins: DEX trades and plain transfers, both from
+// CoinGecko Onchain served by our API. The wallet never talks to a
 // provider host — CI bans those URLs here, and the paid key stays on the API.
 // A trade is a swap (buy/sell); a transfer is a deposit or a withdrawal.
 import type { Chain } from "@peridotvault/pid-types";
