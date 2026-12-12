@@ -31,6 +31,7 @@ export {
   Minus,
   Monitor,
   Plus,
+  QrCode,
   Rabbit,
   RefreshCw,
   ReceiptText,

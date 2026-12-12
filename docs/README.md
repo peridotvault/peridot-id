@@ -50,8 +50,3 @@ Historical specifications, decisions and a consolidated summary of superseded
 references live in [archive](archive/README.md). They are excluded from the active
 reading list. New implementation plans belong in `docs/plan/` as `.md` files.
 
-## Agent integration
-
-- [Implementation status, remaining stages and Binance developer setup](plan/07-agent-integration.md).
-- [Engineering PRD and acceptance criteria](plan/PRD-Agent-Integration.md):
-  requirements and audit baseline; the implementation plan tracks the selected delivery scope.

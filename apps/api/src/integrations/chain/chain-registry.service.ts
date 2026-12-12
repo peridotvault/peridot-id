@@ -67,9 +67,6 @@ export const FACTORY_V1 = "factory";
 export const ACCOUNT_IMPL_V1 = "account_implementation";
 export const FACTORY_V2 = "factory_v2";
 export const ACCOUNT_IMPL_V2 = "account_implementation_v2";
-/** Agent contracts (docs/plan/07-agent-integration.md §S1): official registry + our ID. */
-export const AGENT_ID_CONTRACT = "agent_id";
-export const AGENT_REGISTRY_CONTRACT = "agent_registry";
 export type EvmDeploymentVersion = 1 | 2;
 
 function factoryTypeFor(version: EvmDeploymentVersion): string {

@@ -24,7 +24,7 @@ function pendingRequest(overrides: Record<string, unknown> = {}) {
     clientId: "claude",
     redirectUri: REDIRECT,
     resource: RESOURCE,
-    scopes: ["wallet:read", "agent:link"],
+    scopes: ["wallet:read"],
     state: "st-1",
     codeChallenge: CHALLENGE,
     status: "pending",

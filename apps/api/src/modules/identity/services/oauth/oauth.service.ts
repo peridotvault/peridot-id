@@ -1,4 +1,4 @@
-// MCP OAuth authorization server (docs/plan/07-agent-integration.md S2).
+// MCP OAuth authorization server (apps/docs/insight.mdx).
 //
 // Built on what the repo already has — `pkceVerifyS256`, hashed one-time codes,
 // `JwtService` — because an OAuth library would only add response shapes we must

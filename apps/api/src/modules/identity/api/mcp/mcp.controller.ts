@@ -1,4 +1,4 @@
-// The MCP resource endpoint (docs/plan/07-agent-integration.md S3).
+// The MCP resource endpoint (apps/docs/insight.mdx).
 //
 // POST only, one JSON-RPC message per request, JSON response mode. GET and
 // DELETE answer 405 because this server is stateless: there is no SSE stream to

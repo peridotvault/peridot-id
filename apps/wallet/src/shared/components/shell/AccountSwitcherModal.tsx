@@ -3,6 +3,7 @@ import { ScrollArea } from "../ui/ScrollArea";
 import type { AccountView } from "@peridotvault/pid-types";
 import { Check, LogOut, Plus } from "../icons";
 import { BottomSheet } from "../ui/BottomSheet";
+import { Card } from "../ui/Card";
 import { UIButton } from "../ui/UIButton";
 
 // Bottom-sheet account switcher: every identity signed into this browser, the
@@ -48,7 +49,7 @@ export function AccountSwitcherModal({
               disabled={busy || a.isActive}
               accessibilityLabel={`Switch to ${a.pid}`}
             >
-              <div className="flex flex-row w-full items-center gap-3 rounded-lg border border-border p-3">
+              <Card className="flex flex-row w-full items-center gap-3 p-3">
                 {a.avatarUrl ? (
                   <img src={a.avatarUrl} alt="" className="h-9 w-9 rounded-md border border-border"  />
                 ) : (
@@ -77,7 +78,7 @@ export function AccountSwitcherModal({
                     </div>
                   </Pressable>
                 ) : null}
-              </div>
+              </Card>
             </Pressable>
           ))}
           {accounts.length === 0 && <p className="text-xs text-muted-foreground">No accounts signed in.</p>}

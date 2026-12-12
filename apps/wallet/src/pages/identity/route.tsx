@@ -1,3 +1,4 @@
+import { AiAssistants } from "./AiAssistants";
 import { AppConnections } from "./AppConnections";
 import { Chains } from "./Chains";
 import { ConnectedAccounts } from "./ConnectedAccounts";
@@ -16,4 +17,5 @@ export const identityPages = {
   sessions: Sessions,
   connected: ConnectedAccounts,
   "app-connections": AppConnections,
+  "ai-assistants": AiAssistants,
 };

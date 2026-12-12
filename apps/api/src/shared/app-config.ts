@@ -43,7 +43,7 @@ export const PID_EVM_POLL_MS = 30_000;
 /** Machine (client-credentials) token TTL for app backends (was APP_TOKEN_TTL). */
 export const APP_TOKEN_TTL = "1h";
 
-/** MCP OAuth (docs/plan/07-agent-integration.md): short code/consent, 10m access, 30d refresh. */
+/** MCP OAuth (apps/docs/insight.mdx): short code/consent, 10m access, 30d refresh. */
 export const MCP_ACCESS_TTL = "10m";
 export const MCP_CODE_TTL = "60s";
 export const MCP_CONSENT_TTL = "10m";

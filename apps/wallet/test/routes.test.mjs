@@ -7,7 +7,6 @@ import { coinPath, coinSlugOf, pathOf, screenOf } from "../src/shared/app/routes
 const SCREENS = [
   "home",
   "money",
-  "agents",
   "send",
   "receive",
   "swap",

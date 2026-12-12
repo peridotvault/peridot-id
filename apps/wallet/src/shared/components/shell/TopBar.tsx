@@ -1,12 +1,15 @@
 import { BrandTop } from "./BrandTop";
 import { ProviderSelect } from "./ProviderSelect";
+import { useWideLayout } from "../../hooks/useWideLayout";
 
-// Phone header (<768): asset source picker on the left, brand on the right —
-// the profile lives in the bottom bar now. Mounted once by the shell on tab
-// roots so it never unmounts on navigation. From 768 up it is not rendered at
-// all: the brand moves into the sidebar.
-export function TopBar({ onAddProvider, showSource = false }: { onAddProvider: () => void; showSource?: boolean }) {
-  if (!showSource) {
+// Phone header, owned by each parent page (Home, Money, Activity, Insight,
+// Profile): asset source picker on the left where the page has one, brand on the
+// right. Past 768 it renders nothing — the sidebar already carries the brand.
+// Pushed screens never use it; they share PushHeader's boilerplate.
+export function TopBar({ onAddProvider, showSource = false }: { onAddProvider?: () => void; showSource?: boolean }) {
+  const wide = useWideLayout();
+  if (wide) return null;
+  if (!showSource || !onAddProvider) {
     return (
       <div className="px-6 pb-3 pt-5">
         <BrandTop />

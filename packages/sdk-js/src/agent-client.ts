@@ -1,57 +1,15 @@
-import type {
-  AgentIdentityLinkView,
-  AgentLinkStartView,
-  ApiError,
-  McpConnectionView,
-  McpConsentView,
-} from "@peridotvault/pid-types";
+import type { ApiError, McpConnectionView, McpConsentView } from "@peridotvault/pid-types";
 import type { PeridotClient } from "./client.js";
 
 /**
- * Agent ID attachment (docs/plan/07-agent-integration.md).
+ * MCP client access (apps/docs/insight.mdx).
  *
- * Two steps, never one: `startLink` returns an EIP-712 request the holder
- * wallet signs; `finishLink` proves the signature AND re-reads holder status on
- * chain. The browser cannot sign for an Agentic Wallet — a client that can runs
- * the ceremony and returns the signature.
+ * The request was parked by `/oauth/authorize`; this client only reads it,
+ * decides once, and lists/revokes the owner's live grants. Agents connect from
+ * their own settings — never from here.
  */
 export class PeridotAgent {
   constructor(private client: PeridotClient) {}
-
-  async links(): Promise<AgentIdentityLinkView[] | ApiError> {
-    const res = await this.client.get<AgentIdentityLinkView[]>("/v1/agent/links");
-    return res.data;
-  }
-
-  async startLink(input: { reportedName: string; holderAddress: string }): Promise<AgentLinkStartView | ApiError> {
-    const res = await this.client.post<AgentLinkStartView>("/v1/agent/links/challenges", input);
-    return res.data;
-  }
-
-  async finishLink(input: {
-    challengeId: string;
-    /** 64-byte hex + `signatureRecovery` (Binance), or one 65-byte hex blob. */
-    signature: string;
-    signatureRecovery?: string;
-    registryTxHash?: string;
-  }): Promise<AgentIdentityLinkView | ApiError> {
-    const res = await this.client.post<AgentIdentityLinkView>("/v1/agent/links", input);
-    return res.data;
-  }
-
-  /** Re-check the holder's on-chain commitment after the registry tx confirms. */
-  async checkRegistry(id: string, registryTxHash?: string): Promise<AgentIdentityLinkView | ApiError> {
-    const res = await this.client.post<AgentIdentityLinkView>(`/v1/agent/links/${id}/registry`, { registryTxHash });
-    return res.data;
-  }
-
-  /** Local revocation. On-chain history and the holder's own commitment remain. */
-  async unlink(id: string): Promise<boolean> {
-    const res = await this.client.delete(`/v1/agent/links/${id}`);
-    return res.ok;
-  }
-
-  // ---- MCP OAuth consent (the request was parked by /oauth/authorize) ----
 
   async consentRequest(requestId: string): Promise<McpConsentView | ApiError> {
     const res = await this.client.get<McpConsentView>(`/oauth/consent/${requestId}`);

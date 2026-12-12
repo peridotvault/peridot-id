@@ -12,7 +12,6 @@ const PATH: Record<Screen, string> = {
   tokens: "/",
   insight: "/insight",
   money: "/money",
-  agents: "/agents",
   provisioning: "/setup",
   send: "/send",
   receive: "/receive",
@@ -31,6 +30,7 @@ const PATH: Record<Screen, string> = {
   sessions: "/sessions",
   connected: "/connected",
   "app-connections": "/apps",
+  "ai-assistants": "/ai-assistants",
 };
 
 // Reverse map written out (several screens share a path, so Object.entries
@@ -38,7 +38,6 @@ const PATH: Record<Screen, string> = {
 const SCREEN_BY_PATH: Record<string, Screen> = {
   "/": "home",
   "/money": "money",
-  "/agents": "agents",
   "/consent": "consent",
   "/setup": "provisioning",
   "/send": "send",
@@ -57,6 +56,7 @@ const SCREEN_BY_PATH: Record<string, Screen> = {
   "/sessions": "sessions",
   "/connected": "connected",
   "/apps": "app-connections",
+  "/ai-assistants": "ai-assistants",
 };
 
 // Coin detail carries the coin's slug in the address (/token/ethereum), so the

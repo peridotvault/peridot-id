@@ -10,7 +10,31 @@ import { UIButton } from "../../shared/components/ui/UIButton";
 import { usePeridot } from "../../shared/app/AppContext";
 import { cachedRead, invalidate } from "../../shared/data/apiCache";
 import { PushHeader } from "../../shared/components/ui/PushHeader";
-import { walletBrandLabel } from "../../shared/data/walletBrand";
+import { walletBrandIcon, walletBrandLabel } from "../../shared/data/walletBrand";
+
+// Brand mark for a credential's row: Google/MetaMask/Phantom ship in the API
+// icon catalogue, anything else keeps the link glyph.
+function CredentialTile({ providerCode }: { providerCode: string | null | undefined }) {
+  const [failed, setFailed] = useState(false);
+  const icon = walletBrandIcon(providerCode);
+  return (
+    <RowTile>
+      {icon && !failed ? (
+        <img
+          src={icon}
+          alt=""
+          width={20}
+          height={20}
+          loading="lazy"
+          onError={() => setFailed(true)}
+          className="h-5 w-5 rounded-full object-contain"
+        />
+      ) : (
+        <Link2 size={16} className="text-foreground" />
+      )}
+    </RowTile>
+  );
+}
 
 export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
   const { peridot } = usePeridot();
@@ -139,9 +163,7 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
           {credentials.map((c) => (
             <div key={c.id} className="flex flex-col">
               <ListRow>
-                <RowTile>
-                  <Link2 size={16} className="text-foreground" />
-                </RowTile>
+                <CredentialTile providerCode={c.providerCode} />
                 <div className="flex flex-1 flex-col gap-0.5">
                   <span className="font-sans text-base font-semibold text-foreground">{walletLabel(c)}</span>
                   <span className="font-sans text-xs text-muted-foreground">

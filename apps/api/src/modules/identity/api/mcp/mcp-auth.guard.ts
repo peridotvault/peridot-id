@@ -1,4 +1,4 @@
-// `/mcp` authentication (docs/plan/07-agent-integration.md S3).
+// `/mcp` authentication (apps/docs/insight.mdx).
 //
 // A bearer access token minted by OAuthService is the only credential accepted
 // here: no cookie, no app token. Four checks, every call:

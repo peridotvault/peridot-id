@@ -57,7 +57,6 @@ It does not claim that planned capabilities are available in the current SDK.
 | 3 | [Fiat access and replaceable payment backend](03-fiat-and-payment-backend.md) | Implemented (adapter + routing, reporting-neutral) |
 | 4 | [Embedded modal and SDK](04-embedded-login-sdk.md) | Implemented (modal + wallet connectors) |
 | 5 | [Web3 usage reporting and free allowance](05-web3-mau.md) | Implemented as reporting only; counting rule agreed (total vs Web3 MAU), pricing open |
-| 6 | [Agent integration](07-agent-integration.md) | S1–S3 recorded as locally implemented; S0 validation and S4–S6 open. Requirements audit in [PRD-Agent-Integration](PRD-Agent-Integration.md). Deadline-bound: 9 Dec 2026 |
 
 Complete and verify each stage before proceeding to its dependent stage. Each
 plan owns its task checklist, acceptance criteria and rollout notes. These files

@@ -47,7 +47,6 @@ export function Receive({ onDone }: { onDone: () => void }) {
       <Section className="border-t-0">
         <SectionHead className="pt-0 flex flex-col gap-4 pb-8">
           <PushHeader onBack={onDone} title="Receive" />
-          <p className="text-sm text-muted-foreground">Share an address below. EVM chains share one address everywhere.</p>
 
           {loading && targets.length === 0 && <p className="text-xs text-muted-foreground">Loading deposit addresses…</p>}
 
@@ -61,10 +60,6 @@ export function Receive({ onDone }: { onDone: () => void }) {
           )}
 
           {!loading && !error && targets.length === 0 && <p className="text-xs text-muted-foreground">{emptyHint}</p>}
-
-          {!solanaAvailable && (
-            <p className="text-xs text-muted-foreground">PeridotID Solana deposits are available in Testnet Mode. Linked wallet addresses above/below work on every network.</p>
-          )}
 
           <DepositCardList
             targets={targets}

@@ -1,4 +1,4 @@
-// Predefined MCP OAuth clients (docs/plan/07-agent-integration.md §1.2).
+// Predefined MCP OAuth clients (apps/docs/insight.mdx).
 //
 // No dynamic client registration and no CIMD: the set of clients is an operator
 // decision baked into config, and every redirect URI must match a registered
@@ -7,7 +7,7 @@
 import { isLoopbackReturnTo } from "../auth/sso.service";
 
 /** Everything an MCP client may ask for. Nothing outside this list is grantable. */
-export const MCP_SCOPES = ["wallet:read", "payments:read", "agent:link"] as const;
+export const MCP_SCOPES = ["wallet:read", "payments:read"] as const;
 export type McpScope = (typeof MCP_SCOPES)[number];
 
 export interface McpOAuthClient {

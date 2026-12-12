@@ -6,7 +6,6 @@ import { Pressable } from "../../shared/components/ui/Pressable";
 import { Section, SectionHead } from "../../shared/components/ui/Section";
 import { ArrowDownLeft, ArrowUpRight, ChartLine, Coins } from "../../shared/components/icons";
 import { usePeridot } from "../../shared/app/AppContext";
-import { API_BASE_URL } from "../../shared/app/config";
 import { useSelectedChains } from "../../shared/hooks/useSelectedChains";
 import {
   formatTotalParts,
@@ -40,7 +39,7 @@ import {
   type InsightSnapshot,
 } from "../../feat/chain/utils/coins";
 import { ensureChainRows } from "../../feat/chain/utils/chainRows";
-import { walletBrandLabel } from "../../shared/data/walletBrand";
+import { walletBrandIcon, walletBrandLabel } from "../../shared/data/walletBrand";
 import { AssetSection } from "../../feat/chain/components/AssetSection";
 import { getAssetSource, subscribeAssetSource } from "../../shared/data/assetSource";
 import {
@@ -57,6 +56,7 @@ import {
 import { chainLabel, nativeCoinId, readEvmWalletAssets, type WalletAssets } from "../../feat/chain/utils/evmAssets";
 import { useWideLayout } from "../../shared/hooks/useWideLayout";
 import { ProviderSelect } from "../../shared/components/shell/ProviderSelect";
+import { TopBar } from "../../shared/components/shell/TopBar";
 import { Card } from "../../shared/components/ui/Card";
 import { ActionTile } from "../../shared/components/ui/ActionTile";
 import { Sparkline } from "../../shared/components/ui/Sparkline";
@@ -69,13 +69,13 @@ interface ProviderTag {
 
 const PERIDOT_PROVIDER: ProviderTag = {
   provider: "PeridotID",
-  providerImage: `${API_BASE_URL}/v1/providers/passkey/icon.svg`,
+  providerImage: walletBrandIcon("passkey"),
 };
 
 function walletProvider(providerCode: string | null | undefined, namespace: "solana" | "evm"): ProviderTag {
   return {
     provider: walletBrandLabel(providerCode, namespace),
-    providerImage: providerCode ? `${API_BASE_URL}/v1/providers/${providerCode}/icon.svg` : undefined,
+    providerImage: walletBrandIcon(providerCode),
   };
 }
 
@@ -244,6 +244,7 @@ export function Home({
 
   return (
     <div className="flex flex-col">
+      <TopBar showSource onAddProvider={goAddProvider} />
       <Section className="border-t-0">
         <SectionHead className="pb-7">
           {/* Desktop has no phone header — the same picker sits here, above

@@ -1,4 +1,4 @@
-// `/mcp` JSON-RPC dispatch + tool execution (docs/plan/07-agent-integration.md S3).
+// `/mcp` JSON-RPC dispatch + tool execution (apps/docs/insight.mdx).
 //
 // Hand-rolled on purpose: the SDK transport would be a second protocol
 // implementation to keep in step with `apps/mcp/src/protocol.rs`, while the
@@ -7,8 +7,7 @@
 //
 // A tool's declared scope is checked per call. The token says what the owner
 // consented to; the grant is the live truth; neither replaces the check.
-import { HttpException, Injectable, Logger } from "@nestjs/common";
-import { AgentLinkService, type AgentLinkView } from "../agent/agent-link.service";
+import { Injectable, Logger } from "@nestjs/common";
 import { PrismaService } from "../../../../shared/db/prisma.service";
 import type { McpAuth } from "./mcp-auth.types";
 import { MCP_TOOLS, ToolInputError, validateToolArgs, type McpTool } from "./mcp-tools";
@@ -16,7 +15,7 @@ import { MCP_TOOLS, ToolInputError, validateToolArgs, type McpTool } from "./mcp
 const SUPPORTED_VERSIONS = ["2025-03-26", "2025-06-18", "2025-11-25"];
 const SERVER_INFO = { name: "peridot-mcp", version: "0.1.0" };
 const INSTRUCTIONS =
-  "PeridotID wallet access for this identity. Read your identity and Agent ID attachment status, or start/finish an Agent ID link. Nothing here can move funds or sign a transaction.";
+  "PeridotID wallet access for this identity. Read your identity. Nothing here can move funds or sign a transaction.";
 
 export interface McpOutcome {
   status: number;
@@ -30,10 +29,7 @@ type RpcId = string | number | null;
 export class McpService {
   private readonly logger = new Logger(McpService.name);
 
-  constructor(
-    private readonly prisma: PrismaService,
-    private readonly links: AgentLinkService,
-  ) {}
+  constructor(private readonly prisma: PrismaService) {}
 
   async handle(raw: unknown, auth: McpAuth): Promise<McpOutcome> {
     if (Array.isArray(raw)) return this.error(null, -32600, "Invalid Request", "batch_not_supported");
@@ -101,30 +97,17 @@ export class McpService {
     try {
       return this.toolResult(id, JSON.stringify(await this.run(tool, args, auth)), false);
     } catch (err) {
-      // Only deliberate, user-facing failures cross the boundary; anything else
-      // is logged and answered generically so an internal error can't leak.
-      if (err instanceof HttpException) {
-        const body = err.getResponse();
-        const message = typeof body === "string" ? body : (body as { message?: unknown }).message;
-        return this.toolResult(id, typeof message === "string" ? message : err.message, true);
-      }
+      // Anything unexpected is logged and answered generically so an internal
+      // error can't leak.
       this.logger.warn(`tool ${tool.name} failed: ${(err as Error)?.message ?? "unknown"}`);
       return this.toolResult(id, "The tool could not complete this request", true);
     }
   }
 
-  private run(tool: McpTool, args: Record<string, string>, auth: McpAuth): Promise<unknown> {
+  private run(tool: McpTool, _args: Record<string, string>, auth: McpAuth): Promise<unknown> {
     switch (tool.name) {
       case "peridot.get_identity":
         return this.identity(auth.pid);
-      case "agent_id.link_start":
-        return this.links.start(auth.pid, { holderAddress: args.holderAddress, reportedName: args.reportedName });
-      case "agent_id.link_finish":
-        return this.links.finish(auth.pid, {
-          challengeId: args.challengeId,
-          signature: args.signature,
-          registryTxHash: args.registryTxHash,
-        });
       default:
         throw new ToolInputError("unknown tool");
     }
@@ -135,18 +118,15 @@ export class McpService {
     pid: string;
     displayName: string | null;
     providers: string[];
-    agentLinks: AgentLinkView[];
   }> {
-    const [profile, credentials, agentLinks] = await Promise.all([
+    const [profile, credentials] = await Promise.all([
       this.prisma.profile.findUnique({ where: { pid }, select: { displayName: true } }),
       this.prisma.identityCredential.findMany({ where: { pid }, select: { provider: true }, take: 20 }),
-      this.links.list(pid),
     ]);
     return {
       pid,
       displayName: profile?.displayName ?? null,
       providers: credentials.map((c) => c.provider),
-      agentLinks: agentLinks.slice(0, 10),
     };
   }
 

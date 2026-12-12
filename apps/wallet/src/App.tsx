@@ -26,7 +26,6 @@ import { UIButton } from "./shared/components/ui/UIButton";
 import { TabBar, type TabKey } from "./shared/components/shell/TabBar";
 import { useThreeColumn } from "./shared/hooks/useThreeColumn";
 import { useWideLayout } from "./shared/hooks/useWideLayout";
-import { TopBar } from "./shared/components/shell/TopBar";
 import type { WalletTransaction } from "@peridotvault/pid-types";
 import type { FiatItem, FiatLedgerItem } from "./shared/data/fiat";
 import { coinSlug, type Coin, type InsightSnapshot } from "./feat/chain/utils/coins";
@@ -44,7 +43,6 @@ const {
   insight: Insight,
   tokens: AllTokens,
   money: Money,
-  agents: Agents,
   activity: Activity,
   "activity-detail": ActivityDetail,
   send: Send,
@@ -62,6 +60,7 @@ const {
   sessions: Sessions,
   connected: ConnectedAccounts,
   "app-connections": AppConnections,
+  "ai-assistants": AiAssistants,
   embed: EmbedConnect,
 } = pages;
 
@@ -157,10 +156,10 @@ export default function App() {
   useEffect(() => {
     if (deepApplied.current || !deepLink || !session.authed) return;
     deepApplied.current = true;
-    // Insight needs Home's snapshot, so a shared /insight link opens it as the
-    // overlay over Home instead of as a tab root of its own.
-    if (deepLink === "insight") setStack(["insight"]);
-    else if (screen === "home") setScreen(deepLink);
+    // Insight reads Home's loaded portfolio, so a cold /insight link lands on
+    // Home instead of an empty tab.
+    if (deepLink === "insight") return;
+    if (screen === "home") setScreen(deepLink);
   }, [deepLink, session.authed, screen]);
   useEffect(() => {
     if (!urlOwned || session.bootstrapping) return;
@@ -179,9 +178,9 @@ export default function App() {
       const next = screenOf(window.location.pathname);
       const slug = coinSlugOf(window.location.pathname);
       if (!next && !slug) return;
-      setStack(next === "insight" ? ["insight"] : []);
+      setStack([]);
       setPendingCoinSlug(slug);
-      setScreen(next === "insight" ? "home" : next ?? "home");
+      setScreen(next ?? "home");
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
@@ -209,27 +208,30 @@ export default function App() {
     setStack([]);
     setScreen(t);
   }, []);
-  // Address bar: the tab root owns the path, except a pushed coin detail, which
-  // gets /token/<key> so the link is shareable. Leaving it rewrites the entry
-  // (replace) so Back does not return to a detail with no payload.
+  // Address bar: the tab root owns the path, but a pushed screen with an
+  // address of its own writes it instead (receive → /receive, coin detail →
+  // /token/<key>, /insight), so the page is linkable and Back closes it.
+  // Pushed overlays that share the root's path (settings, detail sheets) are
+  // rewritten in place, so Back never returns to a screen with no payload.
   useEffect(() => {
     if (!urlOwned || session.bootstrapping || !session.authed) return;
-    const isCoin = stack[stack.length - 1] === "coin-detail" && coin !== null;
-    const isInsight = stack[stack.length - 1] === "insight";
-    const path = isCoin ? coinPath(coinSlug(coin.key)) : isInsight ? "/insight" : pathOf(screen);
+    const top = stack[stack.length - 1];
+    const isCoin = top === "coin-detail" && coin !== null;
+    const path = isCoin ? coinPath(coinSlug(coin.key)) : top ? pathOf(top) : pathOf(screen);
+    const ownEntry = path !== pathOf(screen);
     // A shared /token/<slug> link is still loading its balances: keep the
     // address until Home opens the coin (or the user leaves the tab).
     const stillLoadingLink =
-      !isCoin && screen === "home" && stack.length === 0 && pendingCoinSlug !== null;
+      !isCoin && top === undefined && screen === "home" && pendingCoinSlug !== null;
     if (stillLoadingLink && window.location.pathname === coinPath(pendingCoinSlug)) return;
     if (window.location.pathname === path) return;
-    if (isCoin || isInsight) window.history.pushState({ screen }, "", path);
+    if (ownEntry) window.history.pushState({ screen }, "", path);
     else window.history.replaceState({ screen }, "", path);
   }, [coin, pendingCoinSlug, screen, session.authed, session.bootstrapping, stack, urlOwned]);
 
   // Persistent shell chrome (top bar + tab bar/sidebar) mounts on tab roots
   // only — pushes render chromeless, as before.
-  const isTabRoot = screen === "home" || screen === "money" || screen === "activity" || screen === "agents" || screen === "profile";
+  const isTabRoot = screen === "home" || screen === "money" || screen === "activity" || screen === "insight" || screen === "profile";
   const three = useThreeColumn();
   // Same breakpoint as the tab bar: past it the sidebar carries the brand and
   // the profile, so the phone header is gone rather than stacked on top.
@@ -299,8 +301,6 @@ export default function App() {
         return <Receive onDone={pop} />;
       case "swap":
         return <Swap onDone={pop} />;
-      case "insight":
-        return <Insight onDone={pop} snapshot={insightSnapshot} />;
       case "tokens":
         return <AllTokens onDone={pop} snapshot={insightSnapshot} onOpenCoin={openCoin} />;
       case "topup":
@@ -315,6 +315,7 @@ export default function App() {
             goSessions={() => push("sessions")}
             goConnected={() => push("connected")}
             goAppConnections={() => push("app-connections")}
+            goAiAssistants={() => push("ai-assistants")}
             onDone={pop}
             onLogout={logout}
           />
@@ -329,6 +330,8 @@ export default function App() {
         return <ConnectedAccounts onDone={pop} />;
       case "app-connections":
         return <AppConnections onDone={pop} />;
+      case "ai-assistants":
+        return <AiAssistants onDone={pop} />;
       case "activity-detail":
         // ANT-341 FR4: null payload never strands a bare overlay — fallback
         // with a working Close that pops the stack.
@@ -460,11 +463,6 @@ export default function App() {
           <Consent />
         ) : (
           <AppColumn
-            top={
-              isTabRoot && !wide ? (
-                <TopBar onAddProvider={() => push("connected")} showSource={screen === "home"} />
-              ) : undefined
-            }
             side={
               isTabRoot ? (
                 <TabBar
@@ -496,7 +494,7 @@ export default function App() {
                   goSend={() => push("send")}
                   goReceive={() => push("receive")}
                   goSwap={() => push("swap")}
-                  goInsight={() => push("insight")}
+                  goInsight={() => goTab("insight")}
                   goTokens={() => push("tokens")}
                   onSnapshot={setInsightSnapshot}
                   goPasskeys={openPasskey}
@@ -517,7 +515,7 @@ export default function App() {
               {screen === "activity" && (
                 <Activity onSelect={openActivityDetail} onSelectFiat={openFiatDetail} onSelectLedger={openLedgerDetail} />
               )}
-              {screen === "agents" && <Agents />}
+              {screen === "insight" && <Insight snapshot={insightSnapshot} />}
               {screen === "profile" && (
                 <Profile
                   onLogout={logout}

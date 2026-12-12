@@ -111,9 +111,11 @@ export function useDepositTargets(peridot: PeridotClient) {
     const visible = solanaAvailable
       ? accounts
       : accounts.filter((a) => a.chainNamespace !== "solana");
-    return buildDepositTargets(visible, getCachedChains() ?? [], wallets);
+    // Same network only: the card must never mix mainnet and testnet logos.
+    const chains = filterChainAccountsForNetwork(getCachedChains() ?? [], mode);
+    return buildDepositTargets(visible, chains, wallets);
     // chainsVersion is a render trigger: getCachedChains() is not reactive.
-  }, [accounts, wallets, solanaAvailable, chainsVersion]);
+  }, [accounts, wallets, solanaAvailable, chainsVersion, mode]);
 
   return { targets, reload: load, loading, error };
 }

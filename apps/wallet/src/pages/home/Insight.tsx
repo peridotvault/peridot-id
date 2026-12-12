@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { PushHeader } from "../../shared/components/ui/PushHeader";
 import { IconButton } from "../../shared/components/ui/IconButton";
 import { Bird, Cat, ChartLine, Gauge, Minus, Plus, Rabbit } from "../../shared/components/icons";
 import { Section, SectionHead, SectionTitle } from "../../shared/components/ui/Section";
@@ -184,10 +183,8 @@ function HorizonTabs({ value, onChange }: { value: Horizon; onChange: (h: Horizo
 }
 
 export function Insight({
-  onDone,
   snapshot,
 }: {
-  onDone: () => void;
   /** Home's loaded portfolio; null only before Home has painted. */
   snapshot: InsightSnapshot | null;
 }) {
@@ -383,9 +380,9 @@ export function Insight({
   if (total <= 0) {
     return (
       <div className="flex flex-1 flex-col">
-        <Section className="border-t-0">
-          <SectionHead className="pt-0 pb-0">
-            <PushHeader onBack={onDone} title="Insight" />
+          <Section className="border-t-0">
+          <SectionHead className="pb-0">
+            <h1 className="text-xl font-semibold text-foreground">Insight</h1>
           </SectionHead>
         </Section>
         <Section>
@@ -404,11 +401,10 @@ export function Insight({
   return (
     <div className="flex flex-1 flex-col">
       <Section className="border-t-0">
-        <SectionHead className="pt-0 pb-0">
-          <PushHeader
-            onBack={onDone}
-            title="Insight"
-            actions={[
+        <SectionHead className="pb-0">
+          <div className="flex items-center justify-between">
+            <h1 className="text-xl font-semibold text-foreground">Insight</h1>
+            <div className="flex items-center gap-2">
               <IconButton
                 label="Projection"
                 icon={<ChartLine size={16} className="text-foreground" />}
@@ -417,14 +413,14 @@ export function Insight({
                   setProjectionHorizon(horizon);
                   setShowProjection(true);
                 }}
-              />,
+              />
               <IconButton
                 label="Risk profile"
                 icon={<Gauge size={16} className="text-foreground" />}
                 onPress={() => setShowRisk(true)}
-              />,
-            ]}
-          />
+              />
+            </div>
+          </div>
         </SectionHead>
       </Section>
 

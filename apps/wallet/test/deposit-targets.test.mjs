@@ -89,4 +89,40 @@ describe("buildDepositTargets", () => {
       "one card per address, brand-named, EVM not duplicated",
     );
   });
+
+  it("gives every card a provider icon plus its chain logos", () => {
+    const [chainTarget] = buildDepositTargets(
+      [account({ chainReference: "97" })],
+      [chain({ reference: "97", logoUrl: "https://api.example/chain.png" })],
+    );
+    assert.match(chainTarget.iconUrl, /\/v1\/providers\/passkey\/icon\.svg$/);
+    assert.deepEqual(chainTarget.chainIcons, ["https://api.example/chain.png"]);
+    const [solTarget] = buildDepositTargets([
+      account({ chainNamespace: "solana", chainReference: "devnet", address: "So1" }),
+    ]);
+    assert.match(solTarget.chainIcons[0], /\/v1\/tokens\/logo\?key=public%2Ftokens%2FSOL\.png$/);
+    const wallets = buildDepositTargets([], [], [
+      { id: "w1", namespace: "evm", address: "0xabc", providerCode: "metamask", linkedAt: "", lastLoginAt: null },
+    ]);
+    assert.match(wallets[0].iconUrl, /\/v1\/providers\/metamask\/icon\.svg$/);
+  });
+
+  it("stacks the logos of every EVM chain behind one linked EVM address", () => {
+    const [t] = buildDepositTargets(
+      [],
+      [
+        chain({ reference: "1", logoUrl: "https://api.example/eth.png" }),
+        chain({ reference: "137", logoUrl: "https://api.example/pol.png" }),
+        chain({ reference: "56", logoUrl: "https://api.example/bnb.png" }),
+        chain({ reference: "56", logoUrl: "https://api.example/bnb.png" }),
+        chain({ reference: "devnet", namespace: "solana", logoUrl: "https://api.example/sol.png" }),
+      ],
+      [{ id: "w1", namespace: "evm", address: "0xabc", providerCode: "metamask", linkedAt: "", lastLoginAt: null }],
+    );
+    assert.deepEqual(t.chainIcons, [
+      "https://api.example/eth.png",
+      "https://api.example/pol.png",
+      "https://api.example/bnb.png",
+    ]);
+  });
 });

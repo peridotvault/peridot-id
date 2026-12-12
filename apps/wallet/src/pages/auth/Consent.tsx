@@ -1,4 +1,4 @@
-// MCP client consent (docs/plan/07-agent-integration.md S2). The MCP client sent
+// MCP client consent (apps/docs/insight.mdx). The MCP client sent
 // the browser to `/oauth/authorize`, which parked a pending request and sent it
 // here. Nothing is granted until this page says so — and the page shows the real
 // client name, the requested scopes and which accounts are handed over.
@@ -12,7 +12,6 @@ import { ConsentShell } from "../../feat/auth/components/ConsentShell";
 const SCOPE_LABEL: Record<string, string> = {
   "wallet:read": "Read your balances and activity",
   "payments:read": "Read the payment requests it prepares",
-  "agent:link": "Start and finish Agent ID linking",
 };
 
 /** Route-private: the request id rides the URL, never the grant itself. */

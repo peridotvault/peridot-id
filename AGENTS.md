@@ -180,6 +180,13 @@ Details and rollout text: `docs/DATA_ARCHITECTURE.md` step 4.
   load `frontend-design-guidelines` + `design-taste` for UI work,
   `number-formatting` for amounts, `page-load-animations` for entrance motion,
   `web-design-guidelines` for accessibility audits.
+- **Shared first, then build.** Before writing a component, dialog, row or
+  helper, search the app's `shared/` (`components/ui`, `components/shell`,
+  `data`, `hooks`). Reuse or extend what is there; a copy-pasted copy of shared
+  markup or a second variant of an existing primitive is a bug. Dialogs use
+  `BottomSheet` (`apps/wallet/src/shared/components/ui/BottomSheet.tsx`) —
+  never a second modal surface. Read the matching skill **before** coding —
+  the architecture script at the end is a check, not a substitute.
 - Arctis `frontend` / `backend` / `monorepo` are vendored there too, so every
   clone has them (no user-scope plugin needed). `.claude/skills/*` are symlinks
   into `.agents/skills/*` — add a skill once, link it once.
@@ -187,8 +194,8 @@ Details and rollout text: `docs/DATA_ARCHITECTURE.md` step 4.
   `NumberField` is the design-system amount input (thousands grouped as typed,
   `parseAmountInput` reads the value back); never a raw numeric `TextField`.
   Full rule: `apps/wallet/AGENTS.md` → "Number inputs".
-  `Button` (cva variant table) + `Dialog`/`Modal`/`BottomSheet` in
-  `shared/components/ui`. Dashboard: `src/shared/ui/` (button, input,
+  `Button` (cva variant table) + `Dialog`/`BottomSheet` in
+  `shared/components/ui` (drawers are the only dialog surface). Dashboard: `src/shared/ui/` (button, input,
   textarea, select, label, field, table, card, badge, segmented, switch);
   screens keep importing from `workspace/ui.tsx` (`Card`, `Badge`,
   `Segmented`/`SegmentedItem`, `MiniButton`, `FIELD` = the same input string,

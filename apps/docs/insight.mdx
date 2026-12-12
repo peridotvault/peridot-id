@@ -1,0 +1,76 @@
+---
+title: Insight
+description: What AI assistants can read, and how to disconnect one
+---
+
+Insight is where you see which AI assistants (MCP clients such as ChatGPT) can
+read this identity, and revoke any of them. Connections start in the assistant's
+own connector settings — PeridotID never asks for a password, key or seed phrase.
+
+Consent grants read access only. It never grants spending power: only a
+transaction signature moves funds.
+
+## Connect an assistant
+
+The API is an OAuth 2.1 authorization server and the MCP resource is
+`<API_URL>/mcp` (Streamable HTTP, JSON response mode, stateless). Add the
+connector in the assistant's settings, approve the consent screen, and it appears
+in **Settings → AI assistants**, where you can disconnect it.
+
+### Endpoints
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /.well-known/oauth-authorization-server` | Authorization-server metadata |
+| `GET /.well-known/oauth-protected-resource` | Resource metadata (discovered from the `/mcp` 401) |
+| `GET /oauth/authorize` | Browser entry; redirects to the consent screen |
+| `GET /oauth/consent/:requestId` | Renders the pending request for the signed-in owner |
+| `POST /oauth/authorize/consent` | Allow or deny, with the selected accounts |
+| `POST /oauth/token` | `authorization_code` and `refresh_token` grants |
+
+Clients must use PKCE `S256`, and every redirect URI must match a registered one
+exactly — there is no dynamic client registration.
+
+### Scopes
+
+| Scope | Allows |
+|---|---|
+| `wallet:read` | `peridot.get_identity` — PID, display name and linked credential providers |
+| `payments:read` | Reserved for the payment tools (not available yet) |
+
+### Tools
+
+| Tool | Scope | Read-only |
+|---|---|---|
+| `peridot.get_identity` | `wallet:read` | yes |
+
+There is deliberately no tool that reads RPC, builds calldata, fetches a URL,
+runs SQL or signs an arbitrary message. Tool results are bounded, and a scope the
+grant does not carry is refused per call.
+
+### Access tokens
+
+Access tokens live 10 minutes and are bound to the resource URL as their
+audience, so they work only at `/mcp`. Disconnecting a client in
+**Settings → AI assistants → Disconnect** kills its refresh family immediately; a
+live access token stops working at the next request.
+
+## Operator configuration
+
+| Variable | Purpose |
+|---|---|
+| `MCP_OAUTH_CLIENTS` | JSON array of `{ clientId, name, redirectUris }`; empty means every OAuth request fails closed |
+| `MCP_RESOURCE_URL` | Explicit public `/mcp` URL; defaults to `<API_URL>/mcp` |
+| `MCP_ACCESS_TTL` | Access token lifetime (default `10m`) |
+| `MCP_REFRESH_TTL` | Refresh token lifetime (default `30d`) |
+| `MCP_CONSENT_TTL` | Pending consent lifetime (default `10m`) |
+| `MCP_CODE_TTL` | Authorization code lifetime (default `60s`) |
+
+Register each client's exact redirect URI from its documentation. Plain `http`
+is accepted only for loopback hosts, so a local client works and a remote one
+cannot be downgraded.
+
+## Not available
+
+Payments, scheduled payments, and any tool that can move funds. The payment
+prepare/approve/receipt flow is a separate stage.

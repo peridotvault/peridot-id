@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Pressable } from "../../shared/components/ui/Pressable";
-import { ChevronRight, KeyRound, Monitor, Link2, Check, Banknote, LayoutGrid, Volume2, VolumeX } from "../../shared/components/icons";
+import { ChevronRight, KeyRound, Monitor, Link2, Check, Banknote, LayoutGrid, Volume2, VolumeX, Bot } from "../../shared/components/icons";
 import { isSoundOn, play, setSoundOn } from "../../shared/sfx/player";
 import type { Authority, IdentityCredential } from "@peridotvault/pid-types";
 import { usePeridot } from "../../shared/app/AppContext";
@@ -21,11 +21,12 @@ interface Props {
   goSessions: () => void;
   goConnected: () => void;
   goAppConnections: () => void;
+  goAiAssistants: () => void;
   onDone: () => void;
   onLogout: () => void;
 }
 
-export function Settings({ goChains, goPasskeys, goSessions, goConnected, goAppConnections, onDone, onLogout }: Props) {
+export function Settings({ goChains, goPasskeys, goSessions, goConnected, goAppConnections, goAiAssistants, onDone, onLogout }: Props) {
   const { peridot } = usePeridot();
   const [passkeys, setPasskeys] = useState<Authority[]>([]);
   const [credentials, setCredentials] = useState<IdentityCredential[]>([]);
@@ -114,6 +115,7 @@ export function Settings({ goChains, goPasskeys, goSessions, goConnected, goAppC
         <Row icon={KeyRound} label="Passkeys" value={`${passkeys.length} active`} onPress={goPasskeys} />
         <Row icon={Link2} label="Recovery" value={google ? "Google · Connected" : "Add Google"} onPress={goConnected} />
         <Row icon={Monitor} label="Sessions / Devices" value={`${sessions.length} active`} onPress={goSessions} />
+        <Row icon={Bot} label="AI assistants" value="Manage" onPress={goAiAssistants} />
       </Group>
 
       <Group title="Network">

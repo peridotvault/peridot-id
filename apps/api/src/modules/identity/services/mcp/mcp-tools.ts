@@ -1,4 +1,4 @@
-// The MCP tool surface (docs/plan/07-agent-integration.md S3).
+// The MCP tool surface (apps/docs/insight.mdx).
 //
 // Declared as data, not as code paths: the name, the scope it needs and the
 // argument schema live in one place, so a tool cannot be added without stating
@@ -28,62 +28,15 @@ export interface McpTool {
   };
 }
 
-const HOLDER = "^0x[0-9a-fA-F]{40}$";
-const HASH32 = "^0x[0-9a-fA-F]{64}$";
-const UUID = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
-
 export const MCP_TOOLS: McpTool[] = [
   {
     name: "peridot.get_identity",
     title: "Get PeridotID identity",
     description:
-      "Read the identity this grant belongs to: PID, display name, linked credential providers and Agent ID attachment status. Never returns emails, keys or balances of other identities.",
+      "Read the identity this grant belongs to: PID, display name and linked credential providers. Never returns emails, keys or balances of other identities.",
     scope: "wallet:read",
     readOnly: true,
     inputSchema: { type: "object", properties: {}, required: [], additionalProperties: false },
-  },
-  {
-    name: "agent_id.link_start",
-    title: "Start Agent ID link",
-    description:
-      "Create a single-use EIP-712 signing request that attaches a Binance Agent ID holder address to this identity. Returns the typed data to sign in the holder's own wallet; nothing is linked yet.",
-    scope: "agent:link",
-    readOnly: false,
-    inputSchema: {
-      type: "object",
-      properties: {
-        reportedName: {
-          type: "string",
-          description: "The Agent ID name as the owner claims it. Display metadata only — nothing resolves it.",
-          maxLength: 64,
-        },
-        holderAddress: { type: "string", description: "Agent ID holder address (0x…).", pattern: HOLDER },
-      },
-      required: ["reportedName", "holderAddress"],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "agent_id.link_finish",
-    title: "Finish Agent ID link",
-    description:
-      "Submit the holder's EIP-712 signature for a pending request. The server verifies the signature and re-reads holder status on chain; the link stays proof_verified until the registry transaction confirms.",
-    scope: "agent:link",
-    readOnly: false,
-    inputSchema: {
-      type: "object",
-      properties: {
-        challengeId: { type: "string", description: "Challenge id returned by agent_id.link_start.", pattern: UUID },
-        signature: { type: "string", description: "EIP-712 signature (0x…), EOA or ERC-1271.", pattern: "^0x[0-9a-fA-F]{2,4096}$" },
-        registryTxHash: {
-          type: "string",
-          description: "Optional hash of the holder's PeridotAgentRegistry.link transaction.",
-          pattern: HASH32,
-        },
-      },
-      required: ["challengeId", "signature"],
-      additionalProperties: false,
-    },
   },
 ];
 

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Pressable } from "../ui/Pressable";
-import { Activity, Banknote, Bot, House } from "../icons";
+import { Activity, Banknote, ChartLine, House } from "../icons";
 import { ProfileMenu } from "./ProfileMenu";
 import { useHeaderProfile } from "../../hooks/useHeaderProfile";
 import { useAccountMenu } from "../../hooks/useAccountMenu";
@@ -8,7 +8,7 @@ import { useWideLayout } from "../../hooks/useWideLayout";
 import { theme } from "../../styles/theme";
 import { BrandTop } from "./BrandTop";
 
-export type TabKey = "home" | "money" | "activity" | "agents" | "profile";
+export type TabKey = "home" | "money" | "activity" | "insight" | "profile";
 
 // Tab bar. Two shapes from one component, switched at the same breakpoint as
 // the header (768): below it the tabs sit under the content, above it they dock
@@ -66,7 +66,7 @@ export function TabBar({
         <Tab side icon={House} label="Home" active={current === "home"} onPress={() => go("home")} />
         <Tab side icon={Banknote} label="Money" active={current === "money"} onPress={() => go("money")} />
         <Tab side icon={Activity} label="Activity" active={current === "activity"} onPress={() => go("activity")} />
-        <Tab side icon={Bot} label="Agents" active={current === "agents"} onPress={() => go("agents")} />
+        <Tab side icon={ChartLine} label="Insight" active={current === "insight"} onPress={() => go("insight")} />
         {profileTab}
       </nav>
     );
@@ -84,7 +84,7 @@ export function TabBar({
           <Tab icon={House} label="Home" active={current === "home"} onPress={() => go("home")} />
           <Tab icon={Banknote} label="Money" active={current === "money"} onPress={() => go("money")} />
           <Tab icon={Activity} label="Activity" active={current === "activity"} onPress={() => go("activity")} />
-          <Tab icon={Bot} label="Agents" active={current === "agents"} onPress={() => go("agents")} />
+          <Tab icon={ChartLine} label="Insight" active={current === "insight"} onPress={() => go("insight")} />
         </div>
         <div className={`${BOX} flex shrink-0 items-center`}>
           <ProfileMenu {...profile} menu={accountMenu} onAvatarPress={openProfile} compact active={current === "profile"} />

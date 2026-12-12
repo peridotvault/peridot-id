@@ -4,6 +4,30 @@ First-party wallet app (Vite + React web SPA). Hand-rolled navigation in
 `src/App.tsx` (shell) driven by the route registry (`src/pages/route.tsx`);
 screens communicate via callback props (`onDone`, `goSend`, …), never imports.
 
+## Reuse before you build (shared first)
+
+Look in `src/shared/` before writing any UI or helper: `components/ui/`
+(design-system primitives), `components/shell/`, `data/`, `hooks/`, `app/`.
+If it exists — or the code is 90% of it — use or extend it. Copy-pasting shared
+markup, re-declaring an existing class list, or hand-rolling a second variant
+of an existing primitive is a bug, not a style choice. Only when nothing
+covers it: add it to `shared/components/ui/` once, then use it from every call
+site (same commit — no second copy).
+
+- Dialogs: `BottomSheet` (`shared/components/ui/BottomSheet.tsx`) is the one
+  dialog surface — bottom drawer, or `center` for a centered panel. It owns the
+  scrim, title bar, close button, scroll area and optional `footer` action bar;
+  call sites pass only content. Never write your own scrim, panel or close.
+- Panels `Card`/`CARD_CLASS`, rows `ListRow`/`RowTile`, sections
+  `Section`/`SectionHead`/`SectionTitle`, controls `Pressable`, `UIButton`,
+  `IconButton`, `TextField`, `NumberField`.
+- Load the skill **before** writing code, not after: Arctis `frontend`
+  (`.agents/skills/frontend/SKILL.md` + `references/`) for ownership and
+  screen/overlay boundaries, then `frontend-design-guidelines`,
+  `design-taste`, `number-formatting`, `page-load-animations`, and `ui-sdk`
+  when the change touches them. Running `validate-architecture.mjs` at the end
+  is a check, not a substitute for reading the skill first.
+
 ## Layout
 
 ### App frame (one owner)
@@ -24,9 +48,10 @@ screens communicate via callback props (`onDone`, `goSend`, …), never imports.
   actions). Settings was the last holdout; the text `BackButton` variant is
   gone so the frame cannot drift.
 - One top gap, owned by the chrome: the first block adds **no** top padding of
-  its own. Tab roots keep `SectionHead`'s default `pt-5` (20px below `TopBar`);
+  its own. Tab roots keep `SectionHead`'s default `pt-5` (20px below Home's
+  `TopBar`, the only brand bar);
   pushed screens pass `pt-0` because `PushHeader` pads itself. Never `pt-10` or
-  any larger override — that is how Home/Money/Agents/Profile drifted 20px
+  any larger override — that is how Home/Money/Insight/Profile drifted 20px
   apart from Activity. Guarded in CI (see Guards).
 
 ```
@@ -34,7 +59,7 @@ src/
   App.tsx             # shell/composer — wires pages registry + providers + TabBar
   pages/
     route.tsx         # root registry: one entry per screen (imports ./<domain>/<Page>)
-    <domain>/         # auth|home|agents|chain|fiat|activity|identity|embed — page files
+    <domain>/         # auth|home|chain|fiat|activity|identity|embed — page files
                       # plus that group's route.tsx (registry for the group).
                       # Flat: no deeper subfolders. Route-private helpers live
                       # in-file. Never screen→screen imports.
@@ -63,10 +88,12 @@ src/
       ui/             # generic primitives: Pressable, UIButton, TextField,
                       # NumberField (grouped amount input),
                       # Sparkline (price/value chart, Home + coin detail),
-                      # Modal, BottomSheet, ScrollArea, BackButton,
+                      # BottomSheet (the one dialog surface), ScrollArea,
+                      # BackButton,
                       # PushHeader, AsciiRidges(*), Section/SectionHead,
                       # CellGrid, BrandMark
-      shell/          # app chrome: TabBar (bottom|sidebar|rail), TopBar,
+      shell/          # app chrome: TabBar (bottom|sidebar|rail), TopBar
+                      # (rendered by each tab root, not the shell),
                       # BrandTop, ProfileButton, InfoRail,
                       # AppColumn, LoadingScreen, AccountSwitcherModal
       icons.ts        # lucide barrel (deep per-icon imports only)
@@ -111,14 +138,14 @@ composes `feat/chain` + `feat/fiat` — the merge is the page's job, there is
 no `feat/activity`)
 
 - `auth`: Login, Provisioning, Approve
-- `home`: Home (dashboard aggregate; all route-private code in-file)
+- `home`: Home (dashboard aggregate; all route-private code in-file) and
+  Insight (tab root; reads Home's published snapshot)
 - `chain`: Send, Receive, Swap, Activation
 - `fiat`: Money (tab root: IDR balance, actions, ledger feed), Topup,
   FiatTransfer, FiatDetail, FiatLedgerDetail
 - `activity`: Activity, ActivityDetail
 - `identity`: Profile, EditProfile, ConnectedAccounts, Passkey,
-  Sessions, AppConnections, Settings (profile+settings+security merged)
-- `agents`: Agents (tab root: Agent ID attachment + MCP client connections)
+  Sessions, AppConnections, AiAssistants (MCP connections), Settings
 - `embed`: EmbedConnect (iframe entry, shell-routed — not in tab nav)
 
 ## Guards (CI, `rg`-style like the other repo guards)
@@ -266,7 +293,7 @@ fields (address, note, email, OTP) stay `TextField`.
   `View`→`div` (+`flex flex-col`, shim default), `Text`→`span`/`p`/`h1`,
   `Pressable`/`TouchableOpacity`→`shared/components/ui/Pressable.tsx`
   (plain `<button>`), `TextInput`→`TextField.tsx`, `ScrollView`→`ScrollArea.tsx`
-  (same props), `Image`→`img`, `Modal`→`components/ui/Modal.tsx`,
+  (same props), `Image`→`img`, `Modal`→`components/ui/BottomSheet.tsx`,
   `useWindowDimensions`→`shared/hooks/`, `Linking`→`shared/app/openExternal.ts`,
   `Alert`→`window.confirm`. Style helpers live on in `shared/styles/stylesheet.ts`.
 - Exactly one `h1` per screen (screen title; `PushHeader` title is the `h1`
@@ -305,8 +332,8 @@ fields (address, note, email, OTP) stay `TextField`.
   (`title`/`icon`/`note`/`align`).
 - `shared/components/ui/Dialog.tsx` — shadcn Dialog on `@ui-sdk/react/dialog`
   (top layer, focus trap, Escape, focus returned); content is a transparent
-  full-bleed layer so the caller still owns the surface. `Modal` and
-  `BottomSheet` keep their props and their scrim/panel markup.
+  full-bleed layer. `BottomSheet` is the one surface built on it (scrim, title,
+  close, scroll, `footer`), so callers never draw their own.
 - Deliberately not ported: `ScrollArea` (native scroll + themed scrollbar in
   `base.css` is already all it needs). `NumberField` stays ours (grouped IDR
   format + `parseAmountInput` have tests; ui-sdk's Number Input does not
@@ -365,7 +392,11 @@ fields (address, note, email, OTP) stay `TextField`.
   `components/{ui,shell}` + `icons.ts`, `hooks/` (unchanged).
   `useNetworkMode` stays in `hooks/` (view over the `data/` store).
 - `TopBar` + `HomeHeader` moved `feat/wallet/components/` →
-  `components/shell/` (shell chrome, same as TabBar; sole caller is App).
+  `components/shell/`. Ownership: each parent (tab root) page owns its top
+  bar — Home renders `TopBar` (asset-source picker + brand), the other tab
+  roots render their own title row — while every pushed page shares
+  `ui/PushHeader` (back + title + ≤3 actions). The shell mounts neither, and
+  only Home carries the brand bar. A new pushed page must use `PushHeader`.
 - `screens/` → `pages/` in domain folders mirroring `feat/` (= map above);
   `*Screen` suffix stripped (`Home`, not `HomePage` — the folder says it).
   The `Screen` union type keeps its name (router vocabulary, not a file).
@@ -473,7 +504,7 @@ handling, no `createPortal` popover in `pages/` or `feat/`.
 | `ui/TextField.tsx` | `input` | `FIELD_CLASS` (`rounded-md border bg-elevated px-3 py-3 text-base`) |
 | `ui/Label.tsx` | `label` | `text-xs font-medium text-muted-foreground` |
 | `ui/ToggleRow.tsx` | `switch` + `thumb` | calendar-free 20x40 switch, row is a `<label>` |
-| `ui/Dialog.tsx` (`Modal`, `BottomSheet`) | `dialog` + `dialog-content` | transparent full-bleed layer; caller owns surface |
+| `ui/Dialog.tsx` (`BottomSheet`) | `dialog` + `dialog-content` | drawer/centered panel: scrim, title, close, scroll, `footer` |
 | `packages/ui` `Popover` | — (ours) | popover/menu chrome shared with the dashboard |
 | `confirm()` (not ours) | `alert-dialog` via `OverlayHost` (App.tsx) | `@layer components` rules in `base.css` |
 

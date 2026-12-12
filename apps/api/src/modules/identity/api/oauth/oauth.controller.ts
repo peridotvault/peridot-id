@@ -1,4 +1,4 @@
-// The MCP authorization server's HTTP surface (docs/plan/07-agent-integration.md S2).
+// The MCP authorization server's HTTP surface (apps/docs/insight.mdx).
 //
 // `/oauth/*` and `/.well-known/*` are protocol endpoints, not app routes: they
 // carry no `v1` prefix, and only `/oauth/token` is meant for a machine. The

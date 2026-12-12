@@ -64,7 +64,7 @@ Environments: local (solana-test-validator) · devnet (staging) · mainnet (prod
   [network modes](NETWORK_MODES.md) describes mainnet/testnet boundaries.
 - Local agent work adds OAuth authorization and a hand-written, stateless
   MCP Streamable HTTP endpoint (`/mcp`, JSON-RPC JSON responses) without
-  `@modelcontextprotocol/sdk`. See the [agent implementation plan](plan/07-agent-integration.md).
+  `@modelcontextprotocol/sdk`. See the [Insight guide](../apps/docs/insight.mdx).
   This is local implementation status, not a deployment claim.
 
 The module list above is an overview. The full current registration is

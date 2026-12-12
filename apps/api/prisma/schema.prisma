@@ -49,12 +49,6 @@ enum ChainAccountStatus {
   insufficient
 }
 
-enum AgentLinkStatus {
-  proof_verified
-  active
-  revoked
-}
-
 model Identity {
   // Permanent ecosystem PID: `<handle>@pid` (e.g. `ifal@pid`). App-supplied,
   // user-chosen once at onboarding. Immutable (PK), never reused or reassigned
@@ -84,11 +78,6 @@ model Identity {
   // Platform: third-party apps, audit log.
   securityEvents           SecurityEvent[]
   pidApps                  PidApp[]
-  // Agent integration (docs/plan/07-agent-integration.md): Agent ID attachment
-  // proves control of an external holder address. Never a login credential and
-  // never authority over the PeridotID smart account.
-  agentLinks               AgentIdentityLink[]
-  agentLinkChallenges      AgentLinkChallenge[]
   // Relayer hardening (ANT-581 H2): at-most-once broadcast ledger.
   relayerBroadcasts        RelayerBroadcast[]
   // Money rails: the active fiat ledger is in Postgres. Provider account and
@@ -500,8 +489,6 @@ model Chain {
   providerSelections  ProviderChainSelection[]
   contracts           ChainContract[]
   accounts            ChainAccount[]
-  agentLinks          AgentIdentityLink[]
-  agentLinkChallenges AgentLinkChallenge[]
   evmRelayerKey       EvmRelayerKey?
   deployments         TokenDeployment[]
 
@@ -1657,68 +1644,7 @@ model LoginEvent {
   @@map("login_events")
 }
 
-// ---- Agent integration (docs/plan/07-agent-integration.md, stage S1) ----
-
-// Agent ID attachment: proof that this PID controls an external Agentic Wallet
-// holder address. Three authorities stay separate — this row proves control of
-// an address; it is not a login credential and grants no authority over the
-// identity's PeridotID smart account. `reported_name` is what the owner typed;
-// no resolver exists in the MVP, so it must never be rendered as "resolved".
-// `commitment` is an opaque, salted PID binding — never a reversible PID hash.
-model AgentIdentityLink {
-  id                String          @id @default(uuid())
-  pid               String
-  identity          Identity        @relation(fields: [pid], references: [pid], onDelete: Cascade)
-  chainId           String
-  chain             Chain           @relation(fields: [chainId], references: [id], onDelete: Restrict)
-  chainNumber       Int // EIP-155 chain id as signed — never re-derived from the registry
-  agentContract     String // official Agent ID contract, lowercased
-  holderAddress     String // EVM holder address, lowercased
-  reportedName      String
-  commitment        String // 0x + 64 hex
-  status            AgentLinkStatus @default(proof_verified)
-  holderVerifiedAt  DateTime?       @db.Timestamptz(3)
-  verifiedBlock     BigInt? // block the holder status was read at
-  // On-chain activation: PeridotAgentRegistry.AgentLinked(holder, commitment).
-  registryTxHash    String?
-  registryBlock     BigInt?
-  registryBlockHash String?
-  revokedAt         DateTime?       @db.Timestamptz(3)
-  createdAt         DateTime        @default(now()) @db.Timestamptz(3)
-  updatedAt         DateTime        @updatedAt @db.Timestamptz(3)
-
-  @@index([pid])
-  @@index([chainId])
-  @@map("agent_identity_links")
-}
-
-// Short-lived, single-use signing request. `typed_data` is stored verbatim so
-// the server verifies exactly what was offered to the wallet; `digest` is the
-// EIP-712 digest computed at issue time. Consumed with a compare-and-set, so a
-// replayed signature can never mint a second link.
-model AgentLinkChallenge {
-  id            String    @id @default(uuid())
-  pid           String
-  identity      Identity  @relation(fields: [pid], references: [pid], onDelete: Cascade)
-  chainId       String
-  chain         Chain     @relation(fields: [chainId], references: [id], onDelete: Restrict)
-  chainNumber   Int
-  agentContract String
-  holderAddress String
-  reportedName  String
-  nonce         String    @unique
-  typedData     Json
-  digest        String
-  expiresAt     DateTime  @db.Timestamptz(3)
-  consumedAt    DateTime? @db.Timestamptz(3)
-  createdAt     DateTime  @default(now()) @db.Timestamptz(3)
-
-  @@index([pid])
-  @@index([expiresAt])
-  @@map("agent_link_challenges")
-}
-
-// ---- MCP OAuth (docs/plan/07-agent-integration.md, stage S2) ----
+// ---- MCP OAuth (apps/docs/insight.mdx) ----
 
 // A validated `/oauth/authorize` call waiting for the user's consent. Created
 // before login (no pid yet) so a cold visitor can authenticate first; consumed
