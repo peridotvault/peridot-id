@@ -21,7 +21,7 @@ import { fmtDay, fmtDayTime } from "../../shared/data/format";
 import { solanaExplorerTxUrl } from "../../shared/data/networkMode";
 import { openExternalUrl } from "../../shared/app/openExternal";
 import { ListRow, RowTile } from "../../shared/components/ui/ListRow";
-import { ArrowDownLeft, ArrowUpRight, Check, ChevronRight, Copy, Share } from "../../shared/components/icons";
+import { ArrowDownLeft, ArrowDownUp, ArrowUpRight, Check, ChevronRight, Copy, Share } from "../../shared/components/icons";
 import {
   formatAmount,
   formatCompact,
@@ -453,9 +453,9 @@ function evmExplorer(chain: string, txHash: string): HistoryLine["explorer"] {
  * The row and the drawer say the same thing ("BNB → 0x55d3…7955", "To 0x5bab…").
  */
 function HistoryRow({ line, onOpen }: { line: HistoryLine; onOpen: (line: HistoryLine) => void }) {
-  // The arrow alone carries the direction; only the amount keeps the
-  // green/red encoding (colour on the tile read as a second signal).
-  const Icon = line.incoming ? ArrowDownLeft : ArrowUpRight;
+  // Trade reads as the Swap action's own mark (the wallet has no trade entry of
+  // its own); a transfer keeps the in/out arrow. Only the amount is coloured.
+  const Icon = line.kind === "Trade" ? ArrowDownUp : line.incoming ? ArrowDownLeft : ArrowUpRight;
   return (
     <ListRow onPress={() => onOpen(line)}>
       <RowTile>
