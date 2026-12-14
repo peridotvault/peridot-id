@@ -47,16 +47,20 @@ export function CoinHistory({ coin, onDone }: { coin: Coin; onDone: () => void }
           </SectionHead>
         </Section>
       ) : (
-        monthGroups(lines).map((group) => (
-          <Section key={group.key}>
-            <SectionTitle>{group.label}</SectionTitle>
-            <div className="flex flex-col pb-2">
-              {group.lines.map((line) => (
-                <HistoryRow key={line.id} line={line} onOpen={setDetail} />
-              ))}
+        // One block for the whole feed: months are told apart by their heading,
+        // not by a rail (a line per month read as a table, not a timeline).
+        <Section>
+          {monthGroups(lines).map((group) => (
+            <div key={group.key}>
+              <SectionTitle>{group.label}</SectionTitle>
+              <div className="flex flex-col pb-2">
+                {group.lines.map((line) => (
+                  <HistoryRow key={line.id} line={line} onOpen={setDetail} />
+                ))}
+              </div>
             </div>
-          </Section>
-        ))
+          ))}
+        </Section>
       )}
 
       <HistoryDetail line={detail} coin={coin} onClose={() => setDetail(null)} />
