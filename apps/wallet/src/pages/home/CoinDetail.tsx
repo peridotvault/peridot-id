@@ -389,7 +389,7 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
   // chart live there. The band under it is the frame's own fill — taller than
   // the side insets, so the lockup and the address breathe inside the frame.
   ctx.beginPath();
-  ctx.roundRect(36, 36, CARD_W - 72, 1202, 36);
+  ctx.roundRect(36, 36, CARD_W - 72, 1186, 36);
   ctx.fillStyle = "#252525";
   ctx.fill();
 
@@ -518,7 +518,7 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
   // panel above (PAD..RIGHT), so all content shares one column. The lockup SVG
   // is a white wordmark, so it is flattened to a silhouette (brightness 0) to
   // sit on the light frame.
-  const FOOT_Y = 1286;
+  const FOOT_Y = 1278;
   const LOGO_H = 58;
   const EDGE_L = PAD;
   const EDGE_R = RIGHT;
