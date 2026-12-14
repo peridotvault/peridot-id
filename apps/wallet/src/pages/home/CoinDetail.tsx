@@ -37,7 +37,8 @@ import {
  * Coin detail: the market (price, move over the selected range, chart with its
  * range tabs — same block as Home's total), then "Your Balance" (one row per
  * wallet + chain since a coin can live in more than one place), then the
- * reference detail blocks (token, market), then "History" — the five newest of
+ * reference detail block (token identity plus the market behind its price), then
+ * "History" — the five newest of
  * this token's own movements; the block's heading opens the full History screen
  * (one section per month).
  * SPL mints have no CoinGecko
@@ -134,9 +135,10 @@ export function CoinDetail({
       ? []
       : [
           ["Market cap", m.marketCapUsd === undefined ? null : formatCompact(toDisplay(m.marketCapUsd), currency)],
-          ["Total volume (24h)", m.volumeUsd24h === undefined ? null : formatCompact(toDisplay(m.volumeUsd24h), currency)],
-          ["Volume / market cap", volumeRatio === null ? null : `${formatFixed(volumeRatio, 2)}%`],
           ["Fully diluted", m.fdvUsd === undefined ? null : formatCompact(toDisplay(m.fdvUsd), currency)],
+          ["Volume (24h)", m.volumeUsd24h === undefined ? null : formatCompact(toDisplay(m.volumeUsd24h), currency)],
+          ["Volume / market cap", volumeRatio === null ? null : `${formatFixed(volumeRatio, 2)}%`],
+          ["Liquidity", m.liquidityUsd === undefined ? null : formatCompact(toDisplay(m.liquidityUsd), currency)],
         ];
   const filled = marketRows.filter((row): row is [string, string] => row[1] !== null);
 
@@ -255,21 +257,15 @@ export function CoinDetail({
               }
             />
           )}
+          <DetailRow label="Token standard" value={contract === null ? "Native coin" : coin.key.startsWith("solana:") ? "SPL token" : "ERC-20"} />
           <DetailRow label="Token decimals" value={coin.decimals} />
-          <DetailRow label="Token standard" value={contract === null ? "Native coin" : "SPL token"} />
+          {/* Market rows ride along: they describe the same token, and a second
+              section only repeated the heading. */}
+          {filled.map(([label, rowValue]) => (
+            <DetailRow key={label} label={label} value={rowValue} />
+          ))}
         </div>
       </Section>
-
-      {filled.length > 0 && (
-        <Section>
-          <SectionTitle>Market details</SectionTitle>
-          <div className="flex flex-col pb-2">
-            {filled.map(([label, rowValue]) => (
-              <DetailRow key={label} label={label} value={rowValue} />
-            ))}
-          </div>
-        </Section>
-      )}
 
       <Section>
         <SectionTitle>
