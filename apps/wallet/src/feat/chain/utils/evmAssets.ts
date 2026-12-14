@@ -44,7 +44,7 @@ export const tokenMint = (reference: string, contract: string): string =>
 export const nativeCoinId = (reference: string): string => `evm:${PRICE_IDS[reference] ?? reference}`;
 
 /** Chain name for the merged-row detail ("MetaMask Arbitrum"), not the coin. */
-const CHAIN_NAMES: Record<string, string> = {
+export const CHAIN_NAMES: Record<string, string> = {
   "1": "Ethereum",
   "56": "BNB Chain",
   "97": "BNB Testnet",
@@ -59,6 +59,13 @@ const CHAIN_NAMES: Record<string, string> = {
 export function chainLabel(chain: Pick<Chain, "reference" | "name">): string {
   return CHAIN_NAMES[chain.reference] ?? chain.name;
 }
+
+/** Mark for a native coin identity; a registry token carries its own logoUrl. */
+export const NATIVE_IMAGES: Record<string, string> = {
+  "evm:ethereum": apiLogoUrl("public/tokens/ETH.png"),
+  "evm:binancecoin": apiLogoUrl("public/tokens/BNB.png"),
+  "evm:monad": apiLogoUrl("public/tokens/MON.png"),
+};
 
 /**
  * Native coin per chain reference (CoinGecko coin ids 279/825/38927): a token

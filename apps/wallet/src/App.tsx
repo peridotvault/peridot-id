@@ -362,7 +362,6 @@ export default function App() {
             onDone={pop}
             goSend={() => push("send")}
             goReceive={() => push("receive")}
-            onSelectTx={openActivityDetail}
           />
         ) : (
           <NullOverlayFallback label="Coin detail" onClose={pop} />

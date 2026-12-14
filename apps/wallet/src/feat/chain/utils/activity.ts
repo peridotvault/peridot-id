@@ -11,6 +11,18 @@ import { INDEXED_EVM_CHAINS, nativeCoinId } from "./evmAssets.ts";
 /** Chains the API indexes for wallet trades (mainnets only). */
 export const TRADE_CHAINS = ["1", "56", "8453", "42161"] as const;
 
+/**
+ * Per-chain block explorer for the activity drawer ("View on BscScan"). Only
+ * the indexed mains have one; an unknown chain shows no link rather than a
+ * dead one.
+ */
+export const EVM_EXPLORERS: Record<string, { explorer: string; txUrl: string }> = {
+  "1": { explorer: "Etherscan", txUrl: "https://etherscan.io/tx/" },
+  "56": { explorer: "BscScan", txUrl: "https://bscscan.com/tx/" },
+  "8453": { explorer: "BaseScan", txUrl: "https://basescan.org/tx/" },
+  "42161": { explorer: "Arbiscan", txUrl: "https://arbiscan.io/tx/" },
+};
+
 const NATIVE_PLACEHOLDER = "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 /** Wrapped gas coin per chain: the index reports it where the native coin moved. */
 const WRAPPED_NATIVE: Record<string, string> = {
@@ -34,6 +46,8 @@ export interface CoinTrade {
   counterAmount: string;
   valueUsd: number | null;
   txHash: string;
+  /** Pool's DEX id as the index reports it ("uniswap_v3"); null when none. */
+  dex: string | null;
 }
 
 interface ApiTrade {
@@ -47,6 +61,7 @@ interface ApiTrade {
   toToken: string;
   toAmount: string;
   valueUsd: number | null;
+  dex?: string | null;
 }
 
 /** Token address → coin identity: the gas coin merges with its chain's coin row. */
@@ -69,8 +84,8 @@ function expand(trades: ApiTrade[]): CoinTrade[] {
   return trades.flatMap((t) => {
     const at = Date.parse(t.at);
     if (!Number.isFinite(at)) return [];
-    const bought: CoinTrade = { id: `${t.id}:buy`, at, chain: t.chain, side: "buy", asset: coinIdOf(t.chain, t.toToken), amount: t.toAmount, counterAsset: coinIdOf(t.chain, t.fromToken), counterAmount: t.fromAmount, valueUsd: t.valueUsd, txHash: t.txHash };
-    const sold: CoinTrade = { id: `${t.id}:sell`, at, chain: t.chain, side: "sell", asset: coinIdOf(t.chain, t.fromToken), amount: t.fromAmount, counterAsset: coinIdOf(t.chain, t.toToken), counterAmount: t.toAmount, valueUsd: t.valueUsd, txHash: t.txHash };
+    const bought: CoinTrade = { id: `${t.id}:buy`, at, chain: t.chain, side: "buy", asset: coinIdOf(t.chain, t.toToken), amount: t.toAmount, counterAsset: coinIdOf(t.chain, t.fromToken), counterAmount: t.fromAmount, valueUsd: t.valueUsd, txHash: t.txHash, dex: t.dex ?? null };
+    const sold: CoinTrade = { id: `${t.id}:sell`, at, chain: t.chain, side: "sell", asset: coinIdOf(t.chain, t.fromToken), amount: t.fromAmount, counterAsset: coinIdOf(t.chain, t.toToken), counterAmount: t.toAmount, valueUsd: t.valueUsd, txHash: t.txHash, dex: t.dex ?? null };
     return [bought, sold];
   });
 }
@@ -140,6 +155,8 @@ export interface CoinTransfer {
   /** Decimal units, formatted from the chain's base units. */
   amount: string;
   txHash: string;
+  /** The other side of the movement (sender for "in", recipient for "out"). */
+  counterparty: string;
 }
 
 const toUnits = (amount: string, decimals: number): string => {
@@ -184,6 +201,7 @@ export function expandTransfers(rows: ApiTransfer[]): CoinTransfer[] {
       asset: `evm:${t.token.toLowerCase()}`,
       amount: toUnits(t.amount, t.decimals),
       txHash: t.txHash,
+      counterparty: t.counterparty ?? "",
     }];
   });
 }

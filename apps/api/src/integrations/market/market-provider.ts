@@ -22,6 +22,8 @@ export interface ProviderTrade {
   toToken: string;
   toAmount: string;
   valueUsd: number | null;
+  /** Pool's DEX identifier as the provider reports it ("uniswap_v3"); null when absent. */
+  dex: string | null;
 }
 export interface ProviderTradePage {
   trades: ProviderTrade[];

@@ -85,10 +85,10 @@ export function BottomSheet({
           // sheet's full height. The header and footer ride along as sticky
           // bars so both stay reachable.
           "flex flex-col absolute left-0 right-0 mx-auto max-h-[90%] w-full max-w-[576px] overflow-y-auto overflow-x-hidden bg-background shadow-2xl",
-          // The scrollbar stays visible, so its gutter is reserved on both
-          // sides — otherwise the right edge loses the scrollbar's width and
-          // the full-bleed chart sits off-centre.
-          "[scrollbar-gutter:stable_both-edges]",
+          // The scrollbar stays visible. Reserving its gutter on the right only
+          // keeps the sheet's own inset equal to a page's `px-6` on the left
+          // (a both-edges gutter added ~8px there, so sheets read as over-padded).
+          "[scrollbar-gutter:stable]",
           center
             ? "top-1/2 -translate-y-1/2 rounded-xl border border-border"
             : "bottom-0 self-center rounded-t-xl border-t border-border",

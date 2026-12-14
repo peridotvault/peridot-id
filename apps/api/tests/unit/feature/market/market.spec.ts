@@ -94,7 +94,7 @@ test("a held ERC-20 or SPL token charts from the onchain index, never a free-for
 
 test("wallet trades dedupe concurrent reads and lower-case the address", async () => {
   const { service, provider } = setup();
-  const trade = { id: "t1", chain: "8453", txHash: "0xab", at: "2026-12-10T00:00:00Z", kind: "buy" as const, fromToken: "0xweth", fromAmount: "0.1", toToken: "0xtoken", toAmount: "10", valueUsd: 12 };
+  const trade = { id: "t1", chain: "8453", txHash: "0xab", at: "2026-12-10T00:00:00Z", kind: "buy" as const, fromToken: "0xweth", fromAmount: "0.1", toToken: "0xtoken", toAmount: "10", valueUsd: 12, dex: null };
   provider.walletTrades.mockResolvedValueOnce({ trades: [trade], complete: false });
   const address = "0x848A5a211EA2ad7C69d61ce1922ba66dcCeBC16E";
   const [a, b] = await Promise.all([service.walletTrades(address, "8453"), service.walletTrades(address, "8453")]);
@@ -196,7 +196,7 @@ test("onchain trades walk explicit windows and stop only on an empty lookback", 
   const NOW = Date.parse("2026-12-11T00:00:00Z");
   // Last trade ten weeks ago: outside the endpoint's default seven-day answer.
   const ACTIVE = NOW - 70 * 86_400_000;
-  const trade = { id: "t1", attributes: { block_timestamp: new Date(ACTIVE).toISOString(), tx_hash: "0xab", kind: "buy", from_token_address: "0xWETH", from_token_amount: "0.1", to_token_address: "0xTOKEN", to_token_amount: "10", volume_in_usd: "12" } };
+  const trade = { id: "t1", attributes: { block_timestamp: new Date(ACTIVE).toISOString(), tx_hash: "0xab", kind: "buy", from_token_address: "0xWETH", from_token_amount: "0.1", to_token_address: "0xTOKEN", to_token_amount: "10", volume_in_usd: "12", pool_dex: "uniswap_v3" } };
   const quiet = async (url: string) => {
     const u = String(url);
     urls.push(u);
@@ -210,6 +210,8 @@ test("onchain trades walk explicit windows and stop only on an empty lookback", 
     const provider = new CoinGeckoProvider({ get: (k: string) => (k === "COINGECKO_PRO_API_KEY" ? "pro-key" : undefined) } as any);
     const page = await provider.walletTrades(who, "8453", NOW);
     expect(page.trades.map((t) => [t.txHash, t.kind, t.chain])).toEqual([["0xab", "buy", "8453"]]);
+    // The pool's DEX id rides along for the activity drawer; absent upstream means null.
+    expect(page.trades[0].dex).toBe("uniswap_v3");
     // Rows found: the past is not finished, the next open steps back one window.
     expect(page.complete).toBe(false);
     // Every request is an explicit window, never a lone bound or wider than 30 days.

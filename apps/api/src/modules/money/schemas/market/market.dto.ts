@@ -25,6 +25,8 @@ export interface MarketWalletTrade {
   toToken: string;
   toAmount: string;
   valueUsd: number | null;
+  /** Pool's DEX identifier ("uniswap_v3", "pancakeswap"); null when the provider gave none. */
+  dex: string | null;
 }
 export class MarketWalletParams {
   /** EVM address only: the upstream path is built from it, so it is never free-form. */

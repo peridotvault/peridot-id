@@ -142,6 +142,7 @@ export class CoinGeckoProvider implements MarketProvider {
           toToken: String(a.to_token_address ?? "").toLowerCase(),
           toAmount: String(a.to_token_amount ?? ""),
           valueUsd: number(a.volume_in_usd) ?? null,
+          dex: typeof a.pool_dex === "string" && a.pool_dex !== "" ? a.pool_dex : null,
         });
       }
       cursor = read.cursor;

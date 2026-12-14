@@ -63,12 +63,11 @@ export function ActivityDetail({ tx, onDone }: { tx: WalletTransaction; onDone: 
           <Field label="Type" value={tx.type ?? "—"} />
           <Field label="Amount" value={fmtAmount(tx)} />
           <Field label="Asset" value={tx.asset ?? "—"} />
-          <Field label="Counterparty" value={shorten(tx.counterparty)} mono />
+          <Field label="Counterparty" value={shorten(tx.counterparty)} />
           {tx.trade != null && (
             <Field
               label={tx.direction === "out" ? "Received in trade" : "Paid in trade"}
               value={`${fmtCounter(tx.trade.amount, tx.trade.decimals)} ${tx.trade.asset === "SOL" ? "SOL" : shorten(tx.trade.asset)}`}
-              mono
             />
           )}
           <div className="flex flex-col gap-1 px-6 py-3">
@@ -106,11 +105,11 @@ export function ActivityDetail({ tx, onDone }: { tx: WalletTransaction; onDone: 
   );
 }
 
-function Field({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+function Field({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex flex-col gap-1 px-6 py-3">
       <Label>{label}</Label>
-      <span className={mono ? "select-text font-sans text-sm text-foreground" : "select-text font-sans text-sm text-foreground"}>{value}</span>
+      <span className="select-text font-sans text-sm text-foreground">{value}</span>
     </div>
   );
 }
