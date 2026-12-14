@@ -18,6 +18,7 @@ import {
   type CoinTransfer,
 } from "../utils/activity";
 import { historyLines, type HistoryLine } from "../utils/coinHistory";
+import type { BuyLot } from "../utils/costBasis";
 
 /**
  * EVM activity feed for one coin: every linked EVM wallet, indexed chains only.
@@ -69,7 +70,13 @@ function useEvmActivity(
 export function useCoinHistory(
   peridot: ReturnType<typeof usePeridot>["peridot"],
   coin: Coin,
-): { lines: HistoryLine[]; transfers: ReturnType<typeof transfersOf>; busy: boolean; error: string | null } {
+): {
+  lines: HistoryLine[];
+  transfers: ReturnType<typeof transfersOf>;
+  buys: BuyLot[];
+  busy: boolean;
+  error: string | null;
+} {
   const { items: txs, busy, error } = useChainHistory(peridot);
   const asset = coin.key === SOL_COIN_KEY ? "SOL" : contractOf(coin.key);
   const transfers = useMemo(() => (asset ? transfersOf(txs, asset) : []), [txs, asset]);
@@ -78,5 +85,18 @@ export function useCoinHistory(
     () => historyLines(coin, transfers, evmTrades, evmTransfers),
     [coin, transfers, evmTrades, evmTransfers],
   );
-  return { lines, transfers, busy, error };
+  // Buys price the entry; with no recorded buy, what arrived is the basis.
+  const buys = useMemo<BuyLot[]>(() => {
+    const solUnits = (amount: string) => Number(amount) / 10 ** coin.decimals;
+    const sol = transfers
+      .filter((t) => t.direction === "in" && t.trade !== null)
+      .map((t) => ({ at: t.at, units: solUnits(t.amount) }));
+    const evm = evmTrades.filter((t) => t.side === "buy").map((t) => ({ at: t.at, units: Number(t.amount) }));
+    if (sol.length + evm.length > 0) return [...sol, ...evm];
+    return [
+      ...transfers.filter((t) => t.direction === "in").map((t) => ({ at: t.at, units: solUnits(t.amount) })),
+      ...evmTransfers.filter((t) => t.direction === "in").map((t) => ({ at: t.at, units: Number(t.amount) })),
+    ];
+  }, [transfers, evmTrades, evmTransfers, coin.decimals]);
+  return { lines, transfers, buys, busy, error };
 }

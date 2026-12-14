@@ -14,6 +14,8 @@ import { usePeridot } from "../../shared/app/AppContext";
 import { useCoinHistory } from "../../feat/chain/hooks/useCoinHistory";
 import { HistoryDetail, HistoryRow } from "../../feat/chain/components/CoinHistoryRows";
 import type { HistoryLine } from "../../feat/chain/utils/coinHistory";
+import { averageEntry } from "../../feat/chain/utils/costBasis";
+import { fmtDay } from "../../shared/data/format";
 import { ArrowDownLeft, ArrowUpRight, Check, ChevronRight, Copy, Share } from "../../shared/components/icons";
 import {
   formatAmount,
@@ -96,11 +98,30 @@ export function CoinDetail({
   // transfer. Receipt prices are not execution costs. The feed is shared with
   // the full History screen; this block previews its five newest rows.
   const { peridot } = usePeridot();
-  const { lines: historyLines, transfers, busy: historyBusy, error: historyError } = useCoinHistory(peridot, coin);
+  const { lines: historyLines, transfers, buys, busy: historyBusy, error: historyError } = useCoinHistory(peridot, coin);
   const [detail, setDetail] = useState<HistoryLine | null>(null);
 
+  // Average entry price: each buy valued by the token's own daily history at
+  // the time it happened (365 days back, cached in IndexedDB).
+  const [entryUsd, setEntryUsd] = useState<number | null>(null);
+  useEffect(() => {
+    if (id === null || buys.length === 0) {
+      setEntryUsd(null);
+      return;
+    }
+    let alive = true;
+    const take = (points: [number, number][] | null) => {
+      if (alive) setEntryUsd(points === null ? null : averageEntry(buys, points));
+    };
+    const cached = peekHistory(id, "1Y");
+    if (cached !== null) take(cached);
+    getPriceHistory(id, "1Y").then((points) => take(points));
+    return () => {
+      alive = false;
+    };
+  }, [id, buys]);
+
   // Share opens the card preview; the PNG is drawn by drawShareCard below.
-  // Chart and percentage describe market price, not investment performance.
   const [shareOpen, setShareOpen] = useState(false);
   // The card needs the token logo, the lockup and the font faces. Fetch them
   // with the screen, so tapping Share paints on the first frame.
@@ -110,17 +131,26 @@ export function CoinDetail({
     void document.fonts.ready;
   }, [coin.image]);
 
+  // Headline PnL of this holding against its average entry; Entry/Current are
+  // the per-token prices behind it.
+  const units = Number(coin.raw) / 10 ** coin.decimals;
+  const entryPrice = entryUsd === null ? null : priceInCurrency(entryUsd, currency, rates);
+  const pnl = entryPrice === null || value === null ? null : value - entryPrice * units;
+  const pnlPct =
+    entryUsd === null || entryUsd <= 0 || coin.priceUsd === undefined
+      ? null
+      : ((coin.priceUsd - entryUsd) / entryUsd) * 100;
   const shareData: ShareCardData = {
     name: coin.name,
     symbol: coin.symbol,
     image: coin.image,
-    valueText: price === null ? "—" : formatAmount(price, currency),
-    amountText: `${coin.amount} ${coin.symbol}`,
-    pctText: deltaPct === null ? "—" : `${deltaPct >= 0 ? "+" : ""}${formatFixed(deltaPct, 2)}%`,
-    rangeLabel: range,
-    up: deltaPct === null ? null : deltaPct >= 0,
+    pnlText: pnl === null ? "—" : `${pnl > 0 ? "+" : ""}${formatAmount(pnl, currency)}`,
+    pctText: pnlPct === null ? "—" : `${pnlPct >= 0 ? "+" : ""}${formatFixed(pnlPct, 2)}%`,
+    entryText: entryPrice === null ? "—" : formatAmount(entryPrice, currency),
+    currentText: price === null ? "—" : formatAmount(price, currency),
+    dateLabel: fmtDay(Date.now()),
+    up: pnlPct === null ? null : pnlPct >= 0,
     points: series ?? [],
-    sinceText: null,
     marks: transfers.map((t) => ({ t: t.at, buy: t.direction === "in" })),
   };
 
@@ -315,17 +345,17 @@ type ShareCardData = {
   name: string;
   symbol: string;
   image?: string;
-  /** Holding value in the display currency — the card's headline. */
-  valueText: string;
-  /** Balance line under it ("12.5 SOL"). */
-  amountText: string;
+  /** Holding PnL in the display currency — the card's headline. */
+  pnlText: string;
   pctText: string;
-  rangeLabel: string;
+  /** Per-token prices behind the PnL. */
+  entryText: string;
+  currentText: string;
+  /** Today's date, top right. */
+  dateLabel: string;
   up: boolean | null;
   /** Series already scaled to the holding's value; the card only needs its shape. */
   points: HistoryPoint[];
-  /** Optional supporting text; no inferred cost basis is shown. */
-  sinceText: string | null;
   /** Transfer times: incoming green, outgoing red. */
   marks: { t: number; buy: boolean }[];
 };
@@ -419,31 +449,41 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
   ctx.fillStyle = "#a0a0a0";
   ctx.font = "600 30px Manrope, sans-serif";
   ctx.fillText(d.symbol, PAD + 124, 218);
+  // Today's date sits right at the top of the header, flush with the logo top.
   ctx.textAlign = "right";
-  ctx.fillText(d.rangeLabel, RIGHT, 172);
+  ctx.textBaseline = "top";
+  ctx.fillText(d.dateLabel, RIGHT, 112);
+  ctx.textBaseline = "alphabetic";
 
-  // Headline is the holding's value: long IDR figures shrink to fit the panel.
+  // Headline is the holding's PnL: long IDR figures shrink to fit the panel.
   ctx.textAlign = "left";
-  ctx.fillStyle = "#ededed";
+  ctx.fillStyle = accent;
   let size = 92;
   const MAX_W = RIGHT - PAD;
   do {
     ctx.font = `600 ${size}px Manrope, sans-serif`;
     size -= 6;
-  } while (size > 40 && ctx.measureText(d.valueText).width > MAX_W);
-  ctx.fillText(d.valueText, PAD, 372);
-  ctx.fillStyle = "#a0a0a0";
-  ctx.font = "600 30px Manrope, sans-serif";
-  ctx.fillText(d.amountText, PAD, 432);
-  ctx.fillStyle = accent;
-  ctx.font = "600 40px Manrope, sans-serif";
-  ctx.fillText(d.pctText, PAD, 500);
-  if (d.sinceText !== null) {
+  } while (size > 40 && ctx.measureText(d.pnlText).width > MAX_W);
+  ctx.fillText(d.pnlText, PAD, 360);
+  ctx.font = "600 44px Manrope, sans-serif";
+  ctx.fillText(d.pctText, PAD, 420);
+
+  // Entry and Current per-token prices, two columns under the PnL.
+  const HALF = MAX_W / 2;
+  for (const [label, text, x] of [
+    ["Entry", d.entryText, PAD],
+    ["Current", d.currentText, PAD + HALF],
+  ] as const) {
     ctx.fillStyle = "#a0a0a0";
-    ctx.font = "600 30px Manrope, sans-serif";
-    ctx.textAlign = "right";
-    ctx.fillText(d.sinceText, RIGHT, 500);
-    ctx.textAlign = "left";
+    ctx.font = "600 26px Manrope, sans-serif";
+    ctx.fillText(label, x, 492);
+    ctx.fillStyle = "#ededed";
+    let s = 44;
+    do {
+      ctx.font = `600 ${s}px Manrope, sans-serif`;
+      s -= 4;
+    } while (s > 22 && ctx.measureText(text).width > HALF - 24);
+    ctx.fillText(text, x, 544);
   }
 
   // Chart: same series the screen shows, normalized into the plot box.
