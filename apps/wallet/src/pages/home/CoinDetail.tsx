@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { contractOf, historyAsset, shortMint, type Coin } from "../../feat/chain/utils/coins";
 import { CoinIcon, HoldingRow } from "../../feat/chain/components/CoinHoldings";
 import { useCopyAddress } from "../../feat/chain/hooks/useCopyAddress";
@@ -533,15 +533,17 @@ function ShareCardModal({
   data: ShareCardData;
   onClose: () => void;
 }) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const dataRef = useRef(data);
   dataRef.current = data;
-  // Draw once per open, not on every parent render: a redraw clears the canvas
-  // first, so a passing rerender would blank the preview. The ref carries the
-  // range/series of the moment Share was tapped.
-  useEffect(() => {
-    if (visible && canvasRef.current !== null) void drawShareCard(canvasRef.current, dataRef.current);
-  }, [visible]);
+  // The sheet's dialog mounts its body a render after `visible` flips on, so an
+  // effect keyed on `visible` ran while the canvas did not exist yet (the card
+  // stayed blank until some unrelated rerender). A callback ref draws the
+  // moment the node attaches — once per open, never on a passing rerender.
+  const attachCanvas = useCallback((node: HTMLCanvasElement | null) => {
+    canvasRef.current = node;
+    if (node !== null) void drawShareCard(node, dataRef.current);
+  }, []);
 
   const download = () => {
     const canvas = canvasRef.current;
@@ -560,7 +562,7 @@ function ShareCardModal({
   return (
     <BottomSheet visible={visible} title={`Share ${data.name}`} onClose={onClose}>
       <canvas
-        ref={canvasRef}
+        ref={attachCanvas}
         aria-label={`${data.name} share card`}
         className="mx-auto h-auto w-full max-w-[320px] rounded-lg"
       />
