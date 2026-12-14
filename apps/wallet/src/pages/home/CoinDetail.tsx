@@ -17,7 +17,10 @@ import { activityRefs, coinIdLabel, savedCoin, syncActivity, tradesOfCoin, trans
 import { cachedRead } from "../../shared/data/apiCache";
 import { getCachedChains } from "../../shared/data/selectedChains";
 import { fmtDate } from "../../shared/data/format";
-import { ArrowDownLeft, ArrowUpRight, Check, Copy, Share } from "../../shared/components/icons";
+import { theme } from "../../shared/styles/theme";
+import { ListRow, RowTile } from "../../shared/components/ui/ListRow";
+import type { WalletTransaction } from "@peridotvault/pid-types";
+import { ArrowDownLeft, ArrowUpRight, Check, ChevronRight, Copy, Share } from "../../shared/components/icons";
 import {
   formatAmount,
   formatCompact,
@@ -52,11 +55,13 @@ export function CoinDetail({
   onDone,
   goSend,
   goReceive,
+  onSelectTx,
 }: {
   coin: Coin;
   onDone: () => void;
   goSend: () => void;
   goReceive: () => void;
+  onSelectTx: (tx: WalletTransaction) => void;
 }) {
   const [currency] = useState<Currency>(getCurrency);
   const [rates, setRates] = useState<Rates | null>(null);
@@ -94,22 +99,30 @@ export function CoinDetail({
   // On-chain movements: a paired leg is a trade (buys/sells), a lone leg is a
   // transfer. Receipt prices are not execution costs.
   const { peridot } = usePeridot();
-  const { items: txs } = useChainHistory(peridot);
+  const { items: txs, busy: historyBusy, error: historyError } = useChainHistory(peridot);
   const asset = coin.key === "solana:SOL" ? "SOL" : contractOf(coin.key);
   const transfers = useMemo(() => asset ? transfersOf(txs, asset) : [], [txs, asset]);
   const { trades: evmTrades, transfers: evmTransfers } = useEvmActivity(peridot, coin.key);
   // One feed per token: Solana transfers and EVM activity, newest first. An EVM
   // swap also moves the token, so a transfer already shown as a trade is dropped.
-  const historyLines = useMemo(() => {
+  // Only the Solana receipts carry a WalletTransaction, so only they open a
+  // transaction detail; EVM rows stay read-only.
+  const historyLines = useMemo<HistoryLine[]>(() => {
     const traded = new Set(evmTrades.map((t) => t.txHash));
     return [
-      ...transfers.map((t) => ({ id: t.id, at: t.at, text: historyValue(t, coin.decimals, coin.symbol) })),
-      ...evmTrades.map((t) => ({ id: t.id, at: t.at, text: tradeValue(t, coin.symbol) })),
+      ...transfers.map((t) => historyLine(t, coin.decimals, coin.symbol)),
+      ...evmTrades.map((t) => evmTradeLine(t, coin.symbol)),
       ...evmTransfers
         .filter((t) => !traded.has(t.txHash))
-        .map((t) => ({ id: t.id, at: t.at, text: `${
-          t.direction === "in" ? "Received" : "Sent"
-        } · ${formatFixed(Number(t.amount), 4)} ${coin.symbol}` })),
+        .map((t): HistoryLine => ({
+          id: t.id,
+          at: t.at,
+          tx: null,
+          side: t.direction === "in" ? "Received" : "Sent",
+          incoming: t.direction === "in",
+          amount: `${formatFixed(Number(t.amount), 4)} ${coin.symbol}`,
+          counter: null,
+        })),
     ].sort((a, b) => b.at - a.at);
   }, [transfers, evmTrades, evmTransfers, coin.decimals, coin.symbol]);
 
@@ -174,11 +187,11 @@ export function CoinDetail({
       <Section className="border-t-0">
         <SectionHead className="flex flex-col gap-4">
           <div className="flex flex-col gap-1">
-            <span className="font-mono text-3xl text-foreground">
+            <span className="font-sans text-3xl text-foreground">
               {price === null ? "—" : formatAmount(price, currency)}
             </span>
             <span className="flex flex-wrap items-baseline gap-2">
-              <span className={`font-mono text-sm ${tone}`}>
+              <span className={`font-sans text-sm ${tone}`}>
                 {delta === null || deltaPct === null
                   ? "—"
                   : `${delta >= 0 ? "+" : ""}${formatAmount(delta, currency)} (${deltaPct >= 0 ? "+" : ""}${formatFixed(deltaPct, 2)}%)`}
@@ -218,10 +231,10 @@ export function CoinDetail({
               <span className="min-w-0 truncate py-3 font-sans text-base font-semibold text-foreground">{coin.name}</span>
               <span aria-hidden />
               <div className="flex flex-col items-end gap-0.5 py-3">
-                <span className="font-mono text-base font-medium text-foreground">
+                <span className="font-sans text-base font-medium text-foreground">
                   {value === null ? "—" : formatAmount(value, currency)}
                 </span>
-                <span className="font-mono text-xs text-muted-foreground">{coin.amount}</span>
+                <span className="font-sans text-xs text-muted-foreground">{coin.amount}</span>
               </div>
             </div>
 
@@ -257,7 +270,7 @@ export function CoinDetail({
               value={
                 <Pressable onPress={() => copy("contract", contract)} accessibilityLabel="Copy contract address">
                   <span className="flex items-center gap-1.5">
-                    <span className="font-mono" title={contract}>
+                    <span className="font-sans" title={contract}>
                       {shortMint(contract)}
                     </span>
                     {isCopied("contract") ? (
@@ -288,12 +301,17 @@ export function CoinDetail({
 
       <Section>
         <SectionTitle>History</SectionTitle>
-        {historyLines.length === 0 ? (
+        {historyError !== null && (
+          <p role="alert" className="px-6 pb-3 text-xs text-danger">{historyError}</p>
+        )}
+        {historyBusy && historyLines.length === 0 ? (
+          <p role="status" className="px-6 pb-3 text-xs text-muted-foreground">Loading…</p>
+        ) : historyLines.length === 0 ? (
           <p className="px-6 pb-3 text-xs text-muted-foreground">No trades or transfers for this token yet.</p>
         ) : (
           <div className="flex flex-col pb-2">
             {historyLines.map((line) => (
-              <DetailRow key={line.id} label={fmtDate(new Date(line.at).toISOString())} value={line.text} />
+              <HistoryRow key={line.id} line={line} onSelect={onSelectTx} />
             ))}
           </div>
         )}
@@ -304,24 +322,78 @@ export function CoinDetail({
   );
 }
 
+/** One History movement, already split into the slots a row paints. */
+type HistoryLine = {
+  id: string;
+  at: number;
+  /** The Solana receipt behind the line, or null for EVM activity (read-only). */
+  tx: WalletTransaction | null;
+  side: "Buy" | "Sell" | "Received" | "Sent";
+  incoming: boolean;
+  /** Token amount with its symbol ("1.5 SOL"). */
+  amount: string;
+  /** What it was traded against ("300 USDC"); null for a plain transfer. */
+  counter: string | null;
+};
+
 /** One History line: side, amount, and — when the chain proved a trade — what it was traded against. */
-function historyValue(
+function historyLine(
   t: ReturnType<typeof transfersOf>[number],
   decimals: number,
   symbol: string,
-): string {
-  const side = t.trade === null ? (t.direction === "in" ? "Received" : "Sent") : t.direction === "in" ? "Buy" : "Sell";
+): HistoryLine {
+  const incoming = t.direction === "in";
+  const side = t.trade === null ? (incoming ? "Received" : "Sent") : incoming ? "Buy" : "Sell";
   const amount = `${formatFixed(Number(t.amount) / 10 ** decimals, 4)} ${symbol}`;
-  if (t.trade === null) return `${side} · ${amount}`;
-  const counter = t.trade.asset === "SOL" ? "SOL" : shortMint(t.trade.asset);
-  return `${side} · ${amount} · ${formatFixed(Number(t.trade.amount) / 10 ** t.trade.decimals, 4)} ${counter}`;
+  const counter =
+    t.trade === null
+      ? null
+      : `${formatFixed(Number(t.trade.amount) / 10 ** t.trade.decimals, 4)} ${
+          t.trade.asset === "SOL" ? "SOL" : shortMint(t.trade.asset)
+        }`;
+  return { id: t.id, at: t.at, tx: t.tx, side, incoming, amount, counter };
 }
 
 /** One EVM trade line: side, amount, and the asset it was swapped against. */
-function tradeValue(t: CoinTrade, symbol: string): string {
-  const side = t.side === "buy" ? "Buy" : "Sell";
-  const counter = `${formatFixed(Number(t.counterAmount), 4)} ${coinIdLabel(t.counterAsset, symbol)}`;
-  return `${side} · ${formatFixed(Number(t.amount), 4)} ${symbol} · ${counter}`;
+function evmTradeLine(t: CoinTrade, symbol: string): HistoryLine {
+  return {
+    id: t.id,
+    at: t.at,
+    tx: null,
+    side: t.side === "buy" ? "Buy" : "Sell",
+    incoming: t.side === "buy",
+    amount: `${formatFixed(Number(t.amount), 4)} ${symbol}`,
+    counter: `${formatFixed(Number(t.counterAmount), 4)} ${coinIdLabel(t.counterAsset, symbol)}`,
+  };
+}
+
+/**
+ * One History row, on the wallet's one list row (same shape as Activity):
+ * direction tile + side + date, signed amount on the right, chevron only when
+ * the tap actually opens a transaction detail.
+ */
+function HistoryRow({ line, onSelect }: { line: HistoryLine; onSelect: (tx: WalletTransaction) => void }) {
+  const tint = line.incoming ? theme.colors.success : theme.colors.danger;
+  const Icon = line.incoming ? ArrowDownLeft : ArrowUpRight;
+  const tx = line.tx;
+  return (
+    <ListRow onPress={tx === null ? undefined : () => onSelect(tx)}>
+      <RowTile tint={tint}>
+        <Icon size={16} color={tint} />
+      </RowTile>
+      <div className="flex flex-1 flex-col gap-0.5">
+        <span className="font-sans text-base font-semibold text-foreground">{line.side}</span>
+        <span className="font-sans text-xs text-muted-foreground">
+          {fmtDate(new Date(line.at).toISOString())}
+          {line.counter === null ? "" : ` · ${line.counter}`}
+        </span>
+      </div>
+      <span className={`font-sans text-sm font-medium ${line.incoming ? "text-success" : "text-danger"}`}>
+        {line.incoming ? "+" : "-"}{line.amount}
+      </span>
+      {tx === null ? null : <ChevronRight size={16} className="text-muted-foreground" />}
+    </ListRow>
+  );
 }
 
 /**
@@ -450,7 +522,7 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
   ctx.font = "600 46px Manrope, sans-serif";
   ctx.fillText(d.name, PAD + 124, 172);
   ctx.fillStyle = "#a0a0a0";
-  ctx.font = "600 30px \"Source Code Pro\", monospace";
+  ctx.font = "600 30px Manrope, sans-serif";
   ctx.fillText(d.symbol, PAD + 124, 218);
   ctx.textAlign = "right";
   ctx.fillText(d.rangeLabel, RIGHT, 172);
@@ -461,19 +533,19 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
   let size = 92;
   const MAX_W = RIGHT - PAD;
   do {
-    ctx.font = `600 ${size}px "Source Code Pro", monospace`;
+    ctx.font = `600 ${size}px Manrope, sans-serif`;
     size -= 6;
   } while (size > 40 && ctx.measureText(d.valueText).width > MAX_W);
   ctx.fillText(d.valueText, PAD, 372);
   ctx.fillStyle = "#a0a0a0";
-  ctx.font = "600 30px \"Source Code Pro\", monospace";
+  ctx.font = "600 30px Manrope, sans-serif";
   ctx.fillText(d.amountText, PAD, 432);
   ctx.fillStyle = accent;
-  ctx.font = "600 40px \"Source Code Pro\", monospace";
+  ctx.font = "600 40px Manrope, sans-serif";
   ctx.fillText(d.pctText, PAD, 500);
   if (d.sinceText !== null) {
     ctx.fillStyle = "#a0a0a0";
-    ctx.font = "600 30px \"Source Code Pro\", monospace";
+    ctx.font = "600 30px Manrope, sans-serif";
     ctx.textAlign = "right";
     ctx.fillText(d.sinceText, RIGHT, 500);
     ctx.textAlign = "left";
@@ -564,7 +636,7 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
     ctx.fillText("PeridotID", PAD + 40, FOOT_Y + FOOT_H / 2);
   }
   ctx.fillStyle = "#a0a0a0";
-  ctx.font = "600 26px \"Source Code Pro\", monospace";
+  ctx.font = "600 26px Manrope, sans-serif";
   ctx.textAlign = "right";
   ctx.textBaseline = "middle";
   ctx.fillText("peridot.id", RIGHT - 40, FOOT_Y + FOOT_H / 2);

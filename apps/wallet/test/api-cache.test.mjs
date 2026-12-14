@@ -17,6 +17,7 @@ import {
   invalidate,
   isCacheScopeChange,
   peekCached,
+  writeCached,
 } from "../src/shared/data/apiCache.ts";
 import { hydratePrefs, pidDb, prefStorage } from "../src/shared/data/db.ts";
 
@@ -251,6 +252,18 @@ describe("device tier (offline reads)", () => {
     await cachedRead("t-invalidate-keep", { ttlMs: 50, tier: "device" }, async () => "fresh");
     assert.equal(await pidDb().cache.get(cacheStorageKey("t-invalidate-keep")).then((r) => r.tier), "device");
     assert.equal(peekCached("t-invalidate-keep"), "fresh");
+    forgetApiCache();
+  });
+});
+
+describe("writeCached", () => {
+  it("persists a caller-built snapshot for the next visit", async () => {
+    setCacheIdentity("snap@pid");
+    writeCached("insight.snapshot", { total: 42, complete: true });
+    assert.deepEqual(peekCached("insight.snapshot"), { total: 42, complete: true });
+    const row = await pidDb().cache.get(cacheStorageKey("insight.snapshot"));
+    assert.equal(row.tier, "device");
+    assert.deepEqual(row.value, { total: 42, complete: true });
     forgetApiCache();
   });
 });

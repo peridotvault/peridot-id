@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { IconButton } from "../../shared/components/ui/IconButton";
 import { Bird, Cat, ChartLine, Gauge, Minus, Plus, Rabbit } from "../../shared/components/icons";
 import { Section, SectionHead, SectionTitle } from "../../shared/components/ui/Section";
@@ -48,6 +48,25 @@ const BUCKET_FILL: Record<Bucket, string> = {
   Stocks: "#7f9cd8",
   ETFs: "#a58ac9",
 };
+
+/** Screen title row; actions exist only once there is data to act on. */
+function InsightHead({ actions }: { actions?: ReactNode }) {
+  return (
+    <Section className="border-t-0">
+      <SectionHead className="pb-0">
+        <div className="flex items-center justify-between gap-2">
+          <h1 className="text-xl font-semibold text-foreground">Insight</h1>
+          {actions}
+        </div>
+      </SectionHead>
+    </Section>
+  );
+}
+
+/** Placeholder with the real blocks' height, so the page never jumps on load. */
+function SkeletonBlock({ className }: { className: string }) {
+  return <div aria-hidden className={`animate-pulse rounded-lg bg-elevated/60 motion-reduce:animate-none ${className}`} />;
+}
 
 /** Donut of bucket shares. SVG strokes (not a conic-gradient div) so the
  *  geometry is exact and nothing needs a pill radius. Hovering a slice widens
@@ -118,7 +137,7 @@ function AllocationChart({
             style={{ left: hover.x, top: hover.y - 8 }}
           >
             <span className="block text-xs text-muted-foreground">{hover.bucket}</span>
-            <span className="font-mono text-xs text-foreground">{pct(hovered.share)}</span>
+            <span className="font-sans text-xs text-foreground">{pct(hovered.share)}</span>
           </div>
         )}
       </div>
@@ -134,7 +153,7 @@ function AllocationChart({
               <span className="h-2 w-2 shrink-0 rounded-sm" style={{ backgroundColor: BUCKET_FILL[bucket] }} />
               {bucket}
             </span>
-            <span className="font-mono text-xs text-muted-foreground">{pct(share)}</span>
+            <span className="font-sans text-xs text-muted-foreground">{pct(share)}</span>
           </div>
         ))}
       </div>
@@ -184,9 +203,12 @@ function HorizonTabs({ value, onChange }: { value: Horizon; onChange: (h: Horizo
 
 export function Insight({
   snapshot,
+  onGoHome,
 }: {
-  /** Home's loaded portfolio; null only before Home has painted. */
+  /** Home's last portfolio (fresh, or restored from the device cache). */
   snapshot: InsightSnapshot | null;
+  /** Empty state: the portfolio needs Home to load it first. */
+  onGoHome: () => void;
 }) {
   const coins = snapshot?.coins ?? [];
   const total = snapshot?.total ?? 0;
@@ -377,21 +399,43 @@ export function Insight({
     return lines;
   }, [coins.length, top, topShare, total, buckets]);
 
-  if (total <= 0) {
+  // Nothing to show yet: no snapshot at all (first visit on this device before
+  // Home ever loaded), or Home's first paint still loading with a zero total.
+  // Skeleton blocks hold the layout instead of a sentence that looks like an
+  // answer; Home publishes on first paint and the finished read is cached, so
+  // later visits paint real numbers.
+  if (snapshot === null || (!snapshot.complete && total <= 0)) {
     return (
-      <div className="flex flex-1 flex-col">
-          <Section className="border-t-0">
-          <SectionHead className="pb-0">
-            <h1 className="text-xl font-semibold text-foreground">Insight</h1>
+      <div className="flex flex-1 flex-col" role="status" aria-busy="true" aria-label="Loading your portfolio">
+        <InsightHead />
+        <Section>
+          <SectionTitle>Portfolio forecast</SectionTitle>
+          <SectionHead className="flex flex-col gap-3 pt-0">
+            <SkeletonBlock className="h-40" />
+            <SkeletonBlock className="h-3 w-2/3" />
           </SectionHead>
         </Section>
         <Section>
-          <SectionHead>
-            <p className="text-sm text-muted-foreground">
-              {snapshot === null
-                ? "Loading your portfolio…"
-                : "Nothing to analyse yet — fund the smart account or add a source on Home, then come back."}
+          <SectionTitle>Asset allocation</SectionTitle>
+          <SectionHead className="flex flex-col gap-3 pt-0">
+            <SkeletonBlock className="h-32" />
+            <SkeletonBlock className="h-3 w-1/2" />
+          </SectionHead>
+        </Section>
+      </div>
+    );
+  }
+
+  if (total <= 0) {
+    return (
+      <div className="flex flex-1 flex-col">
+        <InsightHead />
+        <Section>
+          <SectionHead className="flex flex-col items-start gap-4">
+            <p className="text-sm leading-5 text-muted-foreground">
+              Nothing to analyse yet — fund the smart account or add a source on Home, then come back.
             </p>
+            <UIButton title="Go to Home" variant="outline" onPress={onGoHome} />
           </SectionHead>
         </Section>
       </div>
@@ -399,30 +443,27 @@ export function Insight({
   }
 
   return (
-    <div className="flex flex-1 flex-col">
-      <Section className="border-t-0">
-        <SectionHead className="pb-0">
-          <div className="flex items-center justify-between">
-            <h1 className="text-xl font-semibold text-foreground">Insight</h1>
-            <div className="flex items-center gap-2">
-              <IconButton
-                label="Projection"
-                icon={<ChartLine size={16} className="text-foreground" />}
-                onPress={() => {
-                  setProjectionStep("input");
-                  setProjectionHorizon(horizon);
-                  setShowProjection(true);
-                }}
-              />
-              <IconButton
-                label="Risk profile"
-                icon={<Gauge size={16} className="text-foreground" />}
-                onPress={() => setShowRisk(true)}
-              />
-            </div>
+    <div className="graph-fade flex flex-1 flex-col">
+      <InsightHead
+        actions={
+          <div className="flex items-center gap-2">
+            <IconButton
+              label="Projection"
+              icon={<ChartLine size={16} className="text-foreground" />}
+              onPress={() => {
+                setProjectionStep("input");
+                setProjectionHorizon(horizon);
+                setShowProjection(true);
+              }}
+            />
+            <IconButton
+              label="Risk profile"
+              icon={<Gauge size={16} className="text-foreground" />}
+              onPress={() => setShowRisk(true)}
+            />
           </div>
-        </SectionHead>
-      </Section>
+        }
+      />
 
       <Section className="border-t-0">
         <SectionTitle>Portfolio forecast</SectionTitle>
@@ -431,7 +472,7 @@ export function Insight({
             <div className="flex flex-row items-center justify-between gap-2">
               <HorizonTabs value={horizon} onChange={setHorizon} />
               <span
-                className="font-mono text-xs font-medium"
+                className="font-sans text-xs font-medium"
                 style={{ color: FORECAST_COLOR }}
                 title={`${horizon} forecast return`}
               >
@@ -465,7 +506,7 @@ export function Insight({
             </span>
             <span className="flex flex-row items-center gap-2 rounded-md border border-border bg-elevated px-2.5 py-1 text-xs">
               <span className="text-muted-foreground">Top</span>
-              <span className="font-mono text-foreground">
+              <span className="font-sans text-foreground">
                 {top ? `${top.coin.symbol ?? top.coin.name} ${pct(topShare)}` : "—"}
               </span>
             </span>
@@ -538,7 +579,7 @@ export function Insight({
                 icon={<Minus size={14} className="text-foreground" />}
                 onPress={() => setRiskLevel(level - 0.5)}
               />
-              <span className="min-w-12 text-center font-mono text-sm text-foreground">
+              <span className="min-w-12 text-center font-sans text-sm text-foreground">
                 {level.toFixed(1)}
                 <span className="text-muted-foreground">/10</span>
               </span>
@@ -558,7 +599,7 @@ export function Insight({
           <div className="flex flex-col gap-3 pb-4">
             <div className="flex flex-row items-center justify-between gap-2">
               <HorizonTabs value={scenarioHorizon} onChange={setScenarioHorizon} />
-              <span className="font-mono text-xs font-medium" style={{ color: FORECAST_COLOR }}>
+              <span className="font-sans text-xs font-medium" style={{ color: FORECAST_COLOR }}>
                 +{pct(goodReturn)}
               </span>
             </div>
@@ -581,7 +622,7 @@ export function Insight({
                   Bad case
                 </span>
               </span>
-              <span className="font-mono text-danger">−{pct(-badReturn)}</span>
+              <span className="font-sans text-danger">−{pct(-badReturn)}</span>
             </div>
           </div>
           {/* Section rail, same convention as the screens: `Section` owns the
@@ -653,7 +694,7 @@ export function Insight({
             </Card>
             <div className="flex flex-col gap-1">
               <span className="text-xs text-muted-foreground">Total Balance</span>
-              <span className="font-mono text-2xl text-foreground">{formatAmount(projectionResult.future, currency)}</span>
+              <span className="font-sans text-2xl text-foreground">{formatAmount(projectionResult.future, currency)}</span>
             </div>
             <AllocationChart
               slices={buckets.map((b) => ({ bucket: b.bucket, share: b.share }))}

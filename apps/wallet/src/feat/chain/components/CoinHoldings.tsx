@@ -55,8 +55,8 @@ export function HoldingRow({
       </div>
       <span className="py-3 text-center font-sans text-sm font-medium text-foreground">{share}</span>
       <div className="flex flex-col items-end gap-0.5 py-3">
-        <span className="font-mono text-sm text-foreground">{value === null ? "—" : formatAmount(value, currency)}</span>
-        <span className="font-mono text-xs text-muted-foreground">{h.amount}</span>
+        <span className="font-sans text-sm text-foreground">{value === null ? "—" : formatAmount(value, currency)}</span>
+        <span className="font-sans text-xs text-muted-foreground">{h.amount}</span>
       </div>
     </div>
   );

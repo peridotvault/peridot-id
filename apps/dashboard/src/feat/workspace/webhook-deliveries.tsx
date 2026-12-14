@@ -36,7 +36,7 @@ export function WebhookDeliveries({ client, appId }: { client: PeridotClient; ap
       <ul className="mt-4 divide-y divide-current/10">{rows.map(row => <li key={row.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
         <div className="min-w-0 flex-1">
           <p className="text-sm">{row.eventType}</p>
-          <p className={`mt-1 break-all font-mono text-xs ${MUTED}`}>{row.id}</p>
+          <p className={`mt-1 break-all font-sans text-xs ${MUTED}`}>{row.id}</p>
           <p className={`mt-1 text-xs ${MUTED}`}>{row.status} · {row.attempts} attempts · {new Date(row.createdAt).toLocaleString()}</p>
           {row.lastError && <p className={`mt-1 break-words text-xs ${ERROR}`}>{row.lastError}</p>}
         </div>

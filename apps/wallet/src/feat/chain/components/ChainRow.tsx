@@ -16,7 +16,7 @@ export function ChainRow({ tx: t, onSelect }: { tx: WalletTransaction; onSelect:
         <span className="font-sans text-base font-semibold text-foreground">{m.label}</span>
         <span className="font-sans text-xs text-muted-foreground">{fmtDate(t.createdAt)} · {t.status}</span>
       </div>
-      {t.amount != null && <span className="font-mono text-sm font-medium text-foreground">{fmtAmount(t)}</span>}
+      {t.amount != null && <span className="font-sans text-sm font-medium text-foreground">{fmtAmount(t)}</span>}
       <ChevronRight size={16} className="text-muted-foreground" />
     </ListRow>
   );

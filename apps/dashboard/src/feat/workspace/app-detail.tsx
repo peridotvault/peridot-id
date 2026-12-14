@@ -84,7 +84,7 @@ function CopyButton({ text }: { text: string }) {
         });
       }}
       title={state === "failed" ? "Copy failed — your browser blocked clipboard access" : undefined}
-      className="font-mono"
+      className="font-sans"
     >
       {state === "done" ? "Copied" : state === "failed" ? "Copy failed" : "Copy"}
     </MiniButton>
@@ -490,7 +490,7 @@ export function AppDetail({
                       }}
                       inputMode="numeric"
                       placeholder="50000"
-                      className={`${FIELD} font-mono text-xs`}
+                      className={`${FIELD} font-sans text-xs`}
                     />
                     <MiniButton
                       variant="solid"
@@ -517,23 +517,23 @@ export function AppDetail({
                   <dl className="mt-3 grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
                     <div>
                       <dt className={`text-xs ${MUTED}`}>Total PIDs</dt>
-                      <dd className="font-mono tabular-nums">{usage.totalPids.toLocaleString("en-US")}</dd>
+                      <dd className="font-sans tabular-nums">{usage.totalPids.toLocaleString("en-US")}</dd>
                     </div>
                     <div>
                       <dt className={`text-xs ${MUTED}`}>Web3 PIDs</dt>
-                      <dd className="font-mono tabular-nums">{usage.web3Pids.toLocaleString("en-US")}</dd>
+                      <dd className="font-sans tabular-nums">{usage.web3Pids.toLocaleString("en-US")}</dd>
                     </div>
                     <div>
                       <dt className={`text-xs ${MUTED}`}>Billable</dt>
-                      <dd className="font-mono tabular-nums">{usage.billablePids.toLocaleString("en-US")}</dd>
+                      <dd className="font-sans tabular-nums">{usage.billablePids.toLocaleString("en-US")}</dd>
                     </div>
                     <div>
                       <dt className={`text-xs ${MUTED}`}>Free allowance</dt>
-                      <dd className="font-mono tabular-nums">{usage.freeAllowance.toLocaleString("en-US")}</dd>
+                      <dd className="font-sans tabular-nums">{usage.freeAllowance.toLocaleString("en-US")}</dd>
                     </div>
                   </dl>
                   <p className={`mt-2 text-xs ${MUTED}`}>
-                    Over allowance: <span className="font-mono tabular-nums">{usage.overagePids.toLocaleString("en-US")}</span>
+                    Over allowance: <span className="font-sans tabular-nums">{usage.overagePids.toLocaleString("en-US")}</span>
                   </p>
                 </Card>
               )}
@@ -558,7 +558,7 @@ export function AppDetail({
                         <span className="shrink-0 text-[10px] font-medium uppercase tracking-[0.08em] text-muted-foreground">
                           Client ID
                         </span>
-                        <code className="min-w-0 truncate font-mono text-xs">{app.clientId}</code>
+                        <code className="min-w-0 truncate font-sans text-xs">{app.clientId}</code>
                         <CopyButton text={app.clientId} />
                       </span>
                       {app.isVerified && (
@@ -593,7 +593,7 @@ export function AppDetail({
                         Public identifier sent in login and token requests. Safe to ship in your frontend.
                       </p>
                       <div className="mt-2 flex items-center gap-2 rounded-md bg-muted/40 px-3 py-1.5">
-                        <code className="min-w-0 flex-1 break-all font-mono text-xs">{app.clientId}</code>
+                        <code className="min-w-0 flex-1 break-all font-sans text-xs">{app.clientId}</code>
                         <CopyButton text={app.clientId} />
                       </div>
                     </Card>
@@ -607,7 +607,7 @@ export function AppDetail({
                         <div className="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
                           <p className="text-xs font-semibold">Copy it now — it will never be shown again.</p>
                           <div className="mt-2 flex flex-wrap items-center gap-2">
-                            <code className="break-all rounded-sm bg-black/40 px-2 py-1 font-mono text-xs">{revealed}</code>
+                            <code className="break-all rounded-sm bg-black/40 px-2 py-1 font-sans text-xs">{revealed}</code>
                             <CopyButton text={revealed} />
                             <MiniButton onClick={() => setRevealed(null)}>Dismiss</MiniButton>
                           </div>
@@ -616,7 +616,7 @@ export function AppDetail({
                         <div className={`mt-2 flex items-center gap-2 text-xs ${MUTED}`}>
                           {app.clientSecretPrefix ? (
                             <span>
-                              <code className="font-mono">{app.clientSecretPrefix}…</code>
+                              <code className="font-sans">{app.clientSecretPrefix}…</code>
                               {app.clientSecretCreatedAt && <> · set {new Date(app.clientSecretCreatedAt).toLocaleDateString()}</>}
                             </span>
                           ) : (
@@ -803,7 +803,7 @@ export function AppDetail({
                         <ul className="mt-2 flex flex-col gap-1.5">
                           {app.allowedOrigins.map((o) => (
                             <li key={o} className="flex items-center justify-between gap-2 rounded-md bg-muted/40 px-3 py-1.5">
-                              <code className="min-w-0 break-all font-mono text-xs">{o}</code>
+                              <code className="min-w-0 break-all font-sans text-xs">{o}</code>
                               <MiniButton
                                 onClick={() => void save({ allowedOrigins: app.allowedOrigins.filter((x) => x !== o) })}
                                 disabled={busy}
@@ -828,7 +828,7 @@ export function AppDetail({
                           }}
                           placeholder="https://mygame.dev"
                           inputMode="url"
-                          className={`${FIELD} font-mono text-xs`}
+                          className={`${FIELD} font-sans text-xs`}
                         />
                         <MiniButton variant="solid" size="sm" onClick={addOrigin} disabled={busy || !newOrigin.trim()} className="self-end">
                           Add
@@ -840,15 +840,15 @@ export function AppDetail({
                     <Card>
                       <p className={SECTION_LABEL}>Webhook endpoint</p>
                       <p className={`mt-1 text-xs ${MUTED}`}>
-                        PeridotID POSTs signed ledger events here (e.g. <code className="font-mono">fiat.transfer.posted</code> when
+                        PeridotID POSTs signed ledger events here (e.g. <code className="font-sans">fiat.transfer.posted</code> when
                         funds land on this app&apos;s escrow account). Every callback carries{" "}
-                        <code className="font-mono">X-Pid-Signature: sha256=&lt;hex&gt;</code> over the raw body.
+                        <code className="font-sans">X-Pid-Signature: sha256=&lt;hex&gt;</code> over the raw body.
                       </p>
                       {revealedWebhook ? (
                         <div className="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
                           <p className="text-xs font-semibold">Copy it now — it will never be shown again.</p>
                           <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-center">
-                            <code className="min-w-0 flex-1 break-all rounded-sm bg-black/40 px-2 py-1 font-mono text-xs">
+                            <code className="min-w-0 flex-1 break-all rounded-sm bg-black/40 px-2 py-1 font-sans text-xs">
                               {revealedWebhook}
                             </code>
                             <div className="flex shrink-0 gap-2">
@@ -859,7 +859,7 @@ export function AppDetail({
                         </div>
                       ) : app.webhookUrl ? (
                         <div className="mt-2 flex items-center justify-between gap-2 rounded-md bg-muted/40 px-3 py-1.5">
-                          <code className="min-w-0 flex-1 break-all font-mono text-xs">{app.webhookUrl}</code>
+                          <code className="min-w-0 flex-1 break-all font-sans text-xs">{app.webhookUrl}</code>
                           <MiniButton onClick={() => void clearWebhook()} disabled={busy}>
                             Remove
                           </MiniButton>
@@ -880,7 +880,7 @@ export function AppDetail({
                           }}
                           placeholder="https://mygame.dev/peridot/webhook"
                           inputMode="url"
-                          className={`${FIELD} font-mono text-xs`}
+                          className={`${FIELD} font-sans text-xs`}
                         />
                         <MiniButton
                           variant="solid"
@@ -941,7 +941,7 @@ export function AppDetail({
                                       onChange={(e) => patchFee(op.key, { percentBps: Math.round((Number(e.target.value) || 0) * 100) })}
                                       inputMode="decimal"
                                       placeholder="0"
-                                      className={`${FIELD} font-mono text-xs`}
+                                      className={`${FIELD} font-sans text-xs`}
                                     />
                                   </label>
                                   <label className="text-xs">
@@ -951,7 +951,7 @@ export function AppDetail({
                                       onChange={(e) => patchFee(op.key, { minIdr: e.target.value.replace(/\D/g, "") })}
                                       inputMode="numeric"
                                       placeholder="0"
-                                      className={`${FIELD} font-mono text-xs`}
+                                      className={`${FIELD} font-sans text-xs`}
                                     />
                                   </label>
                                   <label className="text-xs">
@@ -961,7 +961,7 @@ export function AppDetail({
                                       onChange={(e) => patchFee(op.key, { maxIdr: e.target.value.replace(/\D/g, "") })}
                                       inputMode="numeric"
                                       placeholder="0"
-                                      className={`${FIELD} font-mono text-xs`}
+                                      className={`${FIELD} font-sans text-xs`}
                                     />
                                   </label>
                                   <div className="flex items-end">

@@ -52,8 +52,6 @@ export const theme = {
     sansBold: "'Manrope', system-ui, -apple-system, sans-serif",
     // Landing rule: Host Grotesk carries h1/h2 only, never body copy.
     display: "'Host Grotesk', 'Manrope', system-ui, sans-serif",
-    // Money and other changing figures — monospace by nature.
-    mono: "'Source Code Pro', ui-monospace, monospace",
   },
 };
 

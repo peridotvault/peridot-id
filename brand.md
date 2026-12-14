@@ -41,11 +41,13 @@ Check text contrast against the real surface.
 - **Body and UI:** Manrope (Google Fonts `<link>` in each `index.html`).
 - **Display (`h1`/`h2`) and the wordmark:** Host Grotesk. Headings only —
   never body copy, labels or data.
-- **Money and changing figures:** Source Code Pro — saldo, nominal transaksi,
-  alamat/ID. Never set balances in the display face.
+- **Money and changing figures:** the same UI face (Manrope in the wallet,
+  Space Grotesk in the dashboard). There is no mono family — balances, amounts,
+  addresses and IDs all set in the body face; `tabular-nums` where digits
+  should not jitter. Never set balances in the display face.
 - This is the landing page's type system
   (`peridotbase/apps/peridotbase/apps/web/src/shared/styles/marketing.css`):
-  Manrope reads, Host Grotesk carries display, Source Code Pro carries data.
+  Manrope reads and carries data, Host Grotesk carries display.
 - **Level chips:** Manrope semibold — levels use the same face as the UI;
   there is no badge-only typeface.
 - **Never uppercase.** No `uppercase` / `text-transform` on labels, headings,
@@ -162,8 +164,8 @@ Wallet primitives: `shared/components/ui/{Section,CellGrid}.tsx`.
   shift by 15% if it were copied.
 - No `RailSection`/`RailEdges`/navbar system. Apps are a canvas plus cards; the
   rail vocabulary belongs to the marketing site.
-- `--font-serif` is gone from both apps: display type is Space Grotesk, figures
-  are JetBrains Mono.
+- `--font-serif` is gone from both apps, and so is the mono family: display
+  type is Space Grotesk and figures use the same UI face.
 
 ## Applying the brand
 

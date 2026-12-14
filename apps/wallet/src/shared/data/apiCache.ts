@@ -271,6 +271,17 @@ export function peekCached<T>(key: string): T | null {
   return hit ? (hit.value as T) : null;
 }
 
+/**
+ * Persist a value the caller already produced (a derived snapshot, not a read).
+ * Same tiers and scoping as `cachedRead`, so a reload paints it before the
+ * screen that computes it mounts.
+ */
+export function writeCached(key: string, value: unknown, tier: "local" | "device" = "device"): void {
+  const sk = scoped(key);
+  store.set(sk, { at: Date.now(), value, v: CACHE_VERSION });
+  writeRow(key, tier, value);
+}
+
 /** Drop private reads; shared market data remains usable. */
 function clearPrivate(forget: boolean): void {
   generation++;

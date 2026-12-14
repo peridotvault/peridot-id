@@ -387,7 +387,7 @@ function SettingRow({
           v{setting.version} · {setting.updatedBy} · {formatUpdatedAt(setting.updatedAt)}
         </span>
       </div>
-      <p className="break-all font-mono text-sm">{displaySettingValue(setting.value, setting.valueType)}</p>
+      <p className="break-all font-sans text-sm">{displaySettingValue(setting.value, setting.valueType)}</p>
       <div className="flex flex-wrap gap-2">
         {!editing ? (
           <MiniButton size="sm" onClick={onEdit}>
@@ -471,7 +471,7 @@ function EditForm({
           Changed by {conflict.updatedBy} at {formatUpdatedAt(conflict.updatedAt)} (now v{conflict.version}).
           Your draft is preserved below.
         </p>
-        <p className="mt-2 break-all font-mono text-sm">
+        <p className="mt-2 break-all font-sans text-sm">
           Current: {displaySettingValue(conflict.value, conflict.valueType)}
         </p>
         <div className="mt-2 flex flex-wrap gap-2">
@@ -521,7 +521,7 @@ function EditForm({
         <label className="block text-xs">
           Value (JSON)
           <textarea
-            className={`${FIELD} font-mono`}
+            className={`${FIELD} font-sans`}
             rows={4}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
@@ -661,7 +661,7 @@ function HistoryView({ settingKey, client }: { settingKey: string; client: Perid
             <p className="font-semibold">
               v{h.version} · {h.updatedBy} · {formatUpdatedAt(h.updatedAt)}
             </p>
-            <p className="mt-1 break-all font-mono">
+            <p className="mt-1 break-all font-sans">
               {short(h.oldValue)} → {short(h.newValue)}
             </p>
             <p className={`mt-1 ${MUTED}`}>Reason: {h.reason}</p>

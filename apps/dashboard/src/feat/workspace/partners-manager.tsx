@@ -115,7 +115,7 @@ export function PartnersManager({ client }: { client: PeridotClient }) {
                     </span>
                   )}
                 </p>
-                <p className={`mt-0.5 truncate font-mono text-xs ${MUTED}`} title={app.clientId}>{app.clientId}</p>
+                <p className={`mt-0.5 truncate font-sans text-xs ${MUTED}`} title={app.clientId}>{app.clientId}</p>
                 <p className={`mt-0.5 text-xs ${MUTED}`}>
                   owner {app.ownerPid} · {app.isActive ? "active" : "disabled"}
                 </p>

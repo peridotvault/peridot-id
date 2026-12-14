@@ -20,6 +20,10 @@
       "peridot-id": {
         "type": "remote",
         "url": "https://mcp.peridot.id/mcp"
+      },
+      "coingecko-docs": {
+        "type": "remote",
+        "url": "https://docs.coingecko.com/mcp"
       }
     }
   }

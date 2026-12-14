@@ -190,7 +190,7 @@ function Row({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex flex-col gap-1">
       <Label>{label}</Label>
-      <span className="select-text font-mono text-base text-foreground">{value}</span>
+      <span className="select-text font-sans text-base text-foreground">{value}</span>
     </div>
   );
 }

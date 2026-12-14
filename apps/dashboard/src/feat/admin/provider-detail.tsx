@@ -300,7 +300,7 @@ function OAuthForm({
         </label>
         {oauth && (
           <p className={`text-xs sm:col-span-2 ${MUTED}`}>
-            Redirect URI: <code className="break-all font-mono">{oauth.redirectUri}</code>
+            Redirect URI: <code className="break-all font-sans">{oauth.redirectUri}</code>
             {oauth.secretUpdatedAt ? ` · secret updated ${new Date(oauth.secretUpdatedAt).toLocaleString()}` : ""}
           </p>
         )}
@@ -386,7 +386,7 @@ function FamilyPolicy({
   return (
     <div className="border-t border-line pt-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="font-mono text-xs">{family.code}</p>
+        <p className="font-sans text-xs">{family.code}</p>
         <select
           className="h-8 rounded-sm border border-input bg-background px-2 text-xs focus-ring"
           value={mode}
@@ -410,7 +410,7 @@ function FamilyPolicy({
                   }
                 />
                 <span>{chain.name ?? chain.reference}</span>
-                <span className="font-mono text-muted-foreground">{chain.reference}</span>
+                <span className="font-sans text-muted-foreground">{chain.reference}</span>
                 {!chain.isActive && <span className={WARN}>inactive</span>}
               </label>
             </li>

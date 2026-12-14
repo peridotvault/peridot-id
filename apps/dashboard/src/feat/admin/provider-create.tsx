@@ -50,7 +50,7 @@ export function ProviderCreate({ client }: { client: PeridotClient }) {
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="text-xs">
               Code
-              <input className={`${FIELD} font-mono`} value={code} onChange={(e) => setCode(e.target.value)} placeholder="discord" />
+              <input className={`${FIELD} font-sans`} value={code} onChange={(e) => setCode(e.target.value)} placeholder="discord" />
             </label>
             <label className="text-xs">
               Display name

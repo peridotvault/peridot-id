@@ -58,7 +58,6 @@
   --radius: 0.625rem;
   --topbar-h: 3.5rem;
   --font-sans: "Space Grotesk", system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, monospace;
   /* Topbar height: Button lg h-10 (2.5rem) + py-2 (1rem). Keep in sync with
      Topbar so the app sidebar sits flush under it for exactly one viewport. */
 }
@@ -110,7 +109,6 @@
   --radius-3xl: calc(var(--radius) + 12px);
   --radius-4xl: calc(var(--radius) + 16px);
   --font-sans: var(--font-sans);
-  --font-mono: var(--font-mono);
 }
 
 @theme {

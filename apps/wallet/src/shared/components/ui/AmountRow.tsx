@@ -9,7 +9,7 @@ export function AmountRow({ label, value, strong }: { label: string; value: Reac
       <span className={cn("font-sans text-sm", strong ? "font-semibold text-foreground" : "text-muted-foreground")}>
         {label}
       </span>
-      <span className={cn("select-text font-mono text-sm text-foreground", strong && "font-semibold")}>{value}</span>
+      <span className={cn("select-text font-sans text-sm text-foreground", strong && "font-semibold")}>{value}</span>
     </div>
   );
 }

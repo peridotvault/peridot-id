@@ -34,7 +34,7 @@ export function FiatSection({
     <div className={`${CARD}${onOpen ? " hover:border-border" : ""}`}>
       <CardTop flag="id.webp" label="Rupiah" />
       <span
-        className="truncate font-mono text-2xl text-foreground"
+        className="truncate font-sans text-2xl text-foreground"
         role={balanceIdr === null && busy ? "status" : undefined}
         aria-label={balanceIdr === null && busy ? "Loading Rupiah balance" : undefined}
       >
@@ -69,7 +69,7 @@ export function FiatSection({
 
           <div className={`${CARD} opacity-50`} aria-label="US Dollar balance, coming soon">
             <CardTop flag="usa.webp" label="US Dollar" />
-            <span className="truncate font-mono text-2xl text-foreground">
+            <span className="truncate font-sans text-2xl text-foreground">
               {stripeZero.prefix}{stripeZero.int}
               <span className="text-muted-foreground">{stripeZero.frac}{stripeZero.suffix}</span>
             </span>

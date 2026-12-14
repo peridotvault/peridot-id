@@ -94,7 +94,7 @@ export function ProvidersAdmin({ client }: { client: PeridotClient }) {
                           <ProviderIcon provider={provider} />
                           <span className="min-w-0">
                             <span className="block text-sm font-semibold">{provider.name}</span>
-                            <span className="block font-mono text-xs text-muted-foreground">
+                            <span className="block font-sans text-xs text-muted-foreground">
                               {provider.code} · {provider.protocol}
                               {provider.adapter ? ` · ${provider.adapter}` : ""}
                             </span>

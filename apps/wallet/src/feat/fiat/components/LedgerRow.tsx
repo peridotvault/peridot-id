@@ -25,7 +25,7 @@ export function LedgerRow({ item, onSelect }: { item: FiatLedgerItem; onSelect: 
         <span className="font-sans text-base font-semibold text-foreground">{ledgerLabel(item.kind, incoming)}</span>
         <span className="font-sans text-xs text-muted-foreground">{fmtDate(item.createdAt)} · {ledgerStatusLabel(tx.status)}</span>
       </div>
-      <span className="font-mono text-sm font-medium text-foreground">{sign}{fmtIdr(amount)}</span>
+      <span className="font-sans text-sm font-medium text-foreground">{sign}{fmtIdr(amount)}</span>
       <ChevronRight size={16} className="text-muted-foreground" />
     </ListRow>
   );

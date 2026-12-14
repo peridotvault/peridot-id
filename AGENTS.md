@@ -174,8 +174,8 @@ Details and rollout text: `docs/DATA_ARCHITECTURE.md` step 4.
 ## UI / frontend
 
 - `brand.md` is the source of truth for wallet + dashboard color, type and logo.
-  Dark only; peridot green `#349b65` / `#87ee83`; Space Grotesk everywhere,
-  JetBrains Mono for money and changing figures.
+  Dark only; peridot green `#349b65` / `#87ee83`; Space Grotesk everywhere —
+  figures (money, addresses, IDs) use that same face, there is no mono family.
 - Project skills in `.agents/skills/` (install with `npx skills add … -y`):
   load `frontend-design-guidelines` + `design-taste` for UI work,
   `number-formatting` for amounts, `page-load-animations` for entrance motion,

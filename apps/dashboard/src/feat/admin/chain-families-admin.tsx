@@ -44,8 +44,8 @@ export function ChainFamiliesAdmin({ client }: { client: PeridotClient }) {
       <Card>
         <p className={SECTION_LABEL}>Chain families</p>
         <p className={`mt-1 text-xs ${MUTED}`}>
-          A family is a signing namespace (e.g. <code className="font-mono">solana</code>,{" "}
-          <code className="font-mono">eip155</code>). Chains are added to a family from the Chains
+          A family is a signing namespace (e.g. <code className="font-sans">solana</code>,{" "}
+          <code className="font-sans">eip155</code>). Chains are added to a family from the Chains
           tab; wallet providers select chains per family.
         </p>
         {error && (
@@ -59,7 +59,7 @@ export function ChainFamiliesAdmin({ client }: { client: PeridotClient }) {
         <ul className="mt-4 flex flex-col gap-4">
           {(families ?? []).map((family) => (
             <li key={family.code} className="border-t border-line pt-3">
-              <p className="font-mono text-xs font-semibold">{family.code}</p>
+              <p className="font-sans text-xs font-semibold">{family.code}</p>
               {family.chains.length === 0 ? (
                 <p className={`mt-1 text-xs ${MUTED}`}>No chains in this family.</p>
               ) : (
@@ -67,7 +67,7 @@ export function ChainFamiliesAdmin({ client }: { client: PeridotClient }) {
                   {family.chains.map((chain) => (
                     <li key={chain.id} className={chain.isActive ? "" : MUTED}>
                       {chain.name ?? chain.reference}{" "}
-                      <span className="font-mono text-muted-foreground">{chain.reference}</span>
+                      <span className="font-sans text-muted-foreground">{chain.reference}</span>
                     </li>
                   ))}
                 </ul>
@@ -82,7 +82,7 @@ export function ChainFamiliesAdmin({ client }: { client: PeridotClient }) {
         <div className="mt-3 flex flex-wrap items-end gap-2">
           <label className="text-xs">
             Family code
-            <input className={`${FIELD} font-mono`} value={code} onChange={(e) => setCode(e.target.value)} placeholder="eip155" />
+            <input className={`${FIELD} font-sans`} value={code} onChange={(e) => setCode(e.target.value)} placeholder="eip155" />
           </label>
           <MiniButton variant="solid" onClick={() => void create()} disabled={busy || !code.trim()}>
             {busy ? "Creating…" : "Create family"}

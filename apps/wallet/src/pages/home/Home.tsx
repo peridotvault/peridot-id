@@ -239,8 +239,8 @@ export function Home({
   // Insight reads this snapshot instead of re-fetching: same coins, same
   // total, same rates — the two screens can never disagree.
   useEffect(() => {
-    onSnapshot({ coins, total: totalValue, currency: d.currency, rates: d.rates });
-  }, [coins, d.currency, d.rates, onSnapshot, totalValue]);
+    onSnapshot({ coins, total: totalValue, currency: d.currency, rates: d.rates, complete: d.complete });
+  }, [coins, d.complete, d.currency, d.rates, onSnapshot, totalValue]);
 
   return (
     <div className="flex flex-col">
@@ -778,7 +778,7 @@ function TotalBalanceSection({
       <h1 className="sr-only">Total Balance</h1>
       {loading ? (
         <span
-          className="font-mono text-3xl text-foreground"
+          className="font-sans text-3xl text-foreground"
           role="status"
           aria-label="Loading total balance"
         >
@@ -786,8 +786,8 @@ function TotalBalanceSection({
         </span>
       ) : (
         <div className="flex flex-row items-baseline" aria-label={`${prefix}${int}${frac}${suffix}`}>
-          <span className="font-mono text-3xl text-foreground">{prefix}{int}</span>
-          <span className="font-mono text-2xl text-muted-foreground">{frac}{suffix}</span>
+          <span className="font-sans text-3xl text-foreground">{prefix}{int}</span>
+          <span className="font-sans text-2xl text-muted-foreground">{frac}{suffix}</span>
         </div>
       )}
       <Sparkline points={series} range={range} onRange={setRange} currency={currency} rates={rates} />

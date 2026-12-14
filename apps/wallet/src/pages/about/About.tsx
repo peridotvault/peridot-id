@@ -41,7 +41,7 @@ const FAQ: { q: string; a: ReactNode }[] = [
     a: (
       <p>
         An identity wallet for gaming. You choose one permanent PID — something like{" "}
-        <span className="font-mono">you@pid</span> — and it comes with one personal wallet on Solana. Signing is
+        <span className="font-sans">you@pid</span> — and it comes with one personal wallet on Solana. Signing is
         done by a passkey instead of a password or a seed phrase.
       </p>
     ),

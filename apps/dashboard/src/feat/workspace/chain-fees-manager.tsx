@@ -187,7 +187,7 @@ export function ChainFeesManager({ client }: { client: PeridotClient }) {
                     {fmtBps(v.bps)} · {Object.keys(v.minFee ?? {}).length} chain{Object.keys(v.minFee ?? {}).length === 1 ? "" : "s"} · updated {fmtDateTime(v.updatedAt)}
                   </span>
                 </div>
-                <p className={`mt-1 break-all font-mono text-xs ${MUTED}`}>
+                <p className={`mt-1 break-all font-sans text-xs ${MUTED}`}>
                   {Object.entries(v.minFee ?? {}).map(([chain, floor]) => `${chain}=${floor}`).join(" · ") || "pure percentage — no chain minima"}
                 </p>
                 <p className={`mt-0.5 text-xs ${MUTED}`}>
@@ -214,7 +214,7 @@ export function ChainFeesManager({ client }: { client: PeridotClient }) {
               onChange={(e) => setBps(pctOnly(e.target.value))}
               inputMode="decimal"
               placeholder="0.5"
-              className={`${FIELD} font-mono text-xs`}
+              className={`${FIELD} font-sans text-xs`}
             />
           </label>
           <label className="text-xs">
@@ -223,7 +223,7 @@ export function ChainFeesManager({ client }: { client: PeridotClient }) {
               value={fxSource}
               onChange={(e) => setFxSource(e.target.value)}
               placeholder="CoinGecko USD/IDR"
-              className={`${FIELD} font-mono text-xs`}
+              className={`${FIELD} font-sans text-xs`}
             />
           </label>
           <label className="text-xs">
@@ -232,7 +232,7 @@ export function ChainFeesManager({ client }: { client: PeridotClient }) {
               value={fxAsOf}
               onChange={(e) => setFxAsOf(e.target.value)}
               placeholder="2026-10-27T00:00:00Z"
-              className={`${FIELD} font-mono text-xs`}
+              className={`${FIELD} font-sans text-xs`}
             />
           </label>
         </div>
@@ -251,7 +251,7 @@ export function ChainFeesManager({ client }: { client: PeridotClient }) {
                   onChange={(e) =>
                     setMinima((prev) => prev.map((row, j) => (j === i ? { ...row, namespace: e.target.value as MinimaDraft["namespace"] } : row)))
                   }
-                  className={`${FIELD} font-mono text-xs`}
+                  className={`${FIELD} font-sans text-xs`}
                 >
                   <option value="solana">solana</option>
                   <option value="eip155">eip155</option>
@@ -265,7 +265,7 @@ export function ChainFeesManager({ client }: { client: PeridotClient }) {
                     setMinima((prev) => prev.map((row, j) => (j === i ? { ...row, reference: e.target.value } : row)))
                   }
                   placeholder={m.namespace === "eip155" ? "84532" : "EtWTRABZa68…"}
-                  className={`${FIELD} font-mono text-xs`}
+                  className={`${FIELD} font-sans text-xs`}
                 />
               </label>
               <label className="text-xs">
@@ -277,7 +277,7 @@ export function ChainFeesManager({ client }: { client: PeridotClient }) {
                   }
                   inputMode="numeric"
                   placeholder="17000"
-                  className={`${FIELD} font-mono text-xs`}
+                  className={`${FIELD} font-sans text-xs`}
                 />
               </label>
               <div className="flex items-end gap-2">
@@ -309,7 +309,7 @@ export function ChainFeesManager({ client }: { client: PeridotClient }) {
             <select
               value={days}
               onChange={(e) => setDays(Number(e.target.value))}
-              className={`${FIELD} font-mono text-xs`}
+              className={`${FIELD} font-sans text-xs`}
             >
               <option value={7}>7 days</option>
               <option value={30}>30 days</option>
@@ -334,7 +334,7 @@ export function ChainFeesManager({ client }: { client: PeridotClient }) {
                   <TableHead scope="col" className="py-1 font-medium">Subsidy</TableHead>
                 </TableRow>
               </TableHeader>
-              <TableBody className="font-mono">
+              <TableBody className="font-sans">
                 {summary.map((row) => (
                   <TableRow key={row.day} className={DIVIDER}>
                     <TableCell className="py-1 pr-3">{row.day}</TableCell>

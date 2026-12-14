@@ -42,7 +42,7 @@ export function InfoRail({
             TESTNET
           </span>
         ) : (
-          <span className="mt-1 font-mono text-xs text-muted-foreground">mainnet</span>
+          <span className="mt-1 font-sans text-xs text-muted-foreground">mainnet</span>
         )}
         <nav aria-label="Legal" className="mt-2 flex flex-wrap gap-4">
           {LINKS.map((l) => (

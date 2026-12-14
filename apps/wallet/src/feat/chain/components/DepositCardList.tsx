@@ -19,7 +19,7 @@ function DepositQrModal({ target, onClose }: { target: DepositTarget | null; onC
           <QRCode value={target.qrValue} size={220} bgColor={theme.colors.foreground} fgColor={theme.colors.background} />
         </div>
       )}
-      <span className="w-full break-all text-center select-text font-mono text-xs text-muted-foreground">{target?.address}</span>
+      <span className="w-full break-all text-center select-text font-sans text-xs text-muted-foreground">{target?.address}</span>
     </BottomSheet>
   );
 }
@@ -113,7 +113,7 @@ export function DepositCardList({
                   accessibilityLabel={`Copy ${t.label} address`}
                   onPress={() => (isSol ? onOpen(t) : onCopy(t.key, t.address))}
                 >
-                  <span title={t.address} className="block truncate font-mono text-sm text-muted-foreground">
+                  <span title={t.address} className="block truncate font-sans text-sm text-muted-foreground">
                     {shortAddress(t.address)}
                   </span>
                 </Pressable>

@@ -258,6 +258,10 @@ textarea::placeholder {
   .sign-in-draw {
     animation: none;
   }
+
+  .graph-fade {
+    animation: none;
+  }
 }
 
 /* ui-sdk ships a default button skin (fixed 32px height, 12px inline padding,

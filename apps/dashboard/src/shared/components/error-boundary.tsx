@@ -27,7 +27,7 @@ export class PageErrorBoundary extends Component<{ children: ReactNode }, State>
     return (
       <div role="alert" className="rounded-lg border border-line bg-background p-4">
         <p className="font-semibold tracking-tight">This page failed to render</p>
-        <p className="mt-1 font-mono text-xs text-red-600 dark:text-red-400">{error.message}</p>
+        <p className="mt-1 font-sans text-xs text-red-600 dark:text-red-400">{error.message}</p>
         <button
           type="button"
           onClick={() => this.setState({ error: null })}

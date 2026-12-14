@@ -28,7 +28,7 @@ export function FiatRow({ item, onSelect }: { item: FiatItem; onSelect: (item: F
         <span className="font-sans text-base font-semibold text-foreground">{fiatLabel(item.kind)}</span>
         <span className="font-sans text-xs text-muted-foreground">{fmtDate(item.createdAt)} · {fiatStatusLabel(item.kind, tx.providerStatus)}</span>
       </div>
-      <span className="font-mono text-sm font-medium text-foreground">{sign}{fmtIdr(moved)}</span>
+      <span className="font-sans text-sm font-medium text-foreground">{sign}{fmtIdr(moved)}</span>
       <ChevronRight size={16} className="text-muted-foreground" />
     </ListRow>
   );

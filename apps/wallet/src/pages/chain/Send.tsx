@@ -1,23 +1,36 @@
 import { confirm } from "@ui-sdk/react/alert-dialog";
-import { useEffect, useRef, useState } from "react";
-import { Section, SectionHead } from "../../shared/components/ui/Section";
-import { TextField } from "../../shared/components/ui/TextField";
-import { usePeridot } from "../../shared/app/AppContext";
-import { PushHeader } from "../../shared/components/ui/PushHeader";
-import { UIButton } from "../../shared/components/ui/UIButton";
-import { Label } from "../../shared/components/ui/Label";
-import { sendDestinationError } from "../../feat/chain/utils/solanaAddress";
-import { isNetworkSwitching } from "../../shared/data/networkMode";
-import { useNetworkMode } from "../../shared/hooks/useNetworkMode";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { LinkedWallet } from "@peridotvault/pid-types";
 import {
   FeeApprovalDeniedError,
   classifyFeeFailure,
   shortfallMessage,
   type NormalizedFeeQuote,
 } from "@peridotvault/pid-sdk-js";
+import { Section, SectionHead } from "../../shared/components/ui/Section";
+import { TextField } from "../../shared/components/ui/TextField";
+import { NumberField } from "../../shared/components/ui/NumberField";
+import { BottomSheet } from "../../shared/components/ui/BottomSheet";
+import { ListRow } from "../../shared/components/ui/ListRow";
+import { Pressable } from "../../shared/components/ui/Pressable";
+import { usePeridot } from "../../shared/app/AppContext";
+import { PushHeader } from "../../shared/components/ui/PushHeader";
+import { UIButton } from "../../shared/components/ui/UIButton";
+import { Label } from "../../shared/components/ui/Label";
+import { Wallet } from "../../shared/components/icons";
+import { cachedRead } from "../../shared/data/apiCache";
+import { getCachedChains } from "../../shared/data/selectedChains";
+import { getNetworkMode, isNetworkSwitching } from "../../shared/data/networkMode";
+import { useNetworkMode } from "../../shared/hooks/useNetworkMode";
+import { sendDestinationError } from "../../feat/chain/utils/solanaAddress";
+import { CoinIcon } from "../../feat/chain/components/CoinHoldings";
 import { FeePanel } from "../../feat/chain/components/FeePanel";
 import { gateFeeApproval } from "../../feat/chain/utils/feeReview";
 import { formatSendReceipt } from "../../feat/chain/utils/sendReceipt";
+import { coinsForProvider, SOL_COIN_KEY, type Coin } from "../../feat/chain/utils/coins";
+import { buildSendProviders, type SendProvider } from "../../feat/chain/utils/sendProviders";
+import { couldSignWith, sendWithMetaMask, sendWithPhantom } from "../../feat/chain/utils/externalSend";
+import { fromUnits } from "../../feat/chain/utils/units";
 import {
   FIRST_ACTION_APPROVE_TITLE,
   FIRST_ACTION_REVIEW_NOTICE,
@@ -29,8 +42,6 @@ import {
 } from "../../feat/chain/utils/firstAction";
 import { useQuoteCountdown } from "../../feat/chain/hooks/useQuoteCountdown";
 import { play, startLoop, stopLoop } from "../../shared/sfx/player";
-
-const LAMPORTS_PER_SOL = 1e9;
 
 /** Map API failures to user-facing copy (mirrors FiatTransfer). */
 function friendly(e: unknown): string {
@@ -67,17 +78,51 @@ function failureCopy(
   return friendly(e);
 }
 
-type Phase = "form" | "quoting" | "review" | "sending" | "activating";
+const EVM_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 
-export function Send({ onDone }: { onDone: () => void }) {
+/** Destination error for the picked provider, or null when sendable. */
+function destinationError(provider: SendProvider, to: string): string | null {
+  if (provider.kind !== "evm") return sendDestinationError(to);
+  if (!to.trim()) return "Enter a destination address.";
+  return EVM_ADDRESS.test(to.trim()) ? null : "That doesn't look like an EVM address (0x + 40 hex characters).";
+}
+
+/** The withdraw `asset` for a coin: "SOL", or the SPL mint of its leg. */
+function withdrawAsset(coin: Coin): string {
+  return coin.key === SOL_COIN_KEY ? "SOL" : (coin.holdings[0]?.mint ?? "");
+}
+
+/** RPC the built Solana transfer points at (same network this wallet is on). */
+function solanaRpcUrl(): string | null {
+  const testnet = getNetworkMode() === "testnet";
+  const chain = (getCachedChains() ?? []).find((c) => c.namespace === "solana" && c.isTestnet === testnet);
+  return chain?.rpcUrls?.[0] ?? null;
+}
+
+type Phase = "entry" | "quoting" | "review" | "sending" | "activating";
+
+export function Send({
+  onDone,
+  coins,
+}: {
+  onDone: () => void;
+  /** Home's loaded portfolio (the same rows the wallet shows); null before Home paints. */
+  coins: Coin[] | null;
+}) {
   const { peridot } = usePeridot();
   // Block signing while a network switch propagates (ANT-15 req 3) — the
   // request must never land on the wrong chain mid-transition.
   const net = useNetworkMode();
+  const [wallets, setWallets] = useState<LinkedWallet[]>([]);
+  const [providerKey, setProviderKey] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  // The drawer's coin. `open` is separate so the exit animation still has
+  // content to paint after the close starts.
+  const [picked, setPicked] = useState<Coin | null>(null);
+  const [open, setOpen] = useState(false);
   const [to, setTo] = useState("");
   const [amount, setAmount] = useState("");
-  const [asset, setAsset] = useState("SOL");
-  const [phase, setPhase] = useState<Phase>("form");
+  const [phase, setPhase] = useState<Phase>("entry");
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Non-blocking policy notice (ANT-736 NFR-6): present when the signed
@@ -104,10 +149,46 @@ export function Send({ onDone }: { onDone: () => void }) {
     value: null,
     balance: null,
   });
+  // The submit closure outlives the render that opened the drawer, so the coin
+  // and the provider it submits for live in refs too.
+  const pickedRef = useRef<Coin | null>(null);
+  const providerRef = useRef<SendProvider | null>(null);
 
   // Live expiry for Approve gating (the panel owns the countdown display;
   // this tick re-renders the gate every second).
   const countdown = useQuoteCountdown(reviewQuote);
+
+  // Linked wallets: the external tabs' addresses (send-from), same cached read
+  // Home uses. A failure just means no external tabs.
+  useEffect(() => {
+    let alive = true;
+    cachedRead("auth.wallets", { ttlMs: 60_000, tier: "device", staleOnError: true }, () => peridot.auth.wallets())
+      .then((res) => {
+        if (alive) setWallets(Array.isArray(res) ? (res as LinkedWallet[]) : []);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [peridot]);
+
+  const providers = useMemo(() => buildSendProviders(coins ?? [], wallets), [coins, wallets]);
+  const provider = providers.find((p) => p.key === providerKey) ?? providers[0];
+  const sendable = useMemo(
+    () => (provider ? coinsForProvider(coins ?? [], provider.match) : []),
+    [coins, provider],
+  );
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return sendable;
+    return sendable.filter((c) => c.symbol.toLowerCase().includes(q) || c.name.toLowerCase().includes(q));
+  }, [sendable, query]);
+
+  // The submit closure runs from the drawer, which is rendered by a later
+  // render than the one that opened it — the signer it must use lives in a ref.
+  useEffect(() => {
+    providerRef.current = provider ?? null;
+  }, [provider]);
 
   // ANT-341 FR1: move focus to the error on failed submit (SR + keyboard).
   useEffect(() => {
@@ -129,45 +210,116 @@ export function Send({ onDone }: { onDone: () => void }) {
     [],
   );
 
-  // The SDK expects raw lamports / token units. SOL entries are entered in SOL and
-  // converted here; token entries must be whole raw units.
-  const toLamports = (input: string): string | null => {
-    const trimmed = input.trim();
-    if (asset === "SOL") {
-      const sol = Number(trimmed);
-      if (!Number.isFinite(sol) || sol <= 0) return null;
-      return String(BigInt(Math.round(sol * LAMPORTS_PER_SOL)));
-    }
-    if (!/^\d+$/.test(trimmed)) return null;
-    return trimmed;
-  };
-
   const ctxForError = () => ({
     quote: reviewRef.current.quote,
-    asset,
+    asset: pickedRef.current ? withdrawAsset(pickedRef.current) : "SOL",
     valueBaseUnits: reviewRef.current.value,
     balanceBaseUnits: reviewRef.current.balance,
   });
 
-  const send = async () => {
+  const clearReview = () => {
+    setReviewQuote(null);
+    setReviewValue(null);
+    setReviewBalance(null);
+    reviewRef.current = { quote: null, value: null, balance: null };
+    setFirstAction(false);
+    setupRetriedRef.current = false;
+  };
+
+  const closeDrawer = () => {
+    if (phase === "review") cancelReview();
+    decisionRef.current = null;
+    stopLoop("send");
+    setOpen(false);
+    setPhase("entry");
+    setAmount("");
+    setTo("");
+    clearReview();
+  };
+
+  const openCoin = (coin: Coin) => {
     setError(null);
     setResult(null);
     setPolicyNotice(null);
+    setAmount("");
+    setTo("");
+    clearReview();
+    setPhase("entry");
+    setPicked(coin);
+    pickedRef.current = coin;
+    setOpen(true);
+  };
+
+  /** External wallets sign their own transfer; nothing here is quoted or sponsored. */
+  const sendExternal = async (baseUnits: string) => {
+    const coin = pickedRef.current;
+    const from = providerRef.current;
+    if (!coin || !from?.address) return;
+    const symbol = coin.symbol;
+    const human = `${amount} ${symbol}`;
+    setPhase("sending");
+    startLoop("send");
     try {
-      if (isNetworkSwitching()) {
-        setError("Network is switching — wait a moment, then try again.");
-        return;
+      const mint = coin.key === SOL_COIN_KEY ? undefined : coin.holdings[0]?.mint;
+      let signature: string;
+      if (from.kind === "solana") {
+        const rpcUrl = solanaRpcUrl();
+        if (!rpcUrl) throw new Error("No Solana RPC for this network — switch network and try again.");
+        signature = await sendWithPhantom({ rpcUrl, from: from.address, to: to.trim(), amount: baseUnits, mint });
+      } else {
+        const [, reference, contract] = (mint ?? "").split(":");
+        if (!reference) throw new Error("This token has no chain — reload and try again.");
+        signature = await sendWithMetaMask({ reference, from: from.address, to: to.trim(), amount: baseUnits, contract });
       }
-      const lamports = toLamports(amount);
-      if (lamports === null) {
-        setError(asset === "SOL" ? "Enter an amount greater than 0." : "Token amounts must be whole raw units.");
-        return;
-      }
-      const destError = sendDestinationError(to);
-      if (destError) {
-        setError(destError);
-        return;
-      }
+      setResult(`Sent ${human} from ${from.label}.\nTransaction: ${signature}`);
+      play("sent");
+      closeDrawer();
+    } catch (e) {
+      setPhase("entry");
+      setError(friendly(e));
+      play("failed");
+    } finally {
+      stopLoop("send");
+    }
+  };
+
+  const send = async () => {
+    const coin = pickedRef.current;
+    const from = providerRef.current;
+    if (!coin || !from) return;
+    setError(null);
+    setResult(null);
+    setPolicyNotice(null);
+    if (isNetworkSwitching()) {
+      setError("Network is switching — wait a moment, then try again.");
+      return;
+    }
+    const destError = destinationError(from, to);
+    if (destError) {
+      setError(destError);
+      return;
+    }
+    let lamports: string;
+    try {
+      lamports = fromUnits(amount, coin.decimals);
+    } catch {
+      setError("Enter an amount greater than 0.");
+      return;
+    }
+    if (BigInt(lamports) <= 0n) {
+      setError("Enter an amount greater than 0.");
+      return;
+    }
+    if (BigInt(lamports) > BigInt(coin.raw)) {
+      setError(`Amount exceeds your ${from.label} ${coin.symbol} balance.`);
+      return;
+    }
+    if (from.kind !== "peridot") {
+      await sendExternal(lamports);
+      return;
+    }
+    const asset = withdrawAsset(coin);
+    try {
       setPhase("quoting");
       startLoop("send");
       // Best-effort first-action detection (fail-open: unreadable status
@@ -179,10 +331,9 @@ export function Send({ onDone }: { onDone: () => void }) {
         .catch(() => false);
       setFirstAction(first);
       // Balance is display-only here (shortfall line + Approve gating); the
-      // chain still enforces funds fail-closed at submit time. Unreadable
-      // balance hides the line instead of blocking.
-      const balance = await peridot.wallet.getBalance().catch(() => null);
-      const balanceBaseUnits = typeof balance === "number" && Number.isFinite(balance) ? String(Math.floor(balance)) : null;
+      // chain still enforces funds fail-closed at submit time. A token leg has
+      // no SOL balance in this view, so the shortfall line stays hidden.
+      const balanceBaseUnits = asset === "SOL" ? coin.raw : null;
       const res = await peridot.wallet.withdraw(
         { amount: lamports, asset, to: to.trim() },
         {
@@ -205,7 +356,7 @@ export function Send({ onDone }: { onDone: () => void }) {
       decisionRef.current = null;
       // ANT-748: the receipt names the SETTLED network + PeridotID service legs
       // separately plus the total (pure 50% policy — no minima/floor math here,
-      // just the attested legs). Integer formatting keeps dust-scale fees exact.
+      // just the attested legs). Fees are always lamports, whatever the asset.
       const receipt = formatSendReceipt({
         networkBaseUnits: res.networkFeeLamports,
         serviceBaseUnits: res.protocolFeeLamports,
@@ -237,11 +388,7 @@ export function Send({ onDone }: { onDone: () => void }) {
           play("pending");
         }
       }
-      setPhase("form");
-      setReviewQuote(null);
-      setFirstAction(false);
-      setupRetriedRef.current = false;
-      reviewRef.current = { quote: null, value: null, balance: null };
+      closeDrawer();
     } catch (e) {
       // ANT-333: friendly server-error mapping instead of a raw dump,
       // taxonomy-first (ANT-557 E3) so each failure class reads correctly.
@@ -258,7 +405,7 @@ export function Send({ onDone }: { onDone: () => void }) {
           const setupWarning = await ensureAccountAndActivate(peridot);
           if (setupWarning) setPolicyNotice(setupWarning);
         } catch (setupError) {
-          setPhase("form");
+          setPhase("entry");
           setError(setupError instanceof Error ? setupError.message : String(setupError));
           play("failed");
           return;
@@ -266,11 +413,8 @@ export function Send({ onDone }: { onDone: () => void }) {
         return send();
       }
       const copy = failureCopy(e, ctxForError());
-      setPhase("form");
-      setReviewQuote(null);
-      setFirstAction(false);
-      setupRetriedRef.current = false;
-      reviewRef.current = { quote: null, value: null, balance: null };
+      setPhase("entry");
+      clearReview();
       setError(copy);
       play(e instanceof FeeApprovalDeniedError ? "cancelled" : "failed");
     } finally {
@@ -296,23 +440,23 @@ export function Send({ onDone }: { onDone: () => void }) {
   // ANT-333: confirm before abandoning an in-flight send.
   const busy = phase === "quoting" || phase === "sending" || phase === "activating";
   const goBack = async () => {
-    if (phase === "review") {
-      cancelReview();
+    if (open) {
+      if (busy && !(await confirm({
+        title: "A send is in progress",
+        description: "Leaving now abandons this send. The transaction may still land on chain.",
+        confirmLabel: "Leave",
+      }))) return;
+      closeDrawer();
       return;
     }
-    if (busy && !(await confirm({
-      title: "A send is in progress",
-      description: "Leaving now abandons this send. The transaction may still land on chain.",
-      confirmLabel: "Leave",
-    }))) return;
     onDone();
   };
 
   const gate =
-    reviewQuote != null
+    reviewQuote != null && picked
       ? gateFeeApproval({
           quote: reviewQuote,
-          asset,
+          asset: withdrawAsset(picked),
           valueBaseUnits: reviewValue,
           balanceBaseUnits: reviewBalance,
           nowMs: Date.now(),
@@ -323,86 +467,184 @@ export function Send({ onDone }: { onDone: () => void }) {
   // §7.1) — either source shows the inclusion notice, never an extra step.
   const showFirstAction = firstAction || isFirstActionQuote(reviewQuote);
   const approveTitle = countdown.expired ? "Quote expired" : showFirstAction ? FIRST_ACTION_APPROVE_TITLE : "Approve & sign";
+  const externalReady = provider?.kind === "peridot" || (provider ? couldSignWith(provider.kind) : false);
+
+  const emptyCopy = coins === null
+    ? "Loading your tokens — open Home first, then try again."
+    : sendable.length === 0
+      ? `${provider?.label ?? "This provider"} holds no tokens in this view — set Home's provider picker to All providers to load them.`
+      : `No token matches “${query.trim()}”.`;
+
+  const footer = !open ? undefined : phase === "review" ? (
+    <div className="flex flex-col gap-2">
+      <UIButton title={approveTitle} onPress={approve} disabled={approveBlocked} variant="primary" />
+      <UIButton title="Cancel" onPress={cancelReview} />
+    </div>
+  ) : phase === "entry" ? (
+    <UIButton
+      title={provider?.kind === "peridot" ? "Review fees" : `Send with ${provider?.label ?? "wallet"}`}
+      onPress={send}
+      disabled={!to || !amount || net.switching || !externalReady}
+      variant="primary"
+    />
+  ) : undefined;
 
   return (
     <div className="flex flex-1 flex-col">
       <Section className="border-t-0">
-        <SectionHead className="pt-0 flex flex-col gap-4 pb-8">
+        <SectionHead className="pt-0 flex flex-col gap-4 pb-4">
           <PushHeader onBack={goBack} title="Send" />
-          {phase === "form" && (
-            <>
-              {/* ANT-333: labels explicitly associated with their inputs. */}
-              <Label htmlFor="send-to">Destination (Solana address)</Label>
-              <TextField
-                id="send-to"
-                aria-label="Destination (Solana address)"
-                value={to}
-                onChangeText={setTo}
-                autoCapitalize="none"
-                placeholder="Recipient address"
-              />
-              <Label htmlFor="send-amount">Amount ({asset === "SOL" ? "SOL" : "raw units"})</Label>
-              <TextField
-                id="send-amount"
-                aria-label={`Amount (${asset === "SOL" ? "SOL" : "raw units"})`}
-                value={amount}
-                onChangeText={setAmount}
-                keyboardType="decimal-pad"
-                placeholder={asset === "SOL" ? "0.5" : "0"}
-              />
-              <Label htmlFor="send-asset">Asset (SOL or mint address)</Label>
-              <TextField
-                id="send-asset"
-                aria-label="Asset (SOL or mint address)"
-                value={asset}
-                onChangeText={setAsset}
-                autoCapitalize="none"
-              />
-              <p className="text-xs text-muted-foreground">{asset === "SOL" ? "Amount is in SOL. Confirmed with your passkey (WebAuthn)." : "Token amounts are in raw units. Confirmed with your passkey (WebAuthn)."}</p>
-              {error && <p role="alert" tabIndex={-1} id="send-error" className="text-sm text-danger">{error}</p>}
-              {result && <span role="status" className="select-text whitespace-pre-wrap font-mono text-sm text-foreground">{result}</span>}
-              {policyNotice && <p role="status" className="text-xs text-muted-foreground">Note: {policyNotice}</p>}
-              {net.switching && <p className="text-xs text-muted-foreground">Network is switching — sending is paused until balances reload.</p>}
-              <UIButton title="Review fees" onPress={send} disabled={!to || !amount || net.switching} variant="primary" />
-            </>
-          )}
-          {phase === "quoting" && <p role="status" className="text-xs text-muted-foreground">Loading fee quote…</p>}
-          {phase === "review" && reviewQuote && (
-            <>
-              <h2 id="send-review" tabIndex={-1} className="text-xl font-semibold text-foreground">Review fees</h2>
-              <p className="text-xs text-muted-foreground">
-                Send {asset === "SOL" ? `${Number(reviewValue) / LAMPORTS_PER_SOL} SOL` : `${reviewValue} (raw units)`} to {to.trim()}.
-                Nothing is signed until you approve below.
-              </p>
-              {asset === "SOL" && reviewBalance == null && (
-                <p className="text-xs text-muted-foreground">Balance unavailable — the shortfall check is skipped; on-chain checks still apply.</p>
-              )}
-              <FeePanel
-                quote={reviewQuote}
-                assetSymbol="SOL"
-                decimals={9}
-                valueBaseUnits={asset === "SOL" ? reviewValue : null}
-                balanceBaseUnits={asset === "SOL" ? reviewBalance : null}
-              />
-              {showFirstAction && <p className="text-xs text-muted-foreground">{FIRST_ACTION_REVIEW_NOTICE}</p>}
-              {error && <p role="alert" tabIndex={-1} id="send-error" className="text-sm text-danger">{error}</p>}
-              <UIButton
-                title={approveTitle}
-                onPress={approve}
-                disabled={approveBlocked}
-                variant="primary"
-              />
-              <UIButton title="Cancel" onPress={cancelReview} />
-            </>
-          )}
-          {phase === "sending" && (
-            <p role="status" className="text-xs text-muted-foreground">
-              {firstAction ? FIRST_ACTION_SENDING_COPY : "Waiting for passkey… approve in your authenticator to sign the quoted send."}
-            </p>
-          )}
-          {phase === "activating" && <p role="status" className="text-xs text-muted-foreground">{SETUP_PROGRESS_COPY}</p>}
+          <TextField
+            aria-label="Search tokens"
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Search tokens"
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+          {/* Provider filter: one tab per provider holding something. Scrolls
+              sideways when there are more than fit the width. */}
+          <div className="-mx-6 flex gap-2 overflow-x-auto px-6 pb-1">
+            {providers.map((p) => {
+              const active = p.key === provider?.key;
+              return (
+                <Pressable
+                  key={p.key}
+                  className="shrink-0"
+                  onPress={() => setProviderKey(p.key)}
+                  accessibilityState={{ selected: active }}
+                  accessibilityLabel={`Send from ${p.label}`}
+                >
+                  <div
+                    className={`flex items-center gap-2 rounded-md border px-3 py-2 ${
+                      active ? "border-primary bg-elevated" : "border-border hover:bg-hover"
+                    }`}
+                  >
+                    {p.image ? (
+                      <img src={p.image} alt="" width={16} height={16} loading="lazy" className="shrink-0 object-contain" />
+                    ) : (
+                      <Wallet size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                    )}
+                    <span className="whitespace-nowrap font-sans text-sm font-medium text-foreground">{p.label}</span>
+                  </div>
+                </Pressable>
+              );
+            })}
+          </div>
         </SectionHead>
       </Section>
+
+      <Section>
+        {visible.length === 0 ? (
+          <p className="px-6 py-4 text-xs text-muted-foreground">{emptyCopy}</p>
+        ) : (
+          visible.map((coin) => (
+            <ListRow key={coin.key} onPress={() => openCoin(coin)} accessibilityLabel={`Send ${coin.name}`}>
+              <CoinIcon symbol={coin.symbol} image={coin.image} />
+              <div className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate font-sans text-base font-semibold text-foreground">{coin.name}</span>
+                <span className="truncate font-sans text-xs text-muted-foreground">{coin.symbol}</span>
+              </div>
+              <span className="shrink-0 font-sans text-base font-medium tabular-nums text-foreground">{coin.amount}</span>
+            </ListRow>
+          ))
+        )}
+      </Section>
+
+      {(error || result || policyNotice || net.switching) && !open && (
+        <Section>
+          <SectionHead className="py-3 flex flex-col gap-2">
+            {error && <p role="alert" tabIndex={-1} id="send-error" className="text-sm text-danger">{error}</p>}
+            {result && <span role="status" className="select-text whitespace-pre-wrap font-sans text-sm text-foreground">{result}</span>}
+            {policyNotice && <p role="status" className="text-xs text-muted-foreground">Note: {policyNotice}</p>}
+            {net.switching && <p className="text-xs text-muted-foreground">Network is switching — sending is paused until balances reload.</p>}
+          </SectionHead>
+        </Section>
+      )}
+
+      <BottomSheet
+        visible={open}
+        title={picked ? `Send ${picked.symbol}` : "Send"}
+        onClose={closeDrawer}
+        closeDisabled={busy}
+        footer={footer}
+      >
+        {picked && provider && (
+          <>
+            <p className="font-sans text-xs text-muted-foreground">
+              {picked.amount} {picked.symbol} available · signed in {provider.label}
+            </p>
+            {phase === "entry" && (
+              <>
+                <Label htmlFor="send-amount">Amount ({picked.symbol})</Label>
+                <NumberField
+                  id="send-amount"
+                  aria-label={`Amount (${picked.symbol})`}
+                  value={amount}
+                  onChangeText={setAmount}
+                  decimals={Math.min(picked.decimals, 9)}
+                />
+                <Label htmlFor="send-to">{provider.kind === "evm" ? "Destination (0x address)" : "Destination (Solana address)"}</Label>
+                <TextField
+                  id="send-to"
+                  aria-label="Destination address"
+                  value={to}
+                  onChangeText={setTo}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  placeholder={provider.kind === "evm" ? "0x…" : "Recipient address"}
+                />
+                {provider.kind === "peridot" && (
+                  <p className="text-xs text-muted-foreground">Confirmed with your passkey (WebAuthn).</p>
+                )}
+                {provider.kind === "solana" && (
+                  <p className="text-xs text-muted-foreground">
+                    Signed in {provider.label} — it must be on the same network as this wallet.
+                  </p>
+                )}
+                {provider.kind === "evm" && (
+                  <p className="text-xs text-muted-foreground">
+                    Signed in {provider.label} — it switches to this token&apos;s chain, then sends.
+                  </p>
+                )}
+                {!externalReady && (
+                  <p role="alert" className="text-sm text-danger">{provider.label} isn&apos;t installed in this browser.</p>
+                )}
+                {error && <p role="alert" tabIndex={-1} id="send-error" className="text-sm text-danger">{error}</p>}
+              </>
+            )}
+            {phase === "quoting" && <p role="status" className="text-xs text-muted-foreground">Loading fee quote…</p>}
+            {phase === "review" && reviewQuote && (
+              <>
+                <h2 id="send-review" tabIndex={-1} className="text-xl font-semibold text-foreground">Review fees</h2>
+                <p className="text-xs text-muted-foreground">
+                  Send {amount} {picked.symbol} to {to.trim()}. Nothing is signed until you approve below.
+                </p>
+                {withdrawAsset(picked) === "SOL" && reviewBalance == null && (
+                  <p className="text-xs text-muted-foreground">Balance unavailable — the shortfall check is skipped; on-chain checks still apply.</p>
+                )}
+                <FeePanel
+                  quote={reviewQuote}
+                  assetSymbol="SOL"
+                  decimals={9}
+                  valueBaseUnits={withdrawAsset(picked) === "SOL" ? reviewValue : null}
+                  balanceBaseUnits={withdrawAsset(picked) === "SOL" ? reviewBalance : null}
+                />
+                {showFirstAction && <p className="text-xs text-muted-foreground">{FIRST_ACTION_REVIEW_NOTICE}</p>}
+                {error && <p role="alert" tabIndex={-1} id="send-error" className="text-sm text-danger">{error}</p>}
+              </>
+            )}
+            {phase === "sending" && (
+              <p role="status" className="text-xs text-muted-foreground">
+                {provider.kind === "peridot"
+                  ? firstAction ? FIRST_ACTION_SENDING_COPY : "Waiting for passkey… approve in your authenticator to sign the quoted send."
+                  : `Confirm the transfer in ${provider.label}…`}
+              </p>
+            )}
+            {phase === "activating" && <p role="status" className="text-xs text-muted-foreground">{SETUP_PROGRESS_COPY}</p>}
+          </>
+        )}
+      </BottomSheet>
     </div>
   );
 }

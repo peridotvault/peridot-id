@@ -82,11 +82,11 @@ export function LoginActivityAdmin({ client }: { client: PeridotClient }) {
         <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <label className="text-xs">
             App ID
-            <input className={`${FIELD} font-mono`} value={appId} onChange={(e) => setAppId(e.target.value)} placeholder="app UUID" />
+            <input className={`${FIELD} font-sans`} value={appId} onChange={(e) => setAppId(e.target.value)} placeholder="app UUID" />
           </label>
           <label className="text-xs">
             PID
-            <input className={`${FIELD} font-mono`} value={pid} onChange={(e) => setPid(e.target.value)} placeholder="ifal@pid" />
+            <input className={`${FIELD} font-sans`} value={pid} onChange={(e) => setPid(e.target.value)} placeholder="ifal@pid" />
           </label>
           <label className="text-xs">
             Provider
@@ -164,9 +164,9 @@ export function LoginActivityAdmin({ client }: { client: PeridotClient }) {
               <TableBody>
                 {data.events.map((event) => (
                   <TableRow key={event.id} className="border-b border-line/60">
-                    <TableCell className="py-2 pr-3 font-mono">{new Date(event.occurredAt).toLocaleString()}</TableCell>
+                    <TableCell className="py-2 pr-3 font-sans">{new Date(event.occurredAt).toLocaleString()}</TableCell>
                     <TableCell className="py-2 pr-3">{event.app?.name ?? event.appId}</TableCell>
-                    <TableCell className="py-2 pr-3 font-mono">{event.pid}</TableCell>
+                    <TableCell className="py-2 pr-3 font-sans">{event.pid}</TableCell>
                     <TableCell className="py-2 pr-3">{event.provider?.name ?? "—"}</TableCell>
                     <TableCell className={`py-2 pr-3 ${event.providerEvidence === "unknown" || !event.providerEvidence ? "text-amber-700 dark:text-amber-300" : ""}`}>
                       {event.providerEvidence ?? "unknown"}

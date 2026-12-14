@@ -55,9 +55,8 @@
   --radius-xl: 0.875rem;
 
   /* The landing page's type system (apps/web/src/shared/styles/marketing.css):
-     Manrope reads, Host Grotesk carries h1/h2, Source Code Pro carries money,
-     addresses and other changing figures. */
+     Manrope reads, Host Grotesk carries h1/h2. One family for figures too —
+     money is sans like the rest of the copy (no separate mono face). */
   --font-sans: "Manrope", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-display: "Host Grotesk", "Manrope", system-ui, sans-serif;
-  --font-mono: "Source Code Pro", ui-monospace, monospace;
 }

@@ -107,11 +107,11 @@ export function PopupReview({
       {summary && (
         <div className="flex flex-col gap-1 pt-3">
           <span className="font-sans text-xs font-medium text-muted-foreground">Requested action</span>
-          <p className="line-clamp-3 select-text break-words font-mono text-xs text-paragraph">{summary}</p>
+          <p className="line-clamp-3 select-text break-words font-sans text-xs text-paragraph">{summary}</p>
           {longSummary && (
             <details className="flex flex-col">
               <summary className="cursor-pointer font-sans text-xs text-muted-foreground">Show full request</summary>
-              <p className="mt-1 max-h-40 select-text overflow-y-auto break-all font-mono text-xs text-paragraph">
+              <p className="mt-1 max-h-40 select-text overflow-y-auto break-all font-sans text-xs text-paragraph">
                 {summary}
               </p>
             </details>
@@ -122,11 +122,11 @@ export function PopupReview({
       {unknown && (
         <div className="flex flex-col gap-1 pt-3">
           <span className="font-sans text-xs font-medium text-muted-foreground">Unknown program</span>
-          <span className="select-text break-all font-mono text-xs text-paragraph">{unknown.description.target}</span>
+          <span className="select-text break-all font-sans text-xs text-paragraph">{unknown.description.target}</span>
           <Pressable onPress={copyTarget} accessibilityRole="button" accessibilityLabel="Copy program address">
             <span className="text-xs text-muted-foreground">{copied ? "Copied" : "Copy address"}</span>
           </Pressable>
-          <span className="break-all font-mono text-xs text-paragraph">
+          <span className="break-all font-sans text-xs text-paragraph">
             {unknown.description.dataLen} bytes · sha256:{unknown.description.dataHashHex}
           </span>
           <p className="font-sans text-xs text-muted-foreground">
@@ -159,7 +159,7 @@ export function PopupReview({
 
       <div className="flex flex-col mt-1 gap-3">
         {approvingPid && (
-          <span className="self-start rounded-md border border-line px-2 py-1 font-mono text-xs text-paragraph">
+          <span className="self-start rounded-md border border-line px-2 py-1 font-sans text-xs text-paragraph">
             {approvingPid}
             {switched ? " · signing as this account" : ""}
           </span>

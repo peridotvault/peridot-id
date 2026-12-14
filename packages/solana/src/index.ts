@@ -136,6 +136,8 @@ export type { ChainRpc, NftItem, ParsedTx, TokenBalance, TokenInfo } from "./rpc
 export { getNftsOf, parseMetadataString, parseMetadataUri } from "./rpc.js";
 export { SolanaAdapter } from "./adapter.js";
 export type { TransactionStatus } from "./adapter.js";
+export { buildExternalTransfer } from "./external.js";
+export type { PreparedExternalTransfer } from "./external.js";
 export type { PasskeyAssertion, PasskeySigner } from "@peridotvault/pid-core";
 export { Keypair, PublicKey } from "@solana/web3.js";
 export type { Keypair as SolanaKeypair } from "@solana/web3.js";

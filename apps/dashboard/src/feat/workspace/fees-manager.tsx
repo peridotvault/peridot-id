@@ -242,7 +242,7 @@ export function FeesManager({ client }: { client: PeridotClient }) {
               PPN held separately as a liability: {treasury ? fmtIdr(treasury.taxIdr) : "—"}.
             </p>
             <p className={`mt-1 text-xs ${MUTED}`}>
-              Sum of posted <code className="font-mono">fiat_fee</code> rows — internal ledger balance, not a
+              Sum of posted <code className="font-sans">fiat_fee</code> rows — internal ledger balance, not a
               transferable account. Admin only.
             </p>
           </Card>
@@ -263,7 +263,7 @@ export function FeesManager({ client }: { client: PeridotClient }) {
                   onChange={(e) => setPolicyDraft((d) => ({ ...d, percent: pctOnly(e.target.value) }))}
                   inputMode="decimal"
                   placeholder="0.1"
-                  className={`${FIELD} font-mono text-xs`}
+                  className={`${FIELD} font-sans text-xs`}
                 />
               </label>
               <label className="text-xs">
@@ -273,7 +273,7 @@ export function FeesManager({ client }: { client: PeridotClient }) {
                   onChange={(e) => setPolicyDraft((d) => ({ ...d, minIdr: digitsOnly(e.target.value) }))}
                   inputMode="numeric"
                   placeholder="100"
-                  className={`${FIELD} font-mono text-xs`}
+                  className={`${FIELD} font-sans text-xs`}
                 />
               </label>
               <label className="text-xs">
@@ -283,7 +283,7 @@ export function FeesManager({ client }: { client: PeridotClient }) {
                   onChange={(e) => setPolicyDraft((d) => ({ ...d, maxIdr: digitsOnly(e.target.value) }))}
                   inputMode="numeric"
                   placeholder="0"
-                  className={`${FIELD} font-mono text-xs`}
+                  className={`${FIELD} font-sans text-xs`}
                 />
               </label>
               <label className="text-xs">
@@ -293,7 +293,7 @@ export function FeesManager({ client }: { client: PeridotClient }) {
                   onChange={(e) => setPolicyDraft((d) => ({ ...d, taxPercent: pctOnly(e.target.value) }))}
                   inputMode="decimal"
                   placeholder="11"
-                  className={`${FIELD} font-mono text-xs`}
+                  className={`${FIELD} font-sans text-xs`}
                 />
               </label>
               <div className="flex items-end">
@@ -327,7 +327,7 @@ export function FeesManager({ client }: { client: PeridotClient }) {
                   onChange={(e) => setDokuTaxPercent(pctOnly(e.target.value))}
                   inputMode="decimal"
                   placeholder="11"
-                  className={`${FIELD} font-mono text-xs`}
+                  className={`${FIELD} font-sans text-xs`}
                 />
               </label>
               <MiniButton variant="solid" size="sm" onClick={() => void saveDokuTax()} disabled={busy} className="mb-0.5">
@@ -355,25 +355,25 @@ export function FeesManager({ client }: { client: PeridotClient }) {
                         disabled={busy}
                       />
                       {r.label}
-                      <code className={`font-mono text-xs font-normal ${MUTED}`}>{r.methodKey}</code>
+                      <code className={`font-sans text-xs font-normal ${MUTED}`}>{r.methodKey}</code>
                     </label>
                     {d.enabled ? (
                       <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-5">
                         <label className="text-xs">
                           Percent (%)
-                          <input value={d.percent} onChange={(e) => patchDraft(r.methodKey, { percent: pctOnly(e.target.value) })} inputMode="decimal" placeholder="0" className={`${FIELD} font-mono text-xs`} />
+                          <input value={d.percent} onChange={(e) => patchDraft(r.methodKey, { percent: pctOnly(e.target.value) })} inputMode="decimal" placeholder="0" className={`${FIELD} font-sans text-xs`} />
                         </label>
                         <label className="text-xs">
                           Flat (IDR)
-                          <input value={d.flatIdr} onChange={(e) => patchDraft(r.methodKey, { flatIdr: digitsOnly(e.target.value) })} inputMode="numeric" placeholder="0" className={`${FIELD} font-mono text-xs`} />
+                          <input value={d.flatIdr} onChange={(e) => patchDraft(r.methodKey, { flatIdr: digitsOnly(e.target.value) })} inputMode="numeric" placeholder="0" className={`${FIELD} font-sans text-xs`} />
                         </label>
                         <label className="text-xs">
                           Min (IDR)
-                          <input value={d.minIdr} onChange={(e) => patchDraft(r.methodKey, { minIdr: digitsOnly(e.target.value) })} inputMode="numeric" placeholder="0" className={`${FIELD} font-mono text-xs`} />
+                          <input value={d.minIdr} onChange={(e) => patchDraft(r.methodKey, { minIdr: digitsOnly(e.target.value) })} inputMode="numeric" placeholder="0" className={`${FIELD} font-sans text-xs`} />
                         </label>
                         <label className="text-xs">
                           Max (IDR, 0 = no cap)
-                          <input value={d.maxIdr} onChange={(e) => patchDraft(r.methodKey, { maxIdr: digitsOnly(e.target.value) })} inputMode="numeric" placeholder="0" className={`${FIELD} font-mono text-xs`} />
+                          <input value={d.maxIdr} onChange={(e) => patchDraft(r.methodKey, { maxIdr: digitsOnly(e.target.value) })} inputMode="numeric" placeholder="0" className={`${FIELD} font-sans text-xs`} />
                         </label>
                         <div className="flex items-end">
                           <MiniButton variant="solid" size="sm" onClick={() => void saveRate(r.methodKey, d)} disabled={busy} className="w-full">

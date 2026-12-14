@@ -25,7 +25,7 @@ export function DepositAddressCard({
       </span>
       <Pressable className="w-full text-left" onPress={onCopy} accessibilityLabel="Copy deposit address">
         <div className="flex w-full items-center justify-between gap-2 py-3">
-          <span className="select-text flex-1 font-mono text-sm text-foreground">
+          <span className="select-text flex-1 font-sans text-sm text-foreground">
             {address ? `${address.slice(0, 8)}…${address.slice(-8)}` : "—"}
           </span>
           {copied ? (

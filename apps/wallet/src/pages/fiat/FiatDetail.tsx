@@ -47,7 +47,7 @@ export function FiatDetail({ item: initial, onDone }: { item: FiatItem; onDone: 
 
       <Section>
         <SectionHead className="pb-0">
-        <span className="font-mono text-2xl text-foreground">{fmtIdr(tx.netIdr ?? tx.grossIdr)}</span>
+        <span className="font-sans text-2xl text-foreground">{fmtIdr(tx.netIdr ?? tx.grossIdr)}</span>
 
         {awaitingPayment && (
           <div className="mt-3 flex flex-col gap-3 pt-3">

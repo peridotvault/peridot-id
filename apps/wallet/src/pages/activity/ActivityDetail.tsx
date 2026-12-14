@@ -45,7 +45,7 @@ export function ActivityDetail({ tx, onDone }: { tx: WalletTransaction; onDone: 
 
       <Section>
         <SectionHead className="pb-0">
-          {tx.amount != null && <span className="font-mono text-2xl text-foreground">{fmtAmount(tx)}</span>}
+          {tx.amount != null && <span className="font-sans text-2xl text-foreground">{fmtAmount(tx)}</span>}
 
         {tx.type === "ACTIVATION" && (
           <div className="mt-3 flex flex-col py-3">
@@ -74,7 +74,7 @@ export function ActivityDetail({ tx, onDone }: { tx: WalletTransaction; onDone: 
           <div className="flex flex-col gap-1 px-6 py-3">
             <Label>Fees</Label>
             {tx.fees != null ? (
-              <span className="select-text font-mono text-sm text-foreground">
+              <span className="select-text font-sans text-sm text-foreground">
                 Network {fmtFee(tx.fees.networkFee, tx.fees)} · Service {fmtFee(tx.fees.platformFee, tx.fees)} · Total {fmtFee(tx.fees.totalFee, tx.fees)}
               </span>
             ) : (
@@ -110,7 +110,7 @@ function Field({ label, value, mono }: { label: string; value: string; mono?: bo
   return (
     <div className="flex flex-col gap-1 px-6 py-3">
       <Label>{label}</Label>
-      <span className={mono ? "select-text font-mono text-sm text-foreground" : "select-text font-sans text-sm text-foreground"}>{value}</span>
+      <span className={mono ? "select-text font-sans text-sm text-foreground" : "select-text font-sans text-sm text-foreground"}>{value}</span>
     </div>
   );
 }

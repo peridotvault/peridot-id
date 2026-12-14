@@ -79,11 +79,11 @@ export function UsersAdmin({ client }: { client: PeridotClient }) {
             <TableBody>
               {data.users.map((user) => (
                 <TableRow key={user.pid} className="border-b border-line/60">
-                  <TableCell className="py-2 pr-3 font-mono">{user.pid}</TableCell>
+                  <TableCell className="py-2 pr-3 font-sans">{user.pid}</TableCell>
                   <TableCell className="py-2 pr-3">{user.displayName ?? "—"}</TableCell>
-                  <TableCell className="py-2 pr-3 text-right font-mono">{idr.format(Number(user.balanceIdr))}</TableCell>
+                  <TableCell className="py-2 pr-3 text-right font-sans">{idr.format(Number(user.balanceIdr))}</TableCell>
                   <TableCell className="py-2 pr-3">{user.loginMethod ?? "—"}</TableCell>
-                  <TableCell className="py-2 pr-3 font-mono">
+                  <TableCell className="py-2 pr-3 font-sans">
                     {user.lastLoginAt ? new Date(user.lastLoginAt).toLocaleString() : "—"}
                   </TableCell>
                 </TableRow>

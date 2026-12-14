@@ -314,7 +314,7 @@ fields (address, note, email, OTP) stay `TextField`.
 - Mapping used everywhere: hint `text-xs text-muted-foreground`, error
   `text-sm text-danger`, label `text-xs font-medium text-muted-foreground`,
   section title `<SectionTitle>` (`text-base font-semibold`, `h2`), screen
-  title `text-xl font-semibold`, mono `font-mono text-sm`. No arbitrary
+  title `text-xl font-semibold`, figures `font-sans text-sm`. No arbitrary
   `text-[13px]`; radius stays md/lg/xl per control.
 - Never uppercase: no `uppercase` utility and no CAPS copy (acronyms keep
   their own case). Guard: `rg -n "uppercase" apps/wallet/src` must print

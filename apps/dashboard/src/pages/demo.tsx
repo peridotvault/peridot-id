@@ -111,7 +111,7 @@ export default function DemoPage() {
         <h2 className="text-base font-semibold tracking-tight">1 · Connect</h2>
         {pid ? (
           <p className="mt-1 text-sm">
-            Signed in as <code className="break-all font-mono">{pid}</code>
+            Signed in as <code className="break-all font-sans">{pid}</code>
             {name ? ` (${name})` : ""}
           </p>
         ) : (
@@ -140,7 +140,7 @@ export default function DemoPage() {
         </div>
         {deposit && (
           <p className="mt-3 text-sm">
-            Intent <code className="break-all font-mono">{deposit.providerRef}</code> — pay {deposit.grossIdr} to receive {deposit.netIdr}.{" "}
+            Intent <code className="break-all font-sans">{deposit.providerRef}</code> — pay {deposit.grossIdr} to receive {deposit.netIdr}.{" "}
             <a className="text-muted-foreground transition-colors hover:text-foreground" href={deposit.paymentUrl} target="_blank" rel="noreferrer">
               Reopen payment page
             </a>
@@ -172,7 +172,7 @@ export default function DemoPage() {
         </div>
         {receipt && (
           <p className="mt-3 text-sm">
-            Transfer <code className="break-all font-mono">{receipt.entryGroup}</code> — {receipt.status}. Amount {receipt.amountIdr} (
+            Transfer <code className="break-all font-sans">{receipt.entryGroup}</code> — {receipt.status}. Amount {receipt.amountIdr} (
             {receipt.direction}).
           </p>
         )}

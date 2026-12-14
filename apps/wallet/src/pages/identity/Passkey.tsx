@@ -105,7 +105,7 @@ export function Passkey({ onDone }: { onDone: () => void }) {
                   <span className="font-sans text-xs text-muted-foreground">Added {fmtDate(a.createdAt)}</span>
                   <span className="font-sans text-xs text-muted-foreground">Last used {fmtDate(a.lastUsedAt)}</span>
                   {a.credentialId && (
-                    <span className="overflow-hidden text-ellipsis whitespace-nowrap font-mono text-xs text-muted-foreground" title={`ID ${a.credentialId}`}>
+                    <span className="overflow-hidden text-ellipsis whitespace-nowrap font-sans text-xs text-muted-foreground" title={`ID ${a.credentialId}`}>
                       ID {a.credentialId}
                     </span>
                   )}

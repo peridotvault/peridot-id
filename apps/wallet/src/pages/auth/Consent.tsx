@@ -94,7 +94,7 @@ export function Consent() {
                     onChange={() => toggle(a.id)}
                     disabled={busy}
                   />
-                  <span className="font-mono text-xs">
+                  <span className="font-sans text-xs">
                     {a.address.slice(0, 6)}…{a.address.slice(-6)} · chain {a.chainId}
                   </span>
                 </label>

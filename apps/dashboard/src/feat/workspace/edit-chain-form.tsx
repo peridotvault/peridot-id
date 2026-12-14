@@ -77,7 +77,7 @@ export function EditChainForm({
 
   return (
     <div>
-      <div className={`break-all rounded-lg border border-line bg-background px-3 py-2 font-mono text-xs ${MUTED}`}>
+      <div className={`break-all rounded-lg border border-line bg-background px-3 py-2 font-sans text-xs ${MUTED}`}>
         {chain.namespace}:{chain.reference} · id {chain.id}
       </div>
       {error && <p role="alert" className={`mt-3 text-sm ${ERROR}`}>{error}</p>}
@@ -97,7 +97,7 @@ export function EditChainForm({
             onChange={(e) => setDecimals(e.target.value)}
             inputMode="numeric"
             placeholder="18"
-            className={`${FIELD} font-mono`}
+            className={`${FIELD} font-sans`}
           />
         </label>
         <label className="text-sm">
@@ -152,7 +152,7 @@ export function EditChainForm({
             placeholder="https://…"
             rows={3}
             spellCheck={false}
-            className={`${FIELD} font-mono`}
+            className={`${FIELD} font-sans`}
           />
         </label>
       </div>

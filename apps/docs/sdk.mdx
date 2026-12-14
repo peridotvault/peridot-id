@@ -26,6 +26,7 @@ const peridot = Peridot({
       const url = await peridot.auth.login(); // Google OAuth URL — navigate to it
       if (url) window.location.assign(url);
     }
+    return ok; // true → the SDK replays the failed request once
   },
 });
 ```
@@ -247,8 +248,11 @@ cookies/state yourself.
 
 ## Refreshing
 
-Usually you never call `refresh()` directly — the `onUnauthorized` callback does it. If
-you need to force a refresh:
+Usually you never call `refresh()` directly — the `onUnauthorized` callback does it.
+Return `true` from that callback once the session is refreshed: the SDK then replays the
+request that hit the `401` exactly once, so the caller sees data instead of an error
+(a `401` means the request never ran, so the replay is safe). If you need to force a
+refresh:
 
 ```ts
 const ok = await peridot.auth.refresh(); // true if a new session was issued

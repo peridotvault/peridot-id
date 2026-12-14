@@ -20,7 +20,7 @@ function middle(text: string, max = 32): string {
 export function AppOriginBadge({ origin, className }: { origin: string; className?: string }) {
   return (
     <span
-      className={`inline-flex max-w-full items-center rounded-md border border-border bg-elevated px-2 py-1 font-mono text-xs text-paragraph ${className ?? ""}`}
+      className={`inline-flex max-w-full items-center rounded-md border border-border bg-elevated px-2 py-1 font-sans text-xs text-paragraph ${className ?? ""}`}
       title={origin}
     >
       {middle(originHost(origin))}

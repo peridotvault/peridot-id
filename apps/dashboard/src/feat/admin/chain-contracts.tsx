@@ -26,7 +26,7 @@ export function ChainContracts({
     <Card>
       <div className="flex flex-col gap-2">
         {contracts.map((k) => (
-          <div key={k.type} className="flex items-center gap-2 font-mono text-xs">
+          <div key={k.type} className="flex items-center gap-2 font-sans text-xs">
             <span className="w-44 shrink-0 font-sans font-medium">{k.type}</span>
             <span className="truncate" title={k.address}>{k.address}</span>
             {!k.isActive && <span className={`font-sans ${ERROR}`}>disabled</span>}
@@ -106,7 +106,7 @@ function ContractForm({
           onChange={(e) => setAddress(e.target.value)}
           placeholder="0x…"
           spellCheck={false}
-          className={`${FIELD} font-mono`}
+          className={`${FIELD} font-sans`}
         />
       </label>
       <MiniButton variant="solid" size="lg"

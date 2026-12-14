@@ -32,6 +32,7 @@ const peridot = Peridot({
       const url = await peridot.auth.login();
       if (url) window.location.assign(url);
     }
+    return ok; // true → the request that hit the 401 is replayed once
   },
 });
 
@@ -231,7 +232,7 @@ entry point.
 | `popupBaseUrl` | `string` | optional; popup host for delegated ceremonies, e.g. `https://peridot.id` (no prod default) |
 | `feePayerStore` | `SecretStore` | optional; defaults to in-memory |
 | `historyStore` | `HistoryStore` | optional; defaults to localStorage-backed |
-| `onUnauthorized` | `() => void` | called on `401` (except `/v1/auth/*`) |
+| `onUnauthorized` | `() => void \| boolean \| Promise<void \| boolean>` | called on `401` (except `/v1/auth/*`); return `true` after refreshing the session and the failed request is replayed once |
 
 ## Publish
 

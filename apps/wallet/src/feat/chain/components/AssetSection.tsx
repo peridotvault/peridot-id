@@ -45,15 +45,15 @@ export function CoinRows({
             <CoinIcon symbol={coin.symbol} image={coin.image} />
             <div className="flex min-w-0 flex-1 flex-col">
               <span className="truncate font-sans text-base font-semibold text-foreground">{coin.name}</span>
-              <span className="truncate font-mono text-xs text-muted-foreground">
+              <span className="truncate font-sans text-xs text-muted-foreground">
                 {price === null ? "—" : formatAmount(price, currency)}
               </span>
             </div>
             <div className="flex shrink-0 flex-col items-end gap-0.5">
-              <span className="font-mono text-base font-medium text-foreground">
+              <span className="font-sans text-base font-medium text-foreground">
                 {value === null ? "—" : formatAmount(value, currency)}
               </span>
-              <span className="font-mono text-xs text-muted-foreground">{coin.amount}</span>
+              <span className="font-sans text-xs text-muted-foreground">{coin.amount}</span>
             </div>
           </ListRow>
         );

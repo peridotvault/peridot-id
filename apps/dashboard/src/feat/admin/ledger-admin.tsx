@@ -173,8 +173,8 @@ export function LedgerAdmin({ client }: { client: PeridotClient }) {
               <TableBody>
                 {balances.map(([owner, balance]) => (
                   <TableRow key={owner} className="border-b border-line/60">
-                    <TableCell className="py-2 pr-3 font-mono">{owner}</TableCell>
-                    <TableCell className="py-2 pr-3 text-right font-mono">{fmtIdr(balance)}</TableCell>
+                    <TableCell className="py-2 pr-3 font-sans">{owner}</TableCell>
+                    <TableCell className="py-2 pr-3 text-right font-sans">{fmtIdr(balance)}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -192,7 +192,7 @@ export function LedgerAdmin({ client }: { client: PeridotClient }) {
               {chain.ok ? <Badge tone="success">chain valid</Badge> : <Badge tone="danger">chain broken</Badge>}
               <span className={`ml-2 ${MUTED}`}>{chain.checked} posted row(s) verified</span>
             </p>
-            <p className={`break-all font-mono ${MUTED}`}>head {chain.headHash}</p>
+            <p className={`break-all font-sans ${MUTED}`}>head {chain.headHash}</p>
             {chain.firstBadIdempotencyKey && <p className={ERROR}>first bad row: {chain.firstBadIdempotencyKey}</p>}
             {chain.error && <p className={ERROR}>{chain.error}</p>}
             {chain.postedUnchained > 0 && (
@@ -216,7 +216,7 @@ export function LedgerAdmin({ client }: { client: PeridotClient }) {
           <label className="text-xs">
             PID
             <input
-              className={`${FIELD} font-mono`}
+              className={`${FIELD} font-sans`}
               value={pid}
               onChange={(e) => setPid(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter") void loadJournal(); }}
@@ -256,14 +256,14 @@ export function LedgerAdmin({ client }: { client: PeridotClient }) {
                   <TableBody>
                     {journal.rows.map((row) => (
                       <TableRow key={row.id} className="border-b border-line/60">
-                        <TableCell className="py-2 pr-3 font-mono">{new Date(row.createdAt).toLocaleString()}</TableCell>
+                        <TableCell className="py-2 pr-3 font-sans">{new Date(row.createdAt).toLocaleString()}</TableCell>
                         <TableCell className="py-2 pr-3">{row.kind}</TableCell>
-                        <TableCell className="py-2 pr-3 text-right font-mono">
+                        <TableCell className="py-2 pr-3 text-right font-sans">
                           {row.direction === "out" ? "-" : ""}{fmtIdr(row.amountIdr)}
                         </TableCell>
                         <TableCell className="py-2 pr-3">{row.direction}</TableCell>
                         <TableCell className="py-2 pr-3">{row.status}</TableCell>
-                        <TableCell className="py-2 pr-3 font-mono">{row.counterpartyPid ?? "—"}</TableCell>
+                        <TableCell className="py-2 pr-3 font-sans">{row.counterpartyPid ?? "—"}</TableCell>
                       </TableRow>
                     ))}
                   </TableBody>

@@ -175,14 +175,14 @@ export function LedgerDanger({ client }: { client: PeridotClient }) {
       <Card className="border-destructive/40">
         <p className={`${SECTION_LABEL} ${DANGER}`}>Adjustment — balanced correction (audited)</p>
         <p className={`mt-1 text-xs ${MUTED}`}>
-          Debits <span className="font-mono">fromPid</span> and credits <span className="font-mono">toPid</span> with the same amount, one entry group,
+          Debits <span className="font-sans">fromPid</span> and credits <span className="font-sans">toPid</span> with the same amount, one entry group,
           immutable once posted. The sender balance is rechecked inside the transaction.
         </p>
         <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label className="text-xs">
             From PID (debited)
             <input
-              className={`${FIELD} font-mono`}
+              className={`${FIELD} font-sans`}
               value={adjust.fromPid}
               onChange={(e) => setAdjust({ ...adjust, fromPid: e.target.value })}
               placeholder="sender@pid"
@@ -191,7 +191,7 @@ export function LedgerDanger({ client }: { client: PeridotClient }) {
           <label className="text-xs">
             To PID (credited)
             <input
-              className={`${FIELD} font-mono`}
+              className={`${FIELD} font-sans`}
               value={adjust.toPid}
               onChange={(e) => setAdjust({ ...adjust, toPid: e.target.value })}
               placeholder="recipient@pid"
@@ -200,7 +200,7 @@ export function LedgerDanger({ client }: { client: PeridotClient }) {
           <label className="text-xs">
             Amount (whole IDR)
             <input
-              className={`${FIELD} font-mono`}
+              className={`${FIELD} font-sans`}
               inputMode="numeric"
               value={adjust.amount}
               onChange={(e) => setAdjust({ ...adjust, amount: e.target.value.replace(/\D/g, "") })}

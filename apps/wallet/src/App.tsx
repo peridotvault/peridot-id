@@ -4,7 +4,7 @@ import { Peridot, BrowserPasskeySigner } from "@peridotvault/pid-sdk-js";
 import { readPopupParams } from "@peridotvault/pid-sdk-js";
 import { API_BASE_URL, BOOT_NETWORK_MODE } from "./shared/app/config";
 import { historyStore } from "./shared/data/historyStore";
-import { forgetApiCache } from "./shared/data/apiCache";
+import { forgetApiCache, peekCached, writeCached } from "./shared/data/apiCache";
 import { AppContext } from "./shared/app/AppContext";
 import { refreshSession } from "./shared/app/sessionRefresh";
 import { readEmbedParams, createEmbedClient } from "./feat/embed/utils/embedClient";
@@ -106,11 +106,14 @@ export default function App() {
       // First-party origin: inline ceremonies are legitimate here (this IS the
       // trusted DOM). Third-party dapps omit the signer and use the popup.
       passkeySigner: new BrowserPasskeySigner(),
-      onUnauthorized: () => {
-        void refreshSession(() => peridot.auth.refresh()).then((res) => {
-          if (res === true) return;
+      onUnauthorized: (): Promise<boolean> => {
+        // Return true only when the cookie was actually rotated: the SDK then
+        // replays the failed read once, so the screen recovers in place.
+        return refreshSession(() => peridot.auth.refresh()).then((res) => {
+          if (res === true) return true;
           session.setStepUp(res === "step-up");
           setScreen("login");
+          return false;
         });
       },
     });
@@ -191,7 +194,17 @@ export default function App() {
   const [ledgerItem, setLedgerItem] = useState<FiatLedgerItem | null>(null);
   const [coin, setCoin] = useState<Coin | null>(null);
   // Home publishes the loaded portfolio for Insight (same values, no re-read).
-  const [insightSnapshot, setInsightSnapshot] = useState<InsightSnapshot | null>(null);
+  // The last one survives reloads in the device cache, so Insight paints it
+  // instead of an empty screen while Home is not mounted.
+  const [insightSnapshot, setInsightSnapshot] = useState<InsightSnapshot | null>(() =>
+    peekCached<InsightSnapshot>("insight.snapshot"),
+  );
+  const publishSnapshot = useCallback((snapshot: InsightSnapshot) => {
+    setInsightSnapshot(snapshot);
+    // A half-loaded read (zero total while Home is still fetching) must not
+    // become the cached answer for the next visit.
+    if (snapshot.complete) writeCached("insight.snapshot", snapshot);
+  }, []);
 
   // Overlay stack: pushes render as opaque overlays over the sm content box
   // instead of replacing the tab root beneath (chrome stays visible). pop()
@@ -294,7 +307,7 @@ export default function App() {
     const top = stack[stack.length - 1];
     switch (top) {
       case "send":
-        return <Send onDone={pop} />;
+        return <Send onDone={pop} coins={insightSnapshot?.coins ?? null} />;
       case "fiat-transfer":
         return <FiatTransfer onDone={pop} />;
       case "receive":
@@ -349,6 +362,7 @@ export default function App() {
             onDone={pop}
             goSend={() => push("send")}
             goReceive={() => push("receive")}
+            onSelectTx={openActivityDetail}
           />
         ) : (
           <NullOverlayFallback label="Coin detail" onClose={pop} />
@@ -496,7 +510,7 @@ export default function App() {
                   goSwap={() => push("swap")}
                   goInsight={() => goTab("insight")}
                   goTokens={() => push("tokens")}
-                  onSnapshot={setInsightSnapshot}
+                  onSnapshot={publishSnapshot}
                   goPasskeys={openPasskey}
                   goAddProvider={() => push("connected")}
                   onOpenCoin={openCoin}
@@ -515,7 +529,9 @@ export default function App() {
               {screen === "activity" && (
                 <Activity onSelect={openActivityDetail} onSelectFiat={openFiatDetail} onSelectLedger={openLedgerDetail} />
               )}
-              {screen === "insight" && <Insight snapshot={insightSnapshot} />}
+              {screen === "insight" && (
+                <Insight snapshot={insightSnapshot} onGoHome={() => goTab("home")} />
+              )}
               {screen === "profile" && (
                 <Profile
                   onLogout={logout}

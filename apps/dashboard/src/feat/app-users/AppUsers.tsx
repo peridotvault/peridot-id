@@ -78,7 +78,7 @@ export function AppUsers({ client, appId }: { client: PeridotClient; appId: stri
                 <TableBody>
                   {result.users.map(user => (
                     <TableRow key={user.pid}>
-                      <TableCell className="py-2 pr-4 font-mono">{user.pid}</TableCell>
+                      <TableCell className="py-2 pr-4 font-sans">{user.pid}</TableCell>
                       <TableCell className="py-2 pr-4">{user.displayName ?? "—"}</TableCell>
                       <TableCell className="py-2 pr-4"><time dateTime={user.firstLoginAt}>{formatTime(user.firstLoginAt)}</time></TableCell>
                       <TableCell className="py-2 pr-4"><time dateTime={user.lastLoginAt}>{formatTime(user.lastLoginAt)}</time></TableCell>

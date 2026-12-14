@@ -61,6 +61,7 @@ const peridot = Peridot({
       const url = await peridot.auth.login();
       if (url) window.location.assign(url);
     }
+    return ok; // true → the request that hit the 401 is replayed once
   },
 });
 

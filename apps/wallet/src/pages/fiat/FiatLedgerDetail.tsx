@@ -55,7 +55,7 @@ export function FiatLedgerDetail({ item: initial, onDone }: { item: FiatLedgerIt
 
       <Section>
         <SectionHead className="pb-0">
-          <span className="font-mono text-2xl text-foreground">{sign}{fmtIdr(amount)}</span>
+          <span className="font-sans text-2xl text-foreground">{sign}{fmtIdr(amount)}</span>
         </SectionHead>
 
         <div className="flex flex-col">

@@ -140,7 +140,7 @@ export function ChainTokens({
           </div>
           <ul className="mt-3">
             <li className={`flex flex-wrap items-center gap-2 rounded-lg border border-line px-2 py-1.5 text-xs ${deployment.isVisible ? "" : "opacity-60"}`}>
-              <span className="font-mono">
+              <span className="font-sans">
                 {deployment.mint.slice(0, 8)}…{deployment.mint.slice(-6)} · {deployment.decimals} dec
               </span>
               {deployment.isPinned && <span className={MUTED}>· pinned</span>}

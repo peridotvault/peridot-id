@@ -56,7 +56,7 @@ export function SolActivationModal({
           <QRCode value={target.qrValue} size={220} bgColor={theme.colors.foreground} fgColor={theme.colors.background} />
         </div>
       )}
-      <span className="select-text font-mono text-sm text-foreground">{target?.address}</span>
+      <span className="select-text font-sans text-sm text-foreground">{target?.address}</span>
       {!gate.isActive && (
         <span className={gate.balanceSol < gate.requiredSol ? "font-sans text-xs text-danger" : "text-xs text-muted-foreground"}>
           Balance: {formatFixed(gate.balanceSol, 4)} SOL{gate.balanceSol < gate.requiredSol ? ` — top up to at least ${formatFixed(gate.requiredSol, 4)} SOL` : ""}.

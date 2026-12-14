@@ -40,8 +40,8 @@ export const ERROR = "text-red-600 dark:text-red-400";
 export const WARN = "text-amber-700 dark:text-amber-300";
 export const DANGER = "text-destructive";
 
-/** Big changing figure (balance, counters): mono + tabular so digits do not jitter. */
-export const METRIC = "font-mono font-semibold tabular-nums tracking-tight";
+/** Big changing figure (balance, counters): tabular so digits do not jitter. */
+export const METRIC = "font-sans font-semibold tabular-nums tracking-tight";
 
 /** Connecting hairline between blocks. */
 export const DIVIDER = "border-t border-line";

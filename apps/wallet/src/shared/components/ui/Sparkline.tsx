@@ -254,7 +254,7 @@ export function Chart({
           )}
       {at && point && (
         <div
-          className={`pointer-events-none absolute top-0 z-10 whitespace-nowrap rounded-md border border-border bg-elevated px-2 py-1 font-mono text-xs text-foreground shadow-lg ${
+          className={`pointer-events-none absolute top-0 z-10 whitespace-nowrap rounded-md border border-border bg-elevated px-2 py-1 font-sans text-xs text-foreground shadow-lg ${
             point.x > 50 ? "-translate-x-full" : ""
           } ${lines ? "flex flex-col gap-1 font-sans" : ""}`}
           style={{ left: `${point.x}%` }}

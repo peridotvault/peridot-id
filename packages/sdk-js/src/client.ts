@@ -54,7 +54,13 @@ export interface PeridotOptions {
    * via {@link PeridotClient.setBearer} — an embed receives it after mount.
    */
   bearer?: string;
-  onUnauthorized?: () => void;
+  /**
+   * Called on a `401` outside `/v1/auth/*`. Return `true` once the session has
+   * been refreshed: the SDK then replays the failed request **once**, so a read
+   * that hit an aged-out access token resolves instead of surfacing a 401 to
+   * the screen. Anything else (or a throw) leaves the error as before.
+   */
+  onUnauthorized?: () => void | boolean | Promise<void | boolean>;
 }
 
 export class PeridotClient {
@@ -75,7 +81,7 @@ export class PeridotClient {
     private baseUrl: string,
     private walletOptions: PeridotWalletOptions,
     appOptions: { clientId?: string; clientSecret?: string } = {},
-    private onUnauthorized?: () => void,
+    private onUnauthorized?: () => void | boolean | Promise<void | boolean>,
     /** Cookie namespace this client authenticates with (`x-pid-scope`). */
     public sessionScope?: string,
     private bearer?: string,
@@ -151,18 +157,31 @@ export class PeridotClient {
 
   private async request<T>(path: string, init: RequestInit & { multipart?: boolean }): Promise<{ ok: boolean; data: T | ApiError }> {
     const { multipart, ...fetchInit } = init;
-    const res = await fetch(`${this.baseUrl}${path}`, {
-      ...fetchInit,
-      credentials: this.bearer ? "omit" : "include",
-      headers: {
-        ...(multipart ? {} : { "Content-Type": "application/json" }),
-        ...(this.sessionScope ? { "x-pid-scope": this.sessionScope } : {}),
-        ...(this.bearer ? { Authorization: `Bearer ${this.bearer}` } : {}),
-        ...fetchInit.headers,
-      },
-    });
+    const send = () =>
+      fetch(`${this.baseUrl}${path}`, {
+        ...fetchInit,
+        credentials: this.bearer ? "omit" : "include",
+        headers: {
+          ...(multipart ? {} : { "Content-Type": "application/json" }),
+          ...(this.sessionScope ? { "x-pid-scope": this.sessionScope } : {}),
+          ...(this.bearer ? { Authorization: `Bearer ${this.bearer}` } : {}),
+          ...fetchInit.headers,
+        },
+      });
+    let res = await send();
+    // A 401 is almost always the 15m access token ageing out while the refresh
+    // cookie is still good. Ask the host to rotate it, then replay this exact
+    // request once — a replay is safe because a 401 means it never executed.
+    if (res.status === 401 && !path.startsWith("/v1/auth/")) {
+      let refreshed = false;
+      try {
+        refreshed = (await this.onUnauthorized?.()) === true;
+      } catch {
+        refreshed = false;
+      }
+      if (refreshed) res = await send();
+    }
     if (res.status === 401) {
-      if (!path.startsWith("/v1/auth/")) this.onUnauthorized?.();
       // Preserve a machine-readable reason (e.g. step_up_required) when present.
       let data: ApiError = { statusCode: 401, message: "Unauthorized" };
       try {
