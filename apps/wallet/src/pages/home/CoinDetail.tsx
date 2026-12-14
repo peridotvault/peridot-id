@@ -366,19 +366,15 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
   const RIGHT = CARD_W - PAD;
   const accent = d.up === null ? "#a0a0a0" : d.up ? "#87e08b" : "#ff5f57";
 
-  // Two containers: the outer frame (peridot green border, inset from the
-  // canvas edge) holds an inner content panel; the band under the panel is
-  // taller than the side padding, so the lockup and the address sit inside the
-  // frame with room to breathe.
+  // Two containers: the outer frame is solid peridot green (no border — the
+  // fill is the frame), holding one dark content panel; the band under the
+  // panel is the frame's own green, taller than the side insets.
   ctx.fillStyle = "#151515";
   ctx.fillRect(0, 0, CARD_W, CARD_H);
   ctx.beginPath();
   ctx.roundRect(28, 28, CARD_W - 56, CARD_H - 56, 64);
-  ctx.fillStyle = "#1e1e1e";
+  ctx.fillStyle = "#87e08b";
   ctx.fill();
-  ctx.strokeStyle = "#87e08b";
-  ctx.lineWidth = 10;
-  ctx.stroke();
   // One inner container (the content panel) inside the frame: token, price and
   // chart live there. The band under it is the frame's own fill — taller than
   // the side insets, so the lockup and the address breathe inside the frame.
@@ -507,19 +503,23 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
     }
   }
 
-  // Footer on the frame's own fill (no second box): lockup left, address right.
+  // Footer on the frame's green fill: lockup left, address right, both in the
+  // app's ink. The lockup SVG is a white wordmark, so it is flattened to a
+  // silhouette (brightness 0) to sit on the light frame.
   const FOOT_Y = 1195;
   const LOGO_H = 48;
+  ctx.fillStyle = "#151515";
   if (brand && brand.height > 0) {
+    ctx.save();
+    ctx.filter = "brightness(0)";
     ctx.drawImage(brand, PAD, FOOT_Y - LOGO_H / 2, (brand.width / brand.height) * LOGO_H, LOGO_H);
+    ctx.restore();
   } else {
-    ctx.fillStyle = "#ededed";
     ctx.font = "600 34px Manrope, sans-serif";
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     ctx.fillText("PeridotID", PAD, FOOT_Y);
   }
-  ctx.fillStyle = "#a0a0a0";
   ctx.font = "600 28px Manrope, sans-serif";
   ctx.textAlign = "right";
   ctx.textBaseline = "middle";
