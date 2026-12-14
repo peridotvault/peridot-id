@@ -379,15 +379,11 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
   ctx.strokeStyle = "#87e08b";
   ctx.lineWidth = 10;
   ctx.stroke();
-  // Two containers inside the frame: the content panel (token, price, chart)
-  // and a taller bottom band that holds the lockup and the address. Both sit
-  // the same distance in from the frame's border.
+  // One inner container (the content panel) inside the frame: token, price and
+  // chart live there. The band under it is the frame's own fill — taller than
+  // the side insets, so the lockup and the address breathe inside the frame.
   ctx.beginPath();
   ctx.roundRect(72, 72, CARD_W - 144, 1006, 40);
-  ctx.fillStyle = "#252525";
-  ctx.fill();
-  ctx.beginPath();
-  ctx.roundRect(72, 1106, CARD_W - 144, 172, 40);
   ctx.fillStyle = "#252525";
   ctx.fill();
 
@@ -511,8 +507,8 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
     }
   }
 
-  // Footer inside the bottom band: lockup left, the address right, same line.
-  const FOOT_Y = 1192;
+  // Footer on the frame's own fill (no second box): lockup left, address right.
+  const FOOT_Y = 1195;
   const LOGO_H = 48;
   if (brand && brand.height > 0) {
     ctx.drawImage(brand, PAD, FOOT_Y - LOGO_H / 2, (brand.width / brand.height) * LOGO_H, LOGO_H);
