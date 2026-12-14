@@ -102,6 +102,13 @@ export function CoinDetail({
   // Share opens the card preview; the PNG is drawn by drawShareCard below.
   // Chart and percentage describe market price, not investment performance.
   const [shareOpen, setShareOpen] = useState(false);
+  // The card needs the token logo, the lockup and the font faces. Fetch them
+  // with the screen, so tapping Share paints on the first frame.
+  useEffect(() => {
+    void loadImage("/logo/logo-text.svg");
+    void loadImage(coin.image);
+    void document.fonts.ready;
+  }, [coin.image]);
 
   const shareData: ShareCardData = {
     name: coin.name,
@@ -326,9 +333,15 @@ type ShareCardData = {
 const CARD_W = 1080; // 4:5, Instagram portrait
 const CARD_H = 1350;
 
+// One decode per URL per session: the card drawer redraws on every open, and
+// refetching the token logo each time made the preview sit blank for a beat.
+const imageCache = new Map<string, Promise<HTMLImageElement | null>>();
+
 function loadImage(src: string | undefined): Promise<HTMLImageElement | null> {
   if (!src) return Promise.resolve(null);
-  return new Promise((resolve) => {
+  const cached = imageCache.get(src);
+  if (cached !== undefined) return cached;
+  const pending = new Promise<HTMLImageElement | null>((resolve) => {
     const img = new Image();
     // Remote token logos either come back CORS-clean or are dropped (a tainted
     // canvas cannot produce the PNG); the monogram stands in.
@@ -337,6 +350,8 @@ function loadImage(src: string | undefined): Promise<HTMLImageElement | null> {
     img.onerror = () => resolve(null);
     img.src = src;
   });
+  imageCache.set(src, pending);
+  return pending;
 }
 
 async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
@@ -513,10 +528,14 @@ function ShareCardModal({
   onClose: () => void;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  // Redraw on each open: the series of the previously shared coin may differ.
+  const dataRef = useRef(data);
+  dataRef.current = data;
+  // Draw once per open, not on every parent render: a redraw clears the canvas
+  // first, so a passing rerender would blank the preview. The ref carries the
+  // range/series of the moment Share was tapped.
   useEffect(() => {
-    if (visible && canvasRef.current !== null) void drawShareCard(canvasRef.current, data);
-  }, [visible, data]);
+    if (visible && canvasRef.current !== null) void drawShareCard(canvasRef.current, dataRef.current);
+  }, [visible]);
 
   const download = () => {
     const canvas = canvasRef.current;
