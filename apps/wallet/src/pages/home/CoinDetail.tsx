@@ -354,13 +354,21 @@ function loadImage(src: string | undefined): Promise<HTMLImageElement | null> {
   return pending;
 }
 
+const drawSeq = new WeakMap<HTMLCanvasElement, number>();
+
 async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
-  const ctx = canvas.getContext("2d");
-  if (ctx === null) return;
-  canvas.width = CARD_W;
-  canvas.height = CARD_H;
+  const seq = (drawSeq.get(canvas) ?? 0) + 1;
+  drawSeq.set(canvas, seq);
   await document.fonts.ready;
   const [coinImg, brand] = await Promise.all([loadImage(d.image), loadImage("/logo/logo-text.svg")]);
+  if (drawSeq.get(canvas) !== seq) return;
+  // Paint off-screen and blit at the end: a redraw (data refresh, hot reload)
+  // must never blank the preview that is already on screen.
+  const out = document.createElement("canvas");
+  out.width = CARD_W;
+  out.height = CARD_H;
+  const ctx = out.getContext("2d");
+  if (ctx === null) return;
 
   const PAD = 112;
   const RIGHT = CARD_W - PAD;
@@ -528,6 +536,10 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
   ctx.textAlign = "right";
   ctx.textBaseline = "middle";
   ctx.fillText("https://peridot.id", EDGE_R, FOOT_Y);
+
+  canvas.width = CARD_W;
+  canvas.height = CARD_H;
+  canvas.getContext("2d")?.drawImage(out, 0, 0);
 }
 
 function ShareCardModal({
@@ -550,6 +562,11 @@ function ShareCardModal({
     canvasRef.current = node;
     if (node !== null) void drawShareCard(node, dataRef.current);
   }, []);
+  // Repaint while the sheet is open when the card's inputs change (price tick,
+  // switch coin, hot reload). The off-screen paint keeps the old card visible.
+  useEffect(() => {
+    if (visible && canvasRef.current !== null) void drawShareCard(canvasRef.current, data);
+  }, [visible, data]);
 
   const download = () => {
     const canvas = canvasRef.current;
