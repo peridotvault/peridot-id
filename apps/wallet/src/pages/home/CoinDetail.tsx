@@ -507,7 +507,7 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
   // app's ink. The lockup SVG is a white wordmark, so it is flattened to a
   // silhouette (brightness 0) to sit on the light frame.
   const FOOT_Y = 1286;
-  const LOGO_H = 48;
+  const LOGO_H = 58;
   ctx.fillStyle = "#151515";
   if (brand && brand.height > 0) {
     ctx.save();
