@@ -136,11 +136,9 @@ export function CoinDetail({
     void document.fonts.ready;
   }, [coin.image]);
 
-  // Headline PnL of this holding against its average entry; Entry/Current are
-  // the per-token prices behind it.
-  const units = Number(coin.raw) / 10 ** coin.decimals;
+  // Headline is the holding's move against its average entry; Entry/Current
+  // are the per-token prices behind it.
   const entryPrice = entryUsd === null ? null : priceInCurrency(entryUsd, currency, rates);
-  const pnl = entryPrice === null || value === null ? null : value - entryPrice * units;
   const pnlPct =
     entryUsd === null || entryUsd <= 0 || coin.priceUsd === undefined
       ? null
@@ -149,7 +147,6 @@ export function CoinDetail({
     name: coin.name,
     symbol: coin.symbol,
     image: coin.image,
-    pnlText: pnl === null ? "—" : `${pnl > 0 ? "+" : ""}${formatAmount(pnl, currency)}`,
     pctText: pnlPct === null ? "—" : `${pnlPct >= 0 ? "+" : ""}${formatFixed(pnlPct, 2)}%`,
     entryText: entryPrice === null ? "—" : formatAmount(entryPrice, currency),
     currentText: price === null ? "—" : formatAmount(price, currency),
@@ -350,8 +347,7 @@ type ShareCardData = {
   name: string;
   symbol: string;
   image?: string;
-  /** Holding PnL in the display currency — the card's headline. */
-  pnlText: string;
+  /** Holding PnL percentage — the card's headline. */
   pctText: string;
   /** Per-token prices behind the PnL. */
   entryText: string;
@@ -460,18 +456,12 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
   ctx.fillText(d.dateLabel, RIGHT, 112);
   ctx.textBaseline = "alphabetic";
 
-  // Headline is the holding's PnL: long IDR figures shrink to fit the panel.
+  // Headline is the holding's PnL percentage, in the PnL's own colour.
   ctx.textAlign = "left";
   ctx.fillStyle = accent;
-  let size = 92;
+  ctx.font = "700 132px Manrope, sans-serif";
   const MAX_W = RIGHT - PAD;
-  do {
-    ctx.font = `600 ${size}px Manrope, sans-serif`;
-    size -= 6;
-  } while (size > 40 && ctx.measureText(d.pnlText).width > MAX_W);
-  ctx.fillText(d.pnlText, PAD, 360);
-  ctx.font = "600 44px Manrope, sans-serif";
-  ctx.fillText(d.pctText, PAD, 420);
+  ctx.fillText(d.pctText, PAD, 360);
 
   // Entry and Current per-token prices, two columns under the PnL.
   const HALF = MAX_W / 2;
@@ -514,7 +504,7 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
 
     ctx.beginPath();
     PTS.forEach((p, i) => (i === 0 ? ctx.moveTo(x(i), y(p.value)) : ctx.lineTo(x(i), y(p.value))));
-    ctx.strokeStyle = "#87e08b";
+    ctx.strokeStyle = accent;
     ctx.lineWidth = 6;
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
@@ -522,7 +512,7 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
 
     ctx.beginPath();
     ctx.arc(x(PTS.length - 1), y(PTS[PTS.length - 1].value), 11, 0, Math.PI * 2);
-    ctx.fillStyle = "#87e08b";
+    ctx.fillStyle = accent;
     ctx.fill();
 
     // Trade markers sit on the line at their own time, so "bought here, sold
