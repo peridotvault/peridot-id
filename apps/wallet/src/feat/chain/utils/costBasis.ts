@@ -3,9 +3,15 @@
 
 export type BuyLot = { at: number; units: number };
 
-/** Nearest series price at `at`; null outside the recorded window. */
+/**
+ * Nearest series price at `at`. A lot outside the series takes the edge price:
+ * token candles only reach ~180 days back, so an older buy is priced at the
+ * oldest price we have instead of dropping out of the average.
+ */
 function priceAt(points: readonly [number, number][], at: number): number | null {
-  if (points.length === 0 || at < points[0][0] || at > points[points.length - 1][0]) return null;
+  if (points.length === 0) return null;
+  if (at <= points[0][0]) return points[0][1];
+  if (at >= points[points.length - 1][0]) return points[points.length - 1][1];
   let lo = 0;
   let hi = points.length - 1;
   while (lo < hi) {

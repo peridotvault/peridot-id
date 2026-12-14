@@ -107,11 +107,16 @@ export function CoinDetail({
   useEffect(() => {
     if (id === null || buys.length === 0) {
       setEntryUsd(null);
+      // The card shows "—" for entry/PnL; name the missing half so a blank
+      // reading is one console line away from its cause, not a guess.
+      console.warn("[pnl] no basis for", coin.key, id === null ? "no price history id" : "no recorded buy");
       return;
     }
     let alive = true;
     const take = (points: [number, number][] | null) => {
-      if (alive) setEntryUsd(points === null ? null : averageEntry(buys, points));
+      if (!alive) return;
+      if (points === null || points.length === 0) console.warn("[pnl] no price history for", id);
+      setEntryUsd(points === null || points.length === 0 ? null : averageEntry(buys, points));
     };
     const cached = peekHistory(id, "1Y");
     if (cached !== null) take(cached);

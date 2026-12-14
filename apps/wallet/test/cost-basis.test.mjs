@@ -22,20 +22,21 @@ describe("averageEntry", () => {
     assert.equal(entry, (10 * 1 + 40 * 3) / 4);
   });
 
-  it("skips lots outside the recorded window and zero-unit lots", () => {
+  it("prices a lot older or newer than the series at the nearest edge", () => {
     const entry = averageEntry(
       [
         { at: 0, units: 2 },
         { at: 2 * DAY, units: 0 },
         { at: 2 * DAY, units: 1 },
+        { at: 9 * DAY, units: 1 },
       ],
       series,
     );
-    assert.equal(entry, 20);
+    assert.equal(entry, (10 * 2 + 20 * 1 + 40 * 1) / 4);
   });
 
-  it("returns null when no lot has a price", () => {
-    assert.equal(averageEntry([{ at: 0, units: 1 }], series), null);
+  it("returns null when there is no series or no lot to price", () => {
+    assert.equal(averageEntry([{ at: 0, units: 1 }], []), null);
     assert.equal(averageEntry([], series), null);
   });
 });
