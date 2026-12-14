@@ -2,14 +2,14 @@ import { useState } from "react";
 import QRCode from "react-qr-code";
 import { Pressable } from "../../../shared/components/ui/Pressable";
 import { IconButton } from "../../../shared/components/ui/IconButton";
-import { Check, Copy, QrCode } from "../../../shared/components/icons";
+import { Copy, QrCode } from "../../../shared/components/icons";
 import type { DepositTarget } from "../utils/depositTargets";
 import { RowTile } from "../../../shared/components/ui/ListRow";
 import { BottomSheet } from "../../../shared/components/ui/BottomSheet";
 import { theme } from "../../../shared/styles/theme";
 
 // Address QR for a plain (non-Solana) deposit target, in the same drawer the
-// rest of the wallet opens. The Solana row routes its QR to
+// rest of the wallet opens. The Solana smart-account row routes its QR to
 // SolActivationModal instead — that one shows the QR plus the funding state.
 function DepositQrModal({ target, onClose }: { target: DepositTarget | null; onClose: () => void }) {
   return (
@@ -31,19 +31,17 @@ function shortAddress(address: string): string {
 }
 
 // One deposit row (no card box — the page owns the section): the tile carries
-// the chain logo (a 2x2 of them when one address answers on several chains),
-// then the chain name and the address; copy and QR sit on the right.
+// the chain logo only (the provider is the tab above), then the chain name and
+// the address; copy and QR sit on the right.
 export function DepositCardList({
   targets,
   solAlert,
-  copiedKey,
   onOpen,
   onCopy,
 }: {
   targets: DepositTarget[];
   /** True while the SOL account is not yet active (red alert styling). */
   solAlert: boolean;
-  copiedKey: string | null;
   onOpen: (t: DepositTarget) => void;
   onCopy: (key: string, address: string) => void;
 }) {
@@ -53,61 +51,28 @@ export function DepositCardList({
       {targets.map((t) => {
         const isSol = t.key.startsWith("solana-");
         const alert = isSol && solAlert;
-        const copied = copiedKey === t.key;
-        // One address on several chains: the tile becomes a 2x2 of their logos
-        // and the row reads EVM Chain, so no chain strip is needed beside it.
-        const icons = t.chainIcons?.length ? t.chainIcons : t.iconUrl ? [t.iconUrl] : [];
-        const multi = icons.length > 1;
-        const name = multi ? "EVM Chain" : t.label;
+        // Chain logo, provider mark only when the registry has no chain icon.
+        const icon = t.chainIcon ?? t.provider.image;
         return (
           // Spacing comes from the page's flex gap (SectionHead gap-4): no
           // margin here, or rows double-space.
           <div key={t.key} className="flex items-center justify-between gap-3">
             <div className="flex min-w-0 flex-1 items-center gap-3">
-              <RowTile className={`relative ${multi ? "p-1" : ""}${alert ? " border-danger" : ""}`}>
-                {multi ? (
-                  <div className="grid h-5 w-5 grid-cols-2 grid-rows-2 place-items-center gap-0.5">
-                    {icons.slice(0, 4).map((src) => (
-                      <img
-                        key={src}
-                        src={src}
-                        alt=""
-                        loading="lazy"
-                        onError={(e) => {
-                          e.currentTarget.hidden = true;
-                        }}
-                        className="h-full w-full object-contain"
-                      />
-                    ))}
-                  </div>
-                ) : (
-                  icons[0] && (
-                    <img
-                      src={icons[0]}
-                      alt={name}
-                      loading="lazy"
-                      onError={(e) => {
-                        e.currentTarget.hidden = true;
-                      }}
-                      className="h-full w-full rounded-md object-cover"
-                    />
-                  )
-                )}
-                {/* Who holds the address: brand mark stacked under the chains. */}
-                {t.iconUrl && icons[0] !== t.iconUrl && (
+              <RowTile className={alert ? "border-danger" : undefined}>
+                {icon && (
                   <img
-                    src={t.iconUrl}
-                    alt=""
+                    src={icon}
+                    alt={t.label}
                     loading="lazy"
                     onError={(e) => {
                       e.currentTarget.hidden = true;
                     }}
-                    className="absolute -right-1 -bottom-1 h-4 w-4 rounded-sm border border-line bg-card object-contain p-px"
+                    className="h-full w-full rounded-md object-cover"
                   />
                 )}
               </RowTile>
               <div className="flex min-w-0 flex-1 flex-col gap-1">
-                <span className="block truncate font-sans text-sm font-medium text-foreground">{name}</span>
+                <span className="block truncate font-sans text-base font-semibold text-foreground">{t.label}</span>
                 <Pressable
                   className="w-full text-left"
                   accessibilityLabel={`Copy ${t.label} address`}
@@ -118,11 +83,6 @@ export function DepositCardList({
                   </span>
                 </Pressable>
                 {alert && <span className="font-sans text-xs font-medium text-danger">Top up here for your first send</span>}
-                {copied && (
-                  <span className="flex items-center gap-1 font-sans text-xs text-success">
-                    <Check size={12} /> Copied to clipboard
-                  </span>
-                )}
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-2">

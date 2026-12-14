@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { play } from "../../../shared/sfx/player";
+import { toast } from "../../../shared/components/ui/Toast";
 
 // Keyed clipboard with a 2s "copied" flag per key. Covers both the
 // multi-address list (ReceiveScreen, keyed by target) and single-address
@@ -19,6 +20,7 @@ export function useCopyAddress() {
     try {
       await navigator.clipboard.writeText(address);
       play("copied");
+      toast.success("Address copied", { duration: 2000 });
       setCopiedKey(key);
       if (timer.current) clearTimeout(timer.current);
       timer.current = setTimeout(() => setCopiedKey(null), 2000);

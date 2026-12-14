@@ -1,6 +1,7 @@
-// Deposit cards (Receive): smart-account rows + registry labels. The registry
-// row wins so a chain registered in the dashboard after provisioning shows its
-// real name/symbol; the built-in table stays as the offline fallback.
+// Deposit rows (Receive): smart-account chains + linked wallets, one row per
+// chain. The registry row wins so a chain registered in the dashboard after
+// provisioning shows its real name/symbol; the built-in table stays as the
+// offline fallback.
 // Run: `node --test test/` from apps/wallet.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -43,6 +44,8 @@ describe("buildDepositTargets", () => {
     assert.equal(t.sublabel, "ETH");
     assert.equal(t.key, "eip155-11155111");
     assert.equal(t.qrValue, "0xabc");
+    assert.equal(t.provider.key, "peridot");
+    assert.equal(t.provider.label, "PeridotID");
   });
 
   it("falls back to the built-in table for a known chain without registry rows", () => {
@@ -70,6 +73,19 @@ describe("buildDepositTargets", () => {
     assert.equal(targets[0].qrValue, "solana:So1");
   });
 
+  it("shows the chain name, never the registry slug or the chain id", () => {
+    const [t] = buildDepositTargets(
+      [account({ chainReference: "10143" })],
+      [chain({ reference: "10143", name: "monad-testnet", nativeSymbol: "MON" })],
+    );
+    assert.equal(t.label, "Monad Testnet");
+    const [mainnet] = buildDepositTargets(
+      [account({ chainReference: "143" })],
+      [chain({ reference: "143", name: "monad", nativeSymbol: "MON" })],
+    );
+    assert.equal(mainnet.label, "Monad");
+  });
+
   it("adds linked external wallets — the one address that works on mainnet", () => {
     const targets = buildDepositTargets(
       [],
@@ -81,48 +97,53 @@ describe("buildDepositTargets", () => {
       ],
     );
     assert.deepEqual(
-      targets.map((t) => [t.label, t.sublabel, t.qrValue]),
+      targets.map((t) => [t.label, t.sublabel, t.qrValue, t.provider.label]),
       [
-        ["Phantom", "SOL or SPL tokens", "solana:Ph4nt0m"],
-        ["MetaMask", "same address on every EVM chain", "0xabc"],
+        ["Solana", "SOL or SPL tokens", "solana:Ph4nt0m", "Phantom"],
+        // No registry rows cached: the EVM address stays reachable as one row.
+        ["MetaMask", "EVM chains", "0xabc", "MetaMask"],
       ],
-      "one card per address, brand-named, EVM not duplicated",
+      "one row per address, brand-named, same address deduped",
     );
   });
 
-  it("gives every card a provider icon plus its chain logos", () => {
+  it("gives every row a chain icon and a provider icon", () => {
     const [chainTarget] = buildDepositTargets(
       [account({ chainReference: "97" })],
       [chain({ reference: "97", logoUrl: "https://api.example/chain.png" })],
     );
-    assert.match(chainTarget.iconUrl, /\/v1\/providers\/passkey\/icon\.svg$/);
-    assert.deepEqual(chainTarget.chainIcons, ["https://api.example/chain.png"]);
+    assert.match(chainTarget.provider.image, /\/v1\/providers\/passkey\/icon\.svg$/);
+    assert.equal(chainTarget.chainIcon, "https://api.example/chain.png");
     const [solTarget] = buildDepositTargets([
       account({ chainNamespace: "solana", chainReference: "devnet", address: "So1" }),
     ]);
-    assert.match(solTarget.chainIcons[0], /\/v1\/tokens\/logo\?key=public%2Ftokens%2FSOL\.png$/);
+    assert.match(solTarget.chainIcon, /\/v1\/tokens\/logo\?key=public%2Ftokens%2FSOL\.png$/);
     const wallets = buildDepositTargets([], [], [
       { id: "w1", namespace: "evm", address: "0xabc", providerCode: "metamask", linkedAt: "", lastLoginAt: null },
     ]);
-    assert.match(wallets[0].iconUrl, /\/v1\/providers\/metamask\/icon\.svg$/);
+    assert.match(wallets[0].provider.image, /\/v1\/providers\/metamask\/icon\.svg$/);
   });
 
-  it("stacks the logos of every EVM chain behind one linked EVM address", () => {
-    const [t] = buildDepositTargets(
+  it("splits a linked EVM wallet into one row per chain, never merged", () => {
+    const targets = buildDepositTargets(
       [],
       [
-        chain({ reference: "1", logoUrl: "https://api.example/eth.png" }),
-        chain({ reference: "137", logoUrl: "https://api.example/pol.png" }),
-        chain({ reference: "56", logoUrl: "https://api.example/bnb.png" }),
-        chain({ reference: "56", logoUrl: "https://api.example/bnb.png" }),
-        chain({ reference: "devnet", namespace: "solana", logoUrl: "https://api.example/sol.png" }),
+        chain({ reference: "1", name: "Ethereum", nativeSymbol: "ETH", logoUrl: "https://api.example/eth.png" }),
+        chain({ reference: "137", name: "Polygon", nativeSymbol: "POL", logoUrl: "https://api.example/pol.png" }),
+        chain({ reference: "56", name: "BNB Chain", nativeSymbol: "BNB", logoUrl: "https://api.example/bnb.png" }),
+        chain({ reference: "56", name: "BNB Chain", nativeSymbol: "BNB", logoUrl: "https://api.example/bnb.png" }),
+        chain({ reference: "devnet", namespace: "solana", name: "solana-devnet", nativeSymbol: "SOL", logoUrl: "https://api.example/sol.png" }),
       ],
       [{ id: "w1", namespace: "evm", address: "0xabc", providerCode: "metamask", linkedAt: "", lastLoginAt: null }],
     );
-    assert.deepEqual(t.chainIcons, [
-      "https://api.example/eth.png",
-      "https://api.example/pol.png",
-      "https://api.example/bnb.png",
-    ]);
+    assert.deepEqual(
+      targets.map((t) => [t.label, t.sublabel, t.chainIcon, t.provider.key]),
+      [
+        ["Ethereum", "ETH", "https://api.example/eth.png", "evm:0xabc"],
+        ["Polygon", "POL", "https://api.example/pol.png", "evm:0xabc"],
+        ["BNB Chain", "BNB", "https://api.example/bnb.png", "evm:0xabc"],
+      ],
+      "one row per EVM chain under the wallet's own provider tab",
+    );
   });
 });

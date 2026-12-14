@@ -17,6 +17,7 @@ import { useStartupGate } from "./shared/hooks/useStartupGate";
 import { useOffline } from "./shared/hooks/useOffline";
 import { UpdatePrompt } from "./shared/components/shell/UpdatePrompt";
 import { OverlayHost } from "@ui-sdk/react/overlays";
+import { ToastBody } from "./shared/components/ui/Toast";
 import { useSessionBootstrap, type Screen } from "./shared/hooks/useSessionBootstrap";
 import { Consent } from "./pages/auth/Consent";
 import { useSessionSync } from "./shared/hooks/useSessionSync";
@@ -553,7 +554,14 @@ export default function App() {
           </AppColumn>
         )}
         <UpdatePrompt />
-        <OverlayHost />
+        <OverlayHost
+          toast={{
+            side: "top",
+            align: "end",
+            "aria-label": "Notifications",
+            children: (t) => <ToastBody type={t.type} />,
+          }}
+        />
       </div>
     </AppContext.Provider>
   );

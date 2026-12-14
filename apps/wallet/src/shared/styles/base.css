@@ -366,3 +366,125 @@ textarea::placeholder {
     background: color-mix(in oklab, var(--color-destructive) 85%, transparent);
   }
 }
+
+/* Toasts (ui-sdk parts are unstyled): the region owns the stack, the toast the
+   card. Top placement: the phone dock, every BottomSheet footer and the
+   on-screen keyboard own the bottom of this frame, so nothing notifies there.
+   Phone = centered banner under the status bar; >=768px = top-right of the
+   content column (rail caps at 36rem and is centered, so its right edge is
+   `50vw - 18rem`). */
+@layer components {
+  [data-slot="toast-region"] {
+    width: min(20rem, calc(100vw - 2rem));
+    height: var(--toast-front-height);
+    margin: 0;
+    top: calc(env(safe-area-inset-top, 0px) + 0.75rem);
+    inset-inline: 0;
+    margin-inline: auto;
+  }
+
+  [data-slot="toast-region"][data-expanded] {
+    height: calc(var(--toast-stack-height) + (var(--toast-count) - 1) * 0.5rem);
+  }
+
+  [data-slot="toast"] {
+    --y: calc(var(--toast-index) * 0.5rem);
+    position: absolute;
+    inset-inline: 0;
+    top: 0;
+    z-index: calc(100 - var(--toast-index));
+    display: flex;
+    align-items: flex-start;
+    flex-wrap: nowrap;
+    gap: 0.625rem;
+    overflow: hidden;
+    height: var(--toast-height);
+    padding: 0.75rem 0.5rem 0.75rem 0.875rem;
+    border: 1px solid var(--color-border);
+    border-left: 2px solid var(--color-muted-foreground);
+    border-radius: var(--radius-lg);
+    background: var(--color-popover);
+    color: var(--color-popover-foreground);
+    box-shadow: 0 10px 30px rgb(0 0 0 / 0.45);
+    translate: var(--toast-swipe-x, 0px) calc(var(--y) + var(--toast-swipe-y, 0px));
+    scale: calc(1 - var(--toast-index) * 0.05);
+    transition-property: translate, scale, opacity, height;
+    transition-duration: 250ms;
+    user-select: none;
+  }
+
+  /* The 2px left rail is the type's color; the icon repeats it at 16px. */
+  [data-slot="toast"][data-type="success"] {
+    border-left-color: var(--color-success);
+  }
+
+  [data-slot="toast"][data-type="error"] {
+    border-left-color: var(--color-danger);
+  }
+
+  /* No --color-warning token yet: same amber as the icon (see ui/Toast.tsx). */
+  [data-slot="toast"][data-type="warning"] {
+    border-left-color: #fbbf24;
+  }
+
+  [data-slot="toast"]:not([data-front], [data-expanded]) {
+    height: var(--toast-front-height);
+  }
+
+  [data-slot="toast"][data-expanded] {
+    --y: calc(var(--toast-offset) + var(--toast-index) * 0.5rem);
+    scale: 1;
+  }
+
+  [data-slot="toast"][data-starting-style] {
+    transition: none;
+  }
+
+  [data-slot="toast"][data-starting-style][data-front] {
+    --y: -100%;
+  }
+
+  [data-slot="toast"]:is([data-starting-style]:not([data-front]), [data-ending-style]) {
+    opacity: 0;
+  }
+
+  [data-slot="toast"][data-swiping] {
+    transition: none;
+  }
+
+  /* ui-sdk's default part skin would fight the brand layout (the description's
+     `flex: 100%` inside our column, the title's `flex: 60%`, the 28px close). */
+  [data-slot="toast-title"],
+  [data-slot="toast-description"] {
+    flex: none;
+    order: 0;
+    margin: 0;
+  }
+
+  [data-slot="toast-close"] {
+    width: 1.25rem;
+    height: 1.25rem;
+    border-radius: var(--radius-sm);
+    color: var(--color-muted-foreground);
+    background: none;
+  }
+
+  [data-slot="toast-close"]:hover:not([data-disabled]) {
+    background: var(--color-hover);
+    color: var(--color-foreground);
+  }
+
+  @media (min-width: 768px) {
+    [data-slot="toast-region"] {
+      inset-inline: auto;
+      margin-inline: 0;
+      inset-inline-end: max(1rem, calc(50vw - 18rem - 1rem));
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    [data-slot="toast"] {
+      transition-property: opacity;
+    }
+  }
+}
