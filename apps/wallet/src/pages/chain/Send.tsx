@@ -24,6 +24,7 @@ import { getNetworkMode, isNetworkSwitching } from "../../shared/data/networkMod
 import { useNetworkMode } from "../../shared/hooks/useNetworkMode";
 import { sendDestinationError } from "../../feat/chain/utils/solanaAddress";
 import { StackedLogo } from "../../feat/chain/components/CoinHoldings";
+import { ArrowDownUp } from "../../shared/components/icons";
 import { SkeletonBlock, SkeletonStatus } from "../../shared/components/ui/Skeleton";
 import { FeePanel } from "../../feat/chain/components/FeePanel";
 import { gateFeeApproval } from "../../feat/chain/utils/feeReview";
@@ -33,6 +34,7 @@ import { buildSendProviders, sendTokensFor, type SendProvider, type SendToken } 
 import { couldSignWith, sendWithMetaMask, sendWithPhantom } from "../../feat/chain/utils/externalSend";
 import { fromUnits } from "../../feat/chain/utils/units";
 import { formatAmount } from "../../shared/data/currency";
+import { parseAmountInput } from "../../shared/data/numberInput";
 import { priceInCurrency } from "../../shared/data/market";
 import {
   FIRST_ACTION_APPROVE_TITLE,
@@ -45,10 +47,15 @@ import {
 } from "../../feat/chain/utils/firstAction";
 import { useQuoteCountdown } from "../../feat/chain/hooks/useQuoteCountdown";
 import { play, startLoop, stopLoop } from "../../shared/sfx/player";
+import { toast } from "../../shared/components/ui/Toast";
 
 /** Map API failures to user-facing copy (mirrors FiatTransfer). */
 function friendly(e: unknown): string {
   const msg = e instanceof Error ? e.message : String(e);
+  // Wallet rejection (EIP-1193 code 4001) reads as one sentence, not a dump.
+  if ((e as { code?: number } | null)?.code === 4001 || /user denied|user rejected|declined/i.test(msg)) {
+    return "Request cancelled in your wallet.";
+  }
   if (/503|disabled|frozen|unavailable/i.test(msg)) {
     return "Sends are temporarily unavailable. Try again later.";
   }
@@ -133,6 +140,10 @@ export function Send({
   const [open, setOpen] = useState(false);
   const [to, setTo] = useState("");
   const [amount, setAmount] = useState("");
+  // The unit the field takes. Both readings edit the same send: the fiat one
+  // is converted to tokens on every keystroke (`tokenFromFiat`).
+  const [fiatView, setFiatView] = useState(false);
+  const [fiatText, setFiatText] = useState("");
   const [phase, setPhase] = useState<Phase>("entry");
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -250,6 +261,8 @@ export function Send({
     setPhase("entry");
     setAmount("");
     setTo("");
+    setFiatView(false);
+    setFiatText("");
     clearReview();
   };
 
@@ -261,9 +274,17 @@ export function Send({
     setTo("");
     clearReview();
     setPhase("entry");
+    setFiatView(false);
+    setFiatText("");
     setPicked(token);
     pickedRef.current = token;
     setOpen(true);
+  };
+
+  /** Send failures go to the app toast; inline `error` is for field validation. */
+  const failed = (copy: string) => {
+    setError(null);
+    toast.error("Send failed", { description: copy });
   };
 
   /** External wallets sign their own transfer; nothing here is quoted or sponsored. */
@@ -292,7 +313,7 @@ export function Send({
       closeDrawer();
     } catch (e) {
       setPhase("entry");
-      setError(friendly(e));
+      failed(friendly(e));
       play("failed");
     } finally {
       stopLoop("send");
@@ -395,12 +416,12 @@ export function Send({
           setResult(receiptCopy);
           play("sent");
         } else if (outcome === "failed") {
-          setError("The transaction failed on-chain — the Solana network rejected it. No funds were moved.");
+          failed("The transaction failed on-chain — the Solana network rejected it. No funds were moved.");
           play("failed");
         } else {
-          setError(
-            "Transaction submitted but not yet confirmed. Check your Activity in a moment — no funds were lost.",
-          );
+          toast.warning("Transaction not confirmed", {
+            description: "Submitted but not yet confirmed. Check your Activity in a moment — no funds were lost.",
+          });
           play("pending");
         }
       }
@@ -422,7 +443,7 @@ export function Send({
           if (setupWarning) setPolicyNotice(setupWarning);
         } catch (setupError) {
           setPhase("entry");
-          setError(setupError instanceof Error ? setupError.message : String(setupError));
+          failed(setupError instanceof Error ? setupError.message : String(setupError));
           play("failed");
           return;
         }
@@ -431,7 +452,9 @@ export function Send({
       const copy = failureCopy(e, ctxForError());
       setPhase("entry");
       clearReview();
-      setError(copy);
+      // A cancelled passkey approval is not a failure — plain info toast.
+      if (e instanceof FeeApprovalDeniedError) toast.info(copy);
+      else failed(copy);
       play(e instanceof FeeApprovalDeniedError ? "cancelled" : "failed");
     } finally {
       stopLoop("send");
@@ -490,6 +513,35 @@ export function Send({
       ? `${provider?.label ?? "This provider"} holds no tokens in this view — set Home's provider picker to All providers to load them.`
       : `No token matches “${query.trim()}”.`;
 
+  const pickedValue =
+    picked && picked.priceUsd !== undefined
+      ? priceInCurrency(picked.priceUsd, currency, rates) * (Number(picked.raw) / 10 ** picked.decimals)
+      : null;
+  // Currency price of one whole token, and what the typed token amount is
+  // worth. Null when the market has no quote for this token.
+  const price = picked && picked.priceUsd !== undefined ? priceInCurrency(picked.priceUsd, currency, rates) : null;
+  const typedValue = price === null ? null : price * parseAmountInput(amount);
+  /** Fiat entry → the token amount the chain spends (trailing zeros trimmed). */
+  const tokenFromFiat = (text: string) => {
+    const value = parseAmountInput(text);
+    if (!picked || price === null || price <= 0 || value <= 0) return "";
+    const tokens = (value / price).toFixed(Math.min(picked.decimals, 12));
+    return tokens.includes(".") ? tokens.replace(/0+$/, "").replace(/\.$/, "") : tokens;
+  };
+  const switchUnit = () => {
+    if (!fiatView) {
+      const digits = currency === "IDR" ? 0 : 6;
+      setFiatText(typedValue === null || typedValue === 0 ? "" : String(Number(typedValue.toFixed(digits))));
+    }
+    setFiatView(!fiatView);
+    document.getElementById("send-amount")?.focus();
+  };
+  // The other unit's reading, always shown under the field (0 when empty).
+  const otherReading = fiatView
+    ? `${amount || "0"} ${picked?.symbol ?? ""}`
+    : typedValue === null
+      ? "—"
+      : formatAmount(typedValue, currency);
   const footer = !open ? undefined : phase === "review" ? (
     <div className="flex flex-col gap-2">
       <UIButton title={approveTitle} onPress={approve} disabled={approveBlocked} variant="primary" />
@@ -610,40 +662,100 @@ export function Send({
       >
         {picked && provider && (
           <>
-            <p className="font-sans text-xs text-muted-foreground">
-              {picked.amount} {picked.symbol} available · signed in {provider.label}
-            </p>
             {phase === "entry" && (
               <>
-                <Label htmlFor="send-amount">Amount ({picked.symbol})</Label>
-                <NumberField
-                  id="send-amount"
-                  aria-label={`Amount (${picked.symbol})`}
-                  value={amount}
-                  onChangeText={setAmount}
-                  decimals={Math.min(picked.decimals, 9)}
-                />
-                <Label htmlFor="send-to">{provider.kind === "evm" ? "Destination (0x address)" : "Destination (Solana address)"}</Label>
-                <TextField
-                  id="send-to"
-                  aria-label="Destination address"
-                  value={to}
-                  onChangeText={setTo}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  placeholder={provider.kind === "evm" ? "0x…" : "Recipient address"}
-                />
+                {/* Amount + token, one bordered block: the number is the screen's
+                    subject, the row under it says what is being spent. */}
+                {/* Focus lives on the card, not the bare input (same pattern as
+                    the login email row): the field keeps no outline of its own. */}
+                <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 focus-within:border-foreground">
+                  <span className="font-sans text-sm text-muted-foreground">You&apos;re sending</span>
+                  {/* One editable number with its unit inside the field:
+                      `0.5 ETH` / `$2.35`. The small line below is the switch —
+                      same value, other unit, never reset. */}
+                  <label htmlFor="send-amount" className="flex cursor-text items-baseline gap-2">
+                    {fiatView && currency === "USD" && (
+                      <span className="font-sans text-5xl font-semibold leading-none text-muted-foreground">$</span>
+                    )}
+                    <NumberField
+                      id="send-amount"
+                      name="pid-send-amount"
+                      autoComplete="off"
+                      autoCorrect={false}
+                      data-form-type="other"
+                      data-1p-ignore
+                      data-lpignore="true"
+                      aria-label={fiatView ? `Amount (${currency})` : `Amount (${picked.symbol})`}
+                      value={fiatView ? fiatText : amount}
+                      onChangeText={
+                        fiatView
+                          ? (text) => {
+                              setFiatText(text);
+                              setAmount(tokenFromFiat(text));
+                            }
+                          : setAmount
+                      }
+                      decimals={fiatView ? (currency === "IDR" ? 0 : 6) : Math.min(picked.decimals, 9)}
+                      className="w-auto min-w-0 field-sizing-content border-0 bg-transparent px-0 py-0 font-sans text-5xl font-semibold leading-none tabular-nums outline-none! [--placeholder:var(--color-foreground)]"
+                    />
+                    <span className="font-sans text-5xl font-semibold leading-none text-muted-foreground">
+                      {fiatView ? (currency === "IDR" ? "IDR" : "") : picked.symbol}
+                    </span>
+                  </label>
+                  {/* The other unit's reading; tapping it (text + arrows) swaps
+                      the unit, keeping the amount. */}
+                  <Pressable
+                    onPress={switchUnit}
+                    className="self-start"
+                    accessibilityLabel={`Switch to ${fiatView ? picked.symbol : currency}`}
+                  >
+                    <span className="flex items-center gap-1 font-sans text-sm tabular-nums text-muted-foreground hover:text-foreground">
+                      {otherReading}
+                      <ArrowDownUp className="size-4" aria-hidden />
+                    </span>
+                  </Pressable>
+                  <div className="flex items-center gap-3">
+                    <StackedLogo base={{ label: picked.symbol, image: picked.image }} badge={{ label: picked.chain, image: picked.chainImage }} />
+                    <div className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate font-sans text-base font-semibold text-foreground">{picked.symbol}</span>
+                      <span className="truncate font-sans text-xs text-muted-foreground">
+                        Balance: {picked.amount}
+                        {pickedValue === null ? "" : ` (${formatAmount(pickedValue, currency)})`}
+                      </span>
+                    </div>
+                    <Pressable
+                      onPress={() => {
+                        setAmount(picked.amount);
+                        setFiatView(false);
+                      }}
+                      accessibilityLabel="Use the full balance"
+                    >
+                      <div className="rounded-md border border-border px-2.5 py-1 font-sans text-xs font-medium text-foreground hover:bg-hover">
+                        Max
+                      </div>
+                    </Pressable>
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1 rounded-xl border border-border bg-elevated p-4 focus-within:border-foreground">
+                  <Label htmlFor="send-to">To</Label>
+                  <TextField
+                    id="send-to"
+                    aria-label="Destination address"
+                    value={to}
+                    onChangeText={setTo}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    placeholder={provider.kind === "evm" ? "0x address" : "Wallet address"}
+                    className="border-0 bg-transparent px-0 py-0 font-sans text-base outline-none!"
+                  />
+                </div>
                 {provider.kind === "peridot" && (
                   <p className="text-xs text-muted-foreground">Confirmed with your passkey (WebAuthn).</p>
                 )}
                 {provider.kind === "solana" && (
                   <p className="text-xs text-muted-foreground">
                     Signed in {provider.label} — it must be on the same network as this wallet.
-                  </p>
-                )}
-                {provider.kind === "evm" && (
-                  <p className="text-xs text-muted-foreground">
-                    Signed in {provider.label} — it switches to this token&apos;s chain, then sends.
                   </p>
                 )}
                 {!externalReady && (

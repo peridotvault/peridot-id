@@ -162,7 +162,7 @@ export function LoginOptions({
           {allows("email") && (
             // A <label>, not a div: the whole row is the click target natively,
             // so it is one control for focus and for UI sounds.
-            <label htmlFor="login-email-inline" className="flex min-h-13 cursor-text items-center gap-2.5 rounded-md border border-border bg-elevated px-5 focus-within:border-foreground">
+            <label htmlFor="login-email-inline" className="flex min-h-11 cursor-text items-center gap-2.5 rounded-md border border-border bg-elevated px-5 focus-within:border-foreground">
               <Mail size={16} className="shrink-0 text-muted-foreground" />
               {/* outline-none! : base.css focus ring is unlayered, plain utilities lose to it */}
               <TextField

@@ -44,19 +44,26 @@ describe("fromUnits", () => {
 });
 
 describe("buildSendProviders", () => {
-  it("lists the smart account first and only wallets holding a token", () => {
+  it("lists the smart account and every linked wallet, richest first", () => {
     const providers = buildSendProviders(coins(), [
       { namespace: "evm", address: "0xabc", providerCode: "metamask" },
     ]);
-    // MetaMask has no leg in this portfolio (the third leg is an unknown brand),
-    // so it gets no tab; PeridotID always has one.
-    assert.deepEqual(providers.map((p) => p.label), [PERIDOT_LABEL]);
+    // MetaMask is linked even though this portfolio holds no leg for it: the
+    // tab stays so its empty state can explain the source picker.
+    assert.deepEqual(providers.map((p) => p.label), [PERIDOT_LABEL, "MetaMask"]);
 
     const withPhantom = buildSendProviders(coins(), [
       { namespace: "solana", address: "So1ana", providerCode: "phantom" },
     ]);
     assert.deepEqual(withPhantom.map((p) => p.label), [PERIDOT_LABEL, "Phantom"]);
     assert.equal(withPhantom[1].address, "So1ana");
+
+    const priced = coins().map((c) => ({
+      ...c,
+      holdings: c.holdings.map((h) => ({ ...h, valueUsd: h.provider === "Phantom" ? 100 : 1 })),
+    }));
+    const sorted = buildSendProviders(priced, [{ namespace: "solana", address: "So1ana", providerCode: "phantom" }]);
+    assert.deepEqual(sorted.map((p) => p.label), ["Phantom", PERIDOT_LABEL]);
   });
 });
 

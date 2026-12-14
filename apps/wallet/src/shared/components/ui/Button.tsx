@@ -25,9 +25,9 @@ export const buttonVariants = cva(
           "border-transparent bg-danger/10 text-danger hover:bg-danger/20 disabled:bg-transparent disabled:text-muted-foreground",
       },
       align: {
-        // Every button is the same 52px row, icon or not (login page columns).
-        center: "min-h-13 items-center justify-center px-5",
-        left: "min-h-13 items-stretch justify-center px-5",
+        // Every button is the same 44px row, icon or not (login page columns).
+        center: "min-h-11 items-center justify-center px-5",
+        left: "min-h-11 items-stretch justify-center px-5",
       },
     },
     defaultVariants: { variant: "outline", align: "center" },

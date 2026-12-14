@@ -40,7 +40,7 @@ describe("screen ↔ URL", () => {
     assert.equal(pathOf("activity-detail"), pathOf("activity"));
     assert.equal(pathOf("fiat-detail"), pathOf("money"));
     assert.equal(pathOf("fiat-ledger-detail"), pathOf("money"));
-    assert.equal(screenOf(pathOf("settings")), "profile");
+    assert.equal(screenOf(pathOf("settings")), "settings");
     assert.equal(screenOf(pathOf("activity-detail")), "activity");
   });
 
@@ -56,7 +56,7 @@ describe("screen ↔ URL", () => {
   });
 
   it("ignores trailing slashes and unknown paths", () => {
-    assert.equal(screenOf("/settings/"), "profile");
+    assert.equal(screenOf("/settings/"), "settings");
     assert.equal(screenOf("/nope"), null);
     assert.equal(screenOf(""), "home");
   });

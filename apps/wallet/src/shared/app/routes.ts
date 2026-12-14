@@ -51,7 +51,7 @@ const SCREEN_BY_PATH: Record<string, Screen> = {
   "/money/send": "fiat-transfer",
   "/passkeys": "passkey",
   "/chains": "chains",
-  "/settings": "profile",
+  "/settings": "settings",
   "/profile": "profile",
   "/profile/edit": "edit-profile",
   "/sessions": "sessions",
@@ -88,4 +88,13 @@ export function pathOf(screen: Screen): string {
 /** Screen for a path, or null when the address belongs to nobody. */
 export function screenOf(pathname: string): Screen | null {
   return SCREEN_BY_PATH[pathname.replace(/\/+$/, "") || "/"] ?? null;
+}
+
+// Screens that render as the base page. Everything else is pushed as an
+// overlay on top of one, so a cold link to it opens that overlay.
+const TAB_ROOTS: ReadonlySet<Screen> = new Set(["home", "money", "activity", "insight", "profile"]);
+
+/** True when the screen is a base page rather than a pushed overlay. */
+export function isTabRootScreen(screen: Screen): boolean {
+  return TAB_ROOTS.has(screen);
 }

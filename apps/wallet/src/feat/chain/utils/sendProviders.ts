@@ -31,9 +31,10 @@ const namespaceOf = (h: CoinHolding): "solana" | "evm" => (h.mint.startsWith("ei
 const valueOf = (legs: CoinHolding[]) => legs.reduce((sum, h) => sum + (h.valueUsd ?? 0), 0);
 
 /**
- * Send tabs: the smart account first, then linked wallets holding at least one
- * token. A wallet with nothing in the portfolio gets no tab (an empty tab is
- * not a provider choice).
+ * Send tabs: the smart account plus every linked wallet. A linked wallet keeps
+ * its tab even when Home's source picker hides its legs — the send screen's
+ * empty state tells the user to switch the picker, but the provider must be
+ * pickable. Biggest balance sits leftmost (the default tab).
  */
 export function buildSendProviders(coins: Coin[], wallets: LinkedWalletRef[]): SendProvider[] {
   const legs = coins.flatMap((c) => c.holdings);
@@ -47,7 +48,7 @@ export function buildSendProviders(coins: Coin[], wallets: LinkedWalletRef[]): S
   ];
   for (const wallet of wallets) {
     const label = walletBrandLabel(wallet.providerCode, wallet.namespace);
-    const provider: SendProvider = {
+    providers.push({
       key: `${wallet.namespace}:${wallet.address}`,
       label,
       image: walletBrandIcon(wallet.providerCode),
@@ -57,8 +58,7 @@ export function buildSendProviders(coins: Coin[], wallets: LinkedWalletRef[]): S
       // of one brand share a tab. Add the address to AssetHolding when one
       // identity can link two wallets of the same brand.
       match: (h) => h.provider === label && namespaceOf(h) === wallet.namespace,
-    };
-    if (legs.some(provider.match)) providers.push(provider);
+    });
   }
   // Biggest balance on the left: the first tab is the default, so the provider
   // holding the most value opens the screen.

@@ -31,7 +31,7 @@ import type { WalletTransaction } from "@peridotvault/pid-types";
 import type { FiatItem, FiatLedgerItem } from "./shared/data/fiat";
 import { coinSlug, type Coin, type InsightSnapshot } from "./feat/chain/utils/coins";
 import { pages } from "./pages/route";
-import { coinPath, coinSlugOf, pathOf, screenOf } from "./shared/app/routes";
+import { coinPath, coinSlugOf, isTabRootScreen, pathOf, screenOf } from "./shared/app/routes";
 import { installInteractionSounds, installSoundUnlock, play, stopAllSounds } from "./shared/sfx/player";
 
 // The shell renders pages; the registry owns which page is which screen.
@@ -160,11 +160,23 @@ export default function App() {
   const deepApplied = useRef(false);
   useEffect(() => {
     if (deepApplied.current || !deepLink || !session.authed) return;
-    deepApplied.current = true;
     // Insight reads Home's loaded portfolio, so a cold /insight link lands on
     // Home instead of an empty tab.
-    if (deepLink === "insight") return;
-    if (screen === "home") setScreen(deepLink);
+    if (deepLink === "insight") {
+      deepApplied.current = true;
+      return;
+    }
+    // Wait for post-auth routing to land on Home (it runs async after authed);
+    // burning the guard on the login screen would drop every deep link.
+    if (screen !== "home") return;
+    deepApplied.current = true;
+    if (isTabRootScreen(deepLink)) {
+      setScreen(deepLink);
+      return;
+    }
+    // Pushed screens (send, receive, settings, …) live in the overlay stack
+    // over a tab root: a cold load or refresh opens that overlay on Home.
+    setStack([deepLink]);
   }, [deepLink, session.authed, screen]);
   useEffect(() => {
     if (!urlOwned || session.bootstrapping) return;
@@ -183,8 +195,15 @@ export default function App() {
       const next = screenOf(window.location.pathname);
       const slug = coinSlugOf(window.location.pathname);
       if (!next && !slug) return;
-      setStack([]);
       setPendingCoinSlug(slug);
+      if (next && !isTabRootScreen(next)) {
+        // Back onto a pushed path: re-open it as an overlay, same as a cold load.
+        deepApplied.current = true;
+        setScreen("home");
+        setStack([next]);
+        return;
+      }
+      setStack([]);
       setScreen(next ?? "home");
     };
     window.addEventListener("popstate", onPop);
@@ -239,6 +258,15 @@ export default function App() {
     const stillLoadingLink =
       !isCoin && top === undefined && screen === "home" && pendingCoinSlug !== null;
     if (stillLoadingLink && window.location.pathname === coinPath(pendingCoinSlug)) return;
+    // A cold link to a pushed screen (/send, /receive, /settings): keep the
+    // address until the deep-link effect mounts the overlay (next render).
+    const pendingPushedLink =
+      deepLink !== null &&
+      !isTabRootScreen(deepLink) &&
+      top === undefined &&
+      screen === "home" &&
+      window.location.pathname === pathOf(deepLink);
+    if (pendingPushedLink) return;
     if (window.location.pathname === path) return;
     if (ownEntry) window.history.pushState({ screen }, "", path);
     else window.history.replaceState({ screen }, "", path);
