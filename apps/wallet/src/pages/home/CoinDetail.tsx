@@ -370,7 +370,9 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
   const ctx = out.getContext("2d");
   if (ctx === null) return;
 
-  const PAD = 112;
+  // Content padding inside the panel: 48px from its edge (x 36 -> 84). The
+  // footer uses the same PAD/RIGHT, so both stay on one column.
+  const PAD = 84;
   const RIGHT = CARD_W - PAD;
   const accent = d.up === null ? "#a0a0a0" : d.up ? "#87e08b" : "#ff5f57";
 
