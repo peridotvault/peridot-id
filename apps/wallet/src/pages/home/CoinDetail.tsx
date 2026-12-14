@@ -357,8 +357,10 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
   ctx.roundRect(40, 40, CARD_W - 80, CARD_H - 80, 56);
   ctx.fillStyle = "#1e1e1e";
   ctx.fill();
-  ctx.strokeStyle = "#ffffff14";
-  ctx.lineWidth = 2;
+  // The card's frame is the peridot green (theme accent, same as the chart's
+  // line and the focus ring) — the one decoration on an otherwise bare card.
+  ctx.strokeStyle = "#87e08b";
+  ctx.lineWidth = 8;
   ctx.stroke();
 
   // Token identity: logo (or monogram), name, symbol, range.
@@ -481,28 +483,24 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
     }
   }
 
-  // Brand frame: the PeridotID lockup sits in its own band, never floating.
-  const FOOT_Y = 1084;
-  const FOOT_H = 136;
-  ctx.beginPath();
-  ctx.roundRect(PAD, FOOT_Y, RIGHT - PAD, FOOT_H, 32);
-  ctx.fillStyle = "#252525";
-  ctx.fill();
+  // Footer on the bare card (no band): the lockup bottom-left, the address
+  // bottom-right on the same line.
+  const FOOT_Y = 1180;
+  const LOGO_H = 44;
   if (brand && brand.height > 0) {
-    const h = 46;
-    ctx.drawImage(brand, PAD + 40, FOOT_Y + (FOOT_H - h) / 2, (brand.width / brand.height) * h, h);
+    ctx.drawImage(brand, PAD, FOOT_Y - LOGO_H / 2, (brand.width / brand.height) * LOGO_H, LOGO_H);
   } else {
     ctx.fillStyle = "#ededed";
     ctx.font = "600 34px Manrope, sans-serif";
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillText("PeridotID", PAD + 40, FOOT_Y + FOOT_H / 2);
+    ctx.fillText("PeridotID", PAD, FOOT_Y);
   }
   ctx.fillStyle = "#a0a0a0";
-  ctx.font = "600 26px Manrope, sans-serif";
+  ctx.font = "600 28px Manrope, sans-serif";
   ctx.textAlign = "right";
   ctx.textBaseline = "middle";
-  ctx.fillText("peridot.id", RIGHT - 40, FOOT_Y + FOOT_H / 2);
+  ctx.fillText("https://peridot.id", RIGHT, FOOT_Y);
 }
 
 function ShareCardModal({
