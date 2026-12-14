@@ -373,12 +373,6 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
   const PAD = 112;
   const RIGHT = CARD_W - PAD;
   const accent = d.up === null ? "#a0a0a0" : d.up ? "#87e08b" : "#ff5f57";
-  // Container 1 is the green frame; it pads its contents (container 2, the
-  // panel) by FRAME_PAD on the sides. The footer lives in container 1 too and
-  // gets that same padding, so it shares the panel's column.
-  const FRAME = 16;
-  const FRAME_PAD = 20;
-  const PANEL_X = FRAME + FRAME_PAD;
 
   // Two containers: the outer frame is solid peridot green (no border — the
   // fill is the frame), holding one dark content panel; the band under the
@@ -386,14 +380,14 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
   ctx.fillStyle = "#151515";
   ctx.fillRect(0, 0, CARD_W, CARD_H);
   ctx.beginPath();
-  ctx.roundRect(FRAME, FRAME, CARD_W - FRAME * 2, CARD_H - FRAME * 2, 52);
+  ctx.roundRect(16, 16, CARD_W - 32, CARD_H - 32, 52);
   ctx.fillStyle = "#87e08b";
   ctx.fill();
   // One inner container (the content panel) inside the frame: token, price and
   // chart live there. The band under it is the frame's own fill — taller than
   // the side insets, so the lockup and the address breathe inside the frame.
   ctx.beginPath();
-  ctx.roundRect(PANEL_X, PANEL_X, CARD_W - PANEL_X * 2, 1202, 36);
+  ctx.roundRect(36, 36, CARD_W - 72, 1202, 36);
   ctx.fillStyle = "#252525";
   ctx.fill();
 
@@ -517,15 +511,15 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
     }
   }
 
-  // Footer in container 1's green band: lockup left, address right, both in
-  // the app's ink with the same FRAME_PAD the frame gives the panel, so they
-  // share the panel's column (PANEL_X..CARD_W-PANEL_X). The lockup SVG is a
-  // white wordmark, so it is flattened to a silhouette (brightness 0) to sit
-  // on the light frame.
+  // Footer on the frame's green fill: lockup left, address right, both in the
+  // app's ink and inset with the same content padding as everything in the
+  // panel above (PAD..RIGHT), so all content shares one column. The lockup SVG
+  // is a white wordmark, so it is flattened to a silhouette (brightness 0) to
+  // sit on the light frame.
   const FOOT_Y = 1286;
   const LOGO_H = 58;
-  const EDGE_L = PANEL_X;
-  const EDGE_R = CARD_W - PANEL_X;
+  const EDGE_L = PAD;
+  const EDGE_R = RIGHT;
   ctx.fillStyle = "#151515";
   if (brand && brand.height > 0) {
     ctx.save();
