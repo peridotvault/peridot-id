@@ -512,14 +512,14 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
   }
 
   // Footer on the frame's green fill: lockup left, address right, both in the
-  // app's ink, aligned with the content panel's outer edges (36..1044). The
-  // lockup SVG is a white wordmark, so it is flattened to a silhouette
-  // (brightness 0) to sit on the light frame.
+  // app's ink and inset with the same content padding as everything in the
+  // panel above (PAD..RIGHT), so all content shares one column. The lockup SVG
+  // is a white wordmark, so it is flattened to a silhouette (brightness 0) to
+  // sit on the light frame.
   const FOOT_Y = 1286;
   const LOGO_H = 58;
-  const PANEL_X = 36;
-  const EDGE_L = PANEL_X;
-  const EDGE_R = CARD_W - PANEL_X;
+  const EDGE_L = PAD;
+  const EDGE_R = RIGHT;
   ctx.fillStyle = "#151515";
   if (brand && brand.height > 0) {
     ctx.save();
