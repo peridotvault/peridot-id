@@ -21,7 +21,7 @@ import { fmtDay, fmtDayTime } from "../../shared/data/format";
 import { solanaExplorerTxUrl } from "../../shared/data/networkMode";
 import { openExternalUrl } from "../../shared/app/openExternal";
 import { ListRow, RowTile } from "../../shared/components/ui/ListRow";
-import { ArrowDownLeft, ArrowDownUp, ArrowUpRight, Check, ChevronRight, Copy, Share } from "../../shared/components/icons";
+import { ArrowDownLeft, ArrowDownUp, ArrowUpRight, Check, Copy, Share } from "../../shared/components/icons";
 import {
   formatAmount,
   formatCompact,
@@ -468,7 +468,6 @@ function HistoryRow({ line, onOpen }: { line: HistoryLine; onOpen: (line: Histor
       <span className={`font-sans text-sm font-medium ${line.incoming ? "text-success" : "text-danger"}`}>
         {line.incoming ? "+" : "-"}{line.amount}
       </span>
-      <ChevronRight size={16} className="text-muted-foreground" />
     </ListRow>
   );
 }
