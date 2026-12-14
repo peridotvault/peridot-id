@@ -504,26 +504,29 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
   }
 
   // Footer on the frame's green fill: lockup left, address right, both in the
-  // app's ink. The lockup SVG is a white wordmark, so it is flattened to a
-  // silhouette (brightness 0) to sit on the light frame.
+  // app's ink and flush with the content panel's edges. The lockup SVG is a
+  // white wordmark, so it is flattened to a silhouette (brightness 0) to sit
+  // on the light frame.
   const FOOT_Y = 1286;
   const LOGO_H = 58;
+  const EDGE_L = 36;
+  const EDGE_R = CARD_W - 36;
   ctx.fillStyle = "#151515";
   if (brand && brand.height > 0) {
     ctx.save();
     ctx.filter = "brightness(0)";
-    ctx.drawImage(brand, PAD, FOOT_Y - LOGO_H / 2, (brand.width / brand.height) * LOGO_H, LOGO_H);
+    ctx.drawImage(brand, EDGE_L, FOOT_Y - LOGO_H / 2, (brand.width / brand.height) * LOGO_H, LOGO_H);
     ctx.restore();
   } else {
     ctx.font = "600 34px Manrope, sans-serif";
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillText("PeridotID", PAD, FOOT_Y);
+    ctx.fillText("PeridotID", EDGE_L, FOOT_Y);
   }
   ctx.font = "600 28px Manrope, sans-serif";
   ctx.textAlign = "right";
   ctx.textBaseline = "middle";
-  ctx.fillText("https://peridot.id", RIGHT, FOOT_Y);
+  ctx.fillText("https://peridot.id", EDGE_R, FOOT_Y);
 }
 
 function ShareCardModal({
