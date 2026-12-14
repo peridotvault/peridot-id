@@ -2,18 +2,19 @@ import { useState } from "react";
 import type { CoinHolding } from "../utils/coins";
 import { formatAmount, type Currency, type Rates } from "../../../shared/data/currency";
 import { priceInCurrency } from "../../../shared/data/market";
+import { cn } from "../../../shared/styles/cn";
 
 // Coin identity + the per-wallet breakdown, shared by the Home row and the coin
 // detail screen: one look for a coin logo, one look for a chain/provider leg.
 
 // Logo with initial-letter fallback (broken/offline images degrade to the letter).
-export function CoinIcon({ symbol, image }: { symbol: string; image?: string }) {
+export function CoinIcon({ symbol, image, className }: { symbol: string; image?: string; className?: string }) {
   const [failed, setFailed] = useState(false);
   if (image && !failed) {
-    return <img src={image} alt="" loading="lazy" onError={() => setFailed(true)} className="h-9 w-9 rounded-full" />;
+    return <img src={image} alt="" loading="lazy" onError={() => setFailed(true)} className={cn("h-9 w-9 rounded-full", className)} />;
   }
   return (
-    <div aria-hidden className="flex h-9 w-9 items-center justify-center rounded-full bg-elevated">
+    <div aria-hidden className={cn("flex h-9 w-9 items-center justify-center rounded-full bg-elevated", className)}>
       <span className="font-sans text-sm font-semibold text-muted-foreground">{symbol.slice(0, 1).toUpperCase()}</span>
     </div>
   );
@@ -48,7 +49,7 @@ export function HoldingRow({
       <span aria-hidden className="absolute left-[18px] top-1/2 h-px w-[1.875rem] bg-line" />
       <span aria-hidden />
       <div className="flex min-w-0 items-center gap-2 py-3">
-        <StackedLogo chain={{ label: h.chain, image: h.chainImage }} provider={{ label: h.provider, image: h.providerImage }} />
+        <StackedLogo base={{ label: h.chain, image: h.chainImage }} badge={{ label: h.provider, image: h.providerImage }} />
         <span className="min-w-0 truncate font-sans text-sm font-medium text-foreground">
           {h.provider} {h.chain}
         </span>
@@ -62,25 +63,26 @@ export function HoldingRow({
   );
 }
 
-// Big chain logo with the wallet/provider logo stacked on its bottom-right.
-function StackedLogo({
-  chain,
-  provider,
+// Big logo with a small one stacked on its bottom-right (coin + chain on the
+// send list, chain + wallet brand on a coin's holdings).
+export function StackedLogo({
+  base,
+  badge,
 }: {
-  chain: { label: string; image?: string };
-  provider: { label: string; image?: string };
+  base: { label: string; image?: string };
+  badge: { label: string; image?: string };
 }) {
   const [chainFailed, setChainFailed] = useState(false);
   const [providerFailed, setProviderFailed] = useState(false);
-  const chainSrc = chain.image && !chainFailed ? chain.image : undefined;
-  const providerSrc = provider.image && !providerFailed ? provider.image : undefined;
+  const chainSrc = base.image && !chainFailed ? base.image : undefined;
+  const providerSrc = badge.image && !providerFailed ? badge.image : undefined;
   return (
     <span className="relative inline-flex h-8 w-8 shrink-0">
       {chainSrc ? (
         <img src={chainSrc} alt="" loading="lazy" onError={() => setChainFailed(true)} className="h-8 w-8 rounded-full" />
       ) : (
         <span aria-hidden className="flex h-8 w-8 items-center justify-center rounded-full bg-elevated font-sans text-xs font-semibold text-muted-foreground">
-          {chain.label.slice(0, 1).toUpperCase()}
+          {base.label.slice(0, 1).toUpperCase()}
         </span>
       )}
       {providerSrc ? (
@@ -96,7 +98,7 @@ function StackedLogo({
           aria-hidden
           className="absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full border border-background bg-elevated font-sans text-xs font-semibold leading-none text-muted-foreground"
         >
-          {provider.label.slice(0, 1).toUpperCase()}
+          {badge.label.slice(0, 1).toUpperCase()}
         </span>
       )}
     </span>

@@ -18,19 +18,22 @@ import { PushHeader } from "../../shared/components/ui/PushHeader";
 import { UIButton } from "../../shared/components/ui/UIButton";
 import { Label } from "../../shared/components/ui/Label";
 import { Wallet } from "../../shared/components/icons";
-import { cachedRead } from "../../shared/data/apiCache";
+import { cachedRead, peekCached } from "../../shared/data/apiCache";
 import { getCachedChains } from "../../shared/data/selectedChains";
 import { getNetworkMode, isNetworkSwitching } from "../../shared/data/networkMode";
 import { useNetworkMode } from "../../shared/hooks/useNetworkMode";
 import { sendDestinationError } from "../../feat/chain/utils/solanaAddress";
-import { CoinIcon } from "../../feat/chain/components/CoinHoldings";
+import { StackedLogo } from "../../feat/chain/components/CoinHoldings";
+import { SkeletonBlock, SkeletonStatus } from "../../shared/components/ui/Skeleton";
 import { FeePanel } from "../../feat/chain/components/FeePanel";
 import { gateFeeApproval } from "../../feat/chain/utils/feeReview";
 import { formatSendReceipt } from "../../feat/chain/utils/sendReceipt";
-import { coinsForProvider, SOL_COIN_KEY, type Coin } from "../../feat/chain/utils/coins";
-import { buildSendProviders, type SendProvider } from "../../feat/chain/utils/sendProviders";
+import { SOL_COIN_KEY, type InsightSnapshot } from "../../feat/chain/utils/coins";
+import { buildSendProviders, sendTokensFor, type SendProvider, type SendToken } from "../../feat/chain/utils/sendProviders";
 import { couldSignWith, sendWithMetaMask, sendWithPhantom } from "../../feat/chain/utils/externalSend";
 import { fromUnits } from "../../feat/chain/utils/units";
+import { formatAmount } from "../../shared/data/currency";
+import { priceInCurrency } from "../../shared/data/market";
 import {
   FIRST_ACTION_APPROVE_TITLE,
   FIRST_ACTION_REVIEW_NOTICE,
@@ -87,9 +90,11 @@ function destinationError(provider: SendProvider, to: string): string | null {
   return EVM_ADDRESS.test(to.trim()) ? null : "That doesn't look like an EVM address (0x + 40 hex characters).";
 }
 
-/** The withdraw `asset` for a coin: "SOL", or the SPL mint of its leg. */
-function withdrawAsset(coin: Coin): string {
-  return coin.key === SOL_COIN_KEY ? "SOL" : (coin.holdings[0]?.mint ?? "");
+const isSol = (token: SendToken) => token.mint === SOL_COIN_KEY;
+
+/** The withdraw `asset` for a token: "SOL", or its SPL mint. */
+function withdrawAsset(token: SendToken): string {
+  return isSol(token) ? "SOL" : token.mint;
 }
 
 /** RPC the built Solana transfer points at (same network this wallet is on). */
@@ -103,22 +108,28 @@ type Phase = "entry" | "quoting" | "review" | "sending" | "activating";
 
 export function Send({
   onDone,
-  coins,
+  snapshot,
 }: {
   onDone: () => void;
-  /** Home's loaded portfolio (the same rows the wallet shows); null before Home paints. */
-  coins: Coin[] | null;
+  /** Home's loaded portfolio (the same rows, currency and rates the wallet shows). */
+  snapshot: InsightSnapshot | null;
 }) {
+  const coins = snapshot?.coins ?? null;
   const { peridot } = usePeridot();
   // Block signing while a network switch propagates (ANT-15 req 3) — the
   // request must never land on the wrong chain mid-transition.
   const net = useNetworkMode();
-  const [wallets, setWallets] = useState<LinkedWallet[]>([]);
+  const currency = snapshot?.currency ?? "IDR";
+  const rates = snapshot?.rates ?? null;
+  // Cache first: Home already read this list, so the tab row is complete on the
+  // first paint instead of flashing the smart account alone.
+  const [wallets, setWallets] = useState<LinkedWallet[]>(() => peekCached<LinkedWallet[]>("auth.wallets") ?? []);
+  const [walletsReady, setWalletsReady] = useState(() => peekCached<LinkedWallet[]>("auth.wallets") !== null);
   const [providerKey, setProviderKey] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   // The drawer's coin. `open` is separate so the exit animation still has
   // content to paint after the close starts.
-  const [picked, setPicked] = useState<Coin | null>(null);
+  const [picked, setPicked] = useState<SendToken | null>(null);
   const [open, setOpen] = useState(false);
   const [to, setTo] = useState("");
   const [amount, setAmount] = useState("");
@@ -151,7 +162,7 @@ export function Send({
   });
   // The submit closure outlives the render that opened the drawer, so the coin
   // and the provider it submits for live in refs too.
-  const pickedRef = useRef<Coin | null>(null);
+  const pickedRef = useRef<SendToken | null>(null);
   const providerRef = useRef<SendProvider | null>(null);
 
   // Live expiry for Approve gating (the panel owns the countdown display;
@@ -164,9 +175,14 @@ export function Send({
     let alive = true;
     cachedRead("auth.wallets", { ttlMs: 60_000, tier: "device", staleOnError: true }, () => peridot.auth.wallets())
       .then((res) => {
-        if (alive) setWallets(Array.isArray(res) ? (res as LinkedWallet[]) : []);
+        if (!alive) return;
+        setWallets(Array.isArray(res) ? (res as LinkedWallet[]) : []);
+        setWalletsReady(true);
       })
-      .catch(() => {});
+      // A failed read means no external tabs, not a page stuck on the skeleton.
+      .catch(() => {
+        if (alive) setWalletsReady(true);
+      });
     return () => {
       alive = false;
     };
@@ -175,7 +191,7 @@ export function Send({
   const providers = useMemo(() => buildSendProviders(coins ?? [], wallets), [coins, wallets]);
   const provider = providers.find((p) => p.key === providerKey) ?? providers[0];
   const sendable = useMemo(
-    () => (provider ? coinsForProvider(coins ?? [], provider.match) : []),
+    () => (provider ? sendTokensFor(coins ?? [], provider.match) : []),
     [coins, provider],
   );
   const visible = useMemo(() => {
@@ -237,7 +253,7 @@ export function Send({
     clearReview();
   };
 
-  const openCoin = (coin: Coin) => {
+  const openToken = (token: SendToken) => {
     setError(null);
     setResult(null);
     setPolicyNotice(null);
@@ -245,8 +261,8 @@ export function Send({
     setTo("");
     clearReview();
     setPhase("entry");
-    setPicked(coin);
-    pickedRef.current = coin;
+    setPicked(token);
+    pickedRef.current = token;
     setOpen(true);
   };
 
@@ -260,7 +276,7 @@ export function Send({
     setPhase("sending");
     startLoop("send");
     try {
-      const mint = coin.key === SOL_COIN_KEY ? undefined : coin.holdings[0]?.mint;
+      const mint = isSol(coin) ? undefined : coin.mint;
       let signature: string;
       if (from.kind === "solana") {
         const rpcUrl = solanaRpcUrl();
@@ -469,9 +485,8 @@ export function Send({
   const approveTitle = countdown.expired ? "Quote expired" : showFirstAction ? FIRST_ACTION_APPROVE_TITLE : "Approve & sign";
   const externalReady = provider?.kind === "peridot" || (provider ? couldSignWith(provider.kind) : false);
 
-  const emptyCopy = coins === null
-    ? "Loading your tokens — open Home first, then try again."
-    : sendable.length === 0
+  const emptyCopy =
+    sendable.length === 0
       ? `${provider?.label ?? "This provider"} holds no tokens in this view — set Home's provider picker to All providers to load them.`
       : `No token matches “${query.trim()}”.`;
 
@@ -488,6 +503,43 @@ export function Send({
       variant="primary"
     />
   ) : undefined;
+
+  // Skeleton while the portfolio is being read: Home flags the fetch itself
+  // (`loading`), because a cached snapshot is non-null long before it is done.
+  // A failed read clears the flag, so the page cannot pin on the skeleton.
+  if (snapshot === null || snapshot.loading === true || !walletsReady) {
+    return (
+      <SkeletonStatus label="Loading your tokens" className="flex flex-1 flex-col">
+        <Section className="border-t-0">
+          <SectionHead className="pt-0 flex flex-col gap-4 pb-4">
+            <PushHeader onBack={goBack} title="Send" />
+            <SkeletonBlock className="h-12" />
+            <div className="flex gap-2">
+              <SkeletonBlock className="h-9 w-28 rounded-md" />
+              <SkeletonBlock className="h-9 w-24 rounded-md" />
+            </div>
+          </SectionHead>
+        </Section>
+        <Section>
+          <div className="flex flex-col gap-5 px-6 py-4">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="flex items-center gap-3">
+                <SkeletonBlock className="h-8 w-8 shrink-0 rounded-full" />
+                <div className="flex min-w-0 flex-1 flex-col gap-2">
+                  <SkeletonBlock className="h-3.5 w-2/3" />
+                  <SkeletonBlock className="h-3 w-1/3" />
+                </div>
+                <div className="flex shrink-0 flex-col items-end gap-2">
+                  <SkeletonBlock className="h-3.5 w-16" />
+                  <SkeletonBlock className="h-3 w-10" />
+                </div>
+              </div>
+            ))}
+          </div>
+        </Section>
+      </SkeletonStatus>
+    );
+  }
 
   return (
     <div className="flex flex-1 flex-col">
@@ -521,7 +573,16 @@ export function Send({
                     }`}
                   >
                     {p.image ? (
-                      <img src={p.image} alt="" width={16} height={16} loading="lazy" className="shrink-0 object-contain" />
+                      <img
+                        src={p.image}
+                        alt=""
+                        width={16}
+                        height={16}
+                        loading="lazy"
+                        crossOrigin="anonymous"
+                        referrerPolicy="no-referrer"
+                        className="shrink-0 object-contain"
+                      />
                     ) : (
                       <Wallet size={14} className="shrink-0 text-muted-foreground" aria-hidden="true" />
                     )}
@@ -538,16 +599,26 @@ export function Send({
         {visible.length === 0 ? (
           <p className="px-6 py-4 text-xs text-muted-foreground">{emptyCopy}</p>
         ) : (
-          visible.map((coin) => (
-            <ListRow key={coin.key} onPress={() => openCoin(coin)} accessibilityLabel={`Send ${coin.name}`}>
-              <CoinIcon symbol={coin.symbol} image={coin.image} />
-              <div className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate font-sans text-base font-semibold text-foreground">{coin.name}</span>
-                <span className="truncate font-sans text-xs text-muted-foreground">{coin.symbol}</span>
-              </div>
-              <span className="shrink-0 font-sans text-base font-medium tabular-nums text-foreground">{coin.amount}</span>
-            </ListRow>
-          ))
+          visible.map((token) => {
+            // Same right column as Home's token rows: value above, units below.
+            const price = token.priceUsd === undefined ? null : priceInCurrency(token.priceUsd, currency, rates);
+            const value = price === null ? null : price * (Number(token.raw) / 10 ** token.decimals);
+            return (
+              <ListRow key={token.key} onPress={() => openToken(token)} accessibilityLabel={`Send ${token.name}`}>
+                <StackedLogo base={{ label: token.symbol, image: token.image }} badge={{ label: token.chain, image: token.chainImage }} />
+                <div className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate font-sans text-base font-semibold text-foreground">{token.name}</span>
+                  <span className="truncate font-sans text-xs text-muted-foreground">{token.symbol}</span>
+                </div>
+                <div className="flex shrink-0 flex-col items-end gap-0.5">
+                  <span className="font-sans text-base font-medium tabular-nums text-foreground">
+                    {value === null ? "—" : formatAmount(value, currency)}
+                  </span>
+                  <span className="font-sans text-xs tabular-nums text-muted-foreground">{token.amount}</span>
+                </div>
+              </ListRow>
+            );
+          })
         )}
       </Section>
 

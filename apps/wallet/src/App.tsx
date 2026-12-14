@@ -307,7 +307,7 @@ export default function App() {
     const top = stack[stack.length - 1];
     switch (top) {
       case "send":
-        return <Send onDone={pop} coins={insightSnapshot?.coins ?? null} />;
+        return <Send onDone={pop} snapshot={insightSnapshot} />;
       case "fiat-transfer":
         return <FiatTransfer onDone={pop} />;
       case "receive":

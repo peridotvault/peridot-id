@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { IconButton } from "../../shared/components/ui/IconButton";
 import { Bird, Cat, ChartLine, Gauge, Minus, Plus, Rabbit } from "../../shared/components/icons";
+import { SkeletonBlock, SkeletonStatus } from "../../shared/components/ui/Skeleton";
 import { Section, SectionHead, SectionTitle } from "../../shared/components/ui/Section";
 import { Card } from "../../shared/components/ui/Card";
 import { AmountRow } from "../../shared/components/ui/AmountRow";
@@ -61,11 +62,6 @@ function InsightHead({ actions }: { actions?: ReactNode }) {
       </SectionHead>
     </Section>
   );
-}
-
-/** Placeholder with the real blocks' height, so the page never jumps on load. */
-function SkeletonBlock({ className }: { className: string }) {
-  return <div aria-hidden className={`animate-pulse rounded-lg bg-elevated/60 motion-reduce:animate-none ${className}`} />;
 }
 
 /** Donut of bucket shares. SVG strokes (not a conic-gradient div) so the
@@ -406,7 +402,7 @@ export function Insight({
   // later visits paint real numbers.
   if (snapshot === null || (!snapshot.complete && total <= 0)) {
     return (
-      <div className="flex flex-1 flex-col" role="status" aria-busy="true" aria-label="Loading your portfolio">
+      <SkeletonStatus label="Loading your portfolio" className="flex flex-1 flex-col">
         <InsightHead />
         <Section>
           <SectionTitle>Portfolio forecast</SectionTitle>
@@ -422,7 +418,7 @@ export function Insight({
             <SkeletonBlock className="h-3 w-1/2" />
           </SectionHead>
         </Section>
-      </div>
+      </SkeletonStatus>
     );
   }
 

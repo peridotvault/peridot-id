@@ -59,6 +59,7 @@ import { ProviderSelect } from "../../shared/components/shell/ProviderSelect";
 import { TopBar } from "../../shared/components/shell/TopBar";
 import { Card } from "../../shared/components/ui/Card";
 import { ActionTile } from "../../shared/components/ui/ActionTile";
+import { SkeletonBlock } from "../../shared/components/ui/Skeleton";
 import { Sparkline } from "../../shared/components/ui/Sparkline";
 
 /** Who holds a balance: the smart account, or the wallet brand behind it. */
@@ -239,8 +240,8 @@ export function Home({
   // Insight reads this snapshot instead of re-fetching: same coins, same
   // total, same rates — the two screens can never disagree.
   useEffect(() => {
-    onSnapshot({ coins, total: totalValue, currency: d.currency, rates: d.rates, complete: d.complete });
-  }, [coins, d.complete, d.currency, d.rates, onSnapshot, totalValue]);
+    onSnapshot({ coins, total: totalValue, currency: d.currency, rates: d.rates, complete: d.complete, loading: d.busy });
+  }, [coins, d.complete, d.busy, d.currency, d.rates, onSnapshot, totalValue]);
 
   return (
     <div className="flex flex-col">
@@ -777,13 +778,9 @@ function TotalBalanceSection({
           screen-reader-only. */}
       <h1 className="sr-only">Total Balance</h1>
       {loading ? (
-        <span
-          className="font-sans text-3xl text-foreground"
-          role="status"
-          aria-label="Loading total balance"
-        >
-          …
-        </span>
+        <div role="status" aria-label="Loading total balance">
+          <SkeletonBlock className="h-9 w-40" />
+        </div>
       ) : (
         <div className="flex flex-row items-baseline" aria-label={`${prefix}${int}${frac}${suffix}`}>
           <span className="font-sans text-3xl text-foreground">{prefix}{int}</span>

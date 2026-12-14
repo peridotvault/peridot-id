@@ -75,6 +75,8 @@ export interface InsightSnapshot {
   /** False while Home is still loading: a zero total then is unfinished data,
    *  not an empty portfolio, so the snapshot is not cached. */
   complete: boolean;
+  /** Home is fetching right now (a cached snapshot paints, then refreshes). */
+  loading?: boolean;
 }
 
 export function fmtBalance(units: string, decimals: number): string {
@@ -234,27 +236,3 @@ export function buildCoins(
   return coins.map(({ totalRaw: _totalRaw, ...coin }) => coin);
 }
 
-/**
- * One provider's slice of the portfolio (the send screen's tabs): only the
- * matching legs, with the coin's amount and allocations recomputed for it.
- * Rows with no leg on that provider drop out.
- */
-export function coinsForProvider(coins: Coin[], match: (holding: CoinHolding) => boolean): Coin[] {
-  return coins.flatMap((coin) => {
-    const holdings = coin.holdings.filter(match);
-    if (holdings.length === 0) return [];
-    const totalRaw = holdings.reduce((sum, h) => sum + BigInt(h.raw), 0n);
-    const value = holdings.reduce((sum, h) => sum + (h.valueUsd ?? 0), 0);
-    return [
-      {
-        ...coin,
-        raw: totalRaw.toString(),
-        amount: fmtBalance(totalRaw.toString(), coin.decimals),
-        holdings: holdings.map((h) => ({
-          ...h,
-          allocation: coin.priceUsd !== undefined && value > 0 && h.valueUsd !== null ? h.valueUsd / value : null,
-        })),
-      },
-    ];
-  });
-}

@@ -2,7 +2,7 @@
 // holds something in Home's portfolio. A tab is a provider, its `match`
 // selects that provider's legs out of the shared coin list.
 import { walletBrandIcon, walletBrandLabel } from "../../../shared/data/walletBrand.ts";
-import type { Coin, CoinHolding } from "./coins.ts";
+import { fmtBalance, type Coin, type CoinHolding } from "./coins.ts";
 
 /** Home tags the smart account's legs with this label. */
 export const PERIDOT_LABEL = "PeridotID";
@@ -26,6 +26,9 @@ export interface LinkedWalletRef {
 }
 
 const namespaceOf = (h: CoinHolding): "solana" | "evm" => (h.mint.startsWith("eip155:") ? "evm" : "solana");
+
+/** USD a provider's legs are worth; unpriced legs count as 0. */
+const valueOf = (legs: CoinHolding[]) => legs.reduce((sum, h) => sum + (h.valueUsd ?? 0), 0);
 
 /**
  * Send tabs: the smart account first, then linked wallets holding at least one
@@ -57,5 +60,56 @@ export function buildSendProviders(coins: Coin[], wallets: LinkedWalletRef[]): S
     };
     if (legs.some(provider.match)) providers.push(provider);
   }
-  return providers;
+  // Biggest balance on the left: the first tab is the default, so the provider
+  // holding the most value opens the screen.
+  return providers.sort((a, b) => valueOf(legs.filter(b.match)) - valueOf(legs.filter(a.match)));
+}
+
+/**
+ * The token rows behind one provider tab. One row per chain leg: a send always
+ * leaves from a single chain, so a merged coin row (ETH on Base + Arbitrum)
+ * would hide which balance the transfer actually draws on.
+ */
+export interface SendToken {
+  /** Row id = coin + leg (the same coin can sit on two chains). */
+  key: string;
+  symbol: string;
+  name: string;
+  image?: string;
+  decimals: number;
+  /** Base units available on this leg. */
+  raw: string;
+  /** The same amount, grouped for display. */
+  amount: string;
+  /** Chain-qualified mint of the leg (`solana:SOL`, an SPL mint, `eip155:<ref>[:<contract>]`). */
+  mint: string;
+  chain: string;
+  chainImage?: string;
+  /** USD per whole token; undefined when no market data. */
+  priceUsd?: number;
+  /** USD value of this leg; null when unpriced (sorts last). */
+  valueUsd: number | null;
+}
+
+export function sendTokensFor(coins: Coin[], match: (holding: CoinHolding) => boolean): SendToken[] {
+  const rows = coins.flatMap((coin) =>
+    coin.holdings
+      .filter(match)
+      .map((holding) => ({
+        key: `${coin.key}:${holding.key}`,
+        symbol: coin.symbol,
+        name: coin.name,
+        image: coin.image,
+        decimals: holding.decimals,
+        raw: holding.raw,
+        amount: fmtBalance(holding.raw, holding.decimals),
+        mint: holding.mint,
+        chain: holding.chain,
+        chainImage: holding.chainImage,
+        priceUsd: coin.priceUsd,
+        valueUsd: holding.valueUsd,
+      })),
+  );
+  // Largest value first, unpriced rows last (Home's order).
+  return rows.sort((a, b) => (b.valueUsd ?? -1) - (a.valueUsd ?? -1));
 }
