@@ -13,6 +13,7 @@ export type Screen =
   | "consent"
   | "home"
   | "coin-detail"
+  | "coin-history"
   | "tokens"
   | "insight"
   | "money"

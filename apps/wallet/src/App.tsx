@@ -40,6 +40,7 @@ const {
   provisioning: Provisioning,
   home: Home,
   "coin-detail": CoinDetail,
+  "coin-history": CoinHistory,
   insight: Insight,
   tokens: AllTokens,
   money: Money,
@@ -362,9 +363,16 @@ export default function App() {
             onDone={pop}
             goSend={() => push("send")}
             goReceive={() => push("receive")}
+            goHistory={() => push("coin-history")}
           />
         ) : (
           <NullOverlayFallback label="Coin detail" onClose={pop} />
+        );
+      case "coin-history":
+        return coin ? (
+          <CoinHistory coin={coin} onDone={pop} />
+        ) : (
+          <NullOverlayFallback label="History" onClose={pop} />
         );
       case "fiat-detail":
         return fiatItem ? (

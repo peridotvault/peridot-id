@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { contractOf, historyAsset, shortMint, SOL_IMAGE, type Coin } from "../../feat/chain/utils/coins";
+import { useEffect, useRef, useState } from "react";
+import { contractOf, historyAsset, shortMint, type Coin } from "../../feat/chain/utils/coins";
 import { CoinIcon, HoldingRow } from "../../feat/chain/components/CoinHoldings";
 import { useCopyAddress } from "../../feat/chain/hooks/useCopyAddress";
 import { PushHeader } from "../../shared/components/ui/PushHeader";
@@ -8,20 +8,13 @@ import { DetailRow } from "../../shared/components/ui/DetailRow";
 import { Pressable } from "../../shared/components/ui/Pressable";
 import { Sparkline } from "../../shared/components/ui/Sparkline";
 import { ActionTile } from "../../shared/components/ui/ActionTile";
-import { BottomSheet, SheetSection } from "../../shared/components/ui/BottomSheet";
+import { BottomSheet } from "../../shared/components/ui/BottomSheet";
 import { UIButton } from "../../shared/components/ui/UIButton";
 import { usePeridot } from "../../shared/app/AppContext";
-import { useChainHistory } from "../../feat/chain/hooks/useChainHistory";
-import { transfersOf } from "../../feat/chain/utils/purchases";
-import { activityRefs, coinIdLabel, savedCoin, syncActivity, tradesOfCoin, transfersOfCoin, EVM_EXPLORERS, type CoinTrade, type CoinTransfer } from "../../feat/chain/utils/activity";
-import { CHAIN_NAMES, NATIVE_IMAGES } from "../../feat/chain/utils/evmAssets";
-import { cachedRead } from "../../shared/data/apiCache";
-import { getCachedChains } from "../../shared/data/selectedChains";
-import { fmtDay, fmtDayTime } from "../../shared/data/format";
-import { solanaExplorerTxUrl } from "../../shared/data/networkMode";
-import { openExternalUrl } from "../../shared/app/openExternal";
-import { ListRow, RowTile } from "../../shared/components/ui/ListRow";
-import { ArrowDownLeft, ArrowDownUp, ArrowUpRight, Check, Copy, Share } from "../../shared/components/icons";
+import { useCoinHistory } from "../../feat/chain/hooks/useCoinHistory";
+import { HistoryDetail, HistoryRow } from "../../feat/chain/components/CoinHistoryRows";
+import type { HistoryLine } from "../../feat/chain/utils/coinHistory";
+import { ArrowDownLeft, ArrowUpRight, Check, ChevronRight, Copy, Share } from "../../shared/components/icons";
 import {
   formatAmount,
   formatCompact,
@@ -44,9 +37,9 @@ import {
  * Coin detail: the market (price, move over the selected range, chart with its
  * range tabs — same block as Home's total), then "Your Balance" (one row per
  * wallet + chain since a coin can live in more than one place), then the
- * reference detail blocks (token, market), then "History" — this token's own
- * movements, newest first, with in labelled Buy and out labelled Sell (the
- * wallet has no trade execution, so a transfer is the only evidence it has).
+ * reference detail blocks (token, market), then "History" — the five newest of
+ * this token's own movements; the block's heading opens the full History screen
+ * (one section per month).
  * SPL mints have no CoinGecko
  * history, so the chart is empty and the move is unknown; the price still
  * renders. Rows the coin has no data for drop instead of showing zeros.
@@ -56,11 +49,14 @@ export function CoinDetail({
   onDone,
   goSend,
   goReceive,
+  goHistory,
 }: {
   coin: Coin;
   onDone: () => void;
   goSend: () => void;
   goReceive: () => void;
+  /** Opens the full History screen (this block previews the five newest). */
+  goHistory: () => void;
 }) {
   const [currency] = useState<Currency>(getCurrency);
   const [rates, setRates] = useState<Rates | null>(null);
@@ -96,25 +92,10 @@ export function CoinDetail({
   const tone = delta === null ? "text-muted-foreground" : delta < 0 ? "text-danger" : "text-success";
 
   // On-chain movements: a paired leg is a trade (buys/sells), a lone leg is a
-  // transfer. Receipt prices are not execution costs.
+  // transfer. Receipt prices are not execution costs. The feed is shared with
+  // the full History screen; this block previews its five newest rows.
   const { peridot } = usePeridot();
-  const { items: txs, busy: historyBusy, error: historyError } = useChainHistory(peridot);
-  const asset = coin.key === "solana:SOL" ? "SOL" : contractOf(coin.key);
-  const transfers = useMemo(() => asset ? transfersOf(txs, asset) : [], [txs, asset]);
-  const { trades: evmTrades, transfers: evmTransfers } = useEvmActivity(peridot, coin.key);
-  // One feed per token: Solana transfers and EVM activity, newest first. An EVM
-  // swap also moves the token, so a transfer already shown as a trade is dropped.
-  // Every row opens the same drawer; only the chain's explorer differs.
-  const historyLines = useMemo<HistoryLine[]>(() => {
-    const traded = new Set(evmTrades.map((t) => t.txHash));
-    return [
-      ...transfers.map((t) => historyLine(t, coin)),
-      ...evmTrades.map((t) => evmTradeLine(t, coin)),
-      ...evmTransfers
-        .filter((t) => !traded.has(t.txHash))
-        .map((t) => evmTransferLine(t, coin.symbol, coin.image)),
-    ].sort((a, b) => b.at - a.at);
-  }, [transfers, evmTrades, evmTransfers, coin]);
+  const { lines: historyLines, transfers, busy: historyBusy, error: historyError } = useCoinHistory(peridot, coin);
   const [detail, setDetail] = useState<HistoryLine | null>(null);
 
   // Share opens the card preview; the PNG is drawn by drawShareCard below.
@@ -291,7 +272,18 @@ export function CoinDetail({
       )}
 
       <Section>
-        <SectionTitle>History</SectionTitle>
+        <SectionTitle>
+          {historyLines.length > 0 ? (
+            <Pressable onPress={goHistory} accessibilityLabel="Show all history">
+              <span className="flex items-center gap-1">
+                History
+                <ChevronRight size={18} className="text-muted-foreground" />
+              </span>
+            </Pressable>
+          ) : (
+            "History"
+          )}
+        </SectionTitle>
         {historyError !== null && (
           <p role="alert" className="px-6 pb-3 text-xs text-danger">{historyError}</p>
         )}
@@ -301,7 +293,7 @@ export function CoinDetail({
           <p className="px-6 pb-3 text-xs text-muted-foreground">No trades or transfers for this token yet.</p>
         ) : (
           <div className="flex flex-col pb-2">
-            {historyLines.map((line) => (
+            {historyLines.slice(0, 5).map((line) => (
               <HistoryRow key={line.id} line={line} onOpen={setDetail} />
             ))}
           </div>
@@ -313,287 +305,6 @@ export function CoinDetail({
       <ShareCardModal visible={shareOpen} data={shareData} onClose={() => setShareOpen(false)} />
     </div>
   );
-}
-
-/** One History movement, already split into the slots a row and its drawer paint. */
-type HistoryLine = {
-  id: string;
-  at: number;
-  incoming: boolean;
-  /** What the CoinGecko feed called it: "Trade" or "Transfer". */
-  kind: "Trade" | "Transfer";
-  /** Chain it happened on ("Solana", "BNB Chain"). */
-  network: string;
-  /** Token amount with its symbol ("1.5 SOL"). */
-  amount: string;
-  /** Drawer headline: "To 0xsS…PU9h", "From 5tzF…uAai9", "SOL → USDC". */
-  title: string;
-  /** Drawer details block: what moved, and the DEX that settled a trade. */
-  details: { label: string; value: string; symbol?: string; image?: string }[];
-  /** Block-explorer link; null when the chain has none or the hash is missing. */
-  explorer: { label: string; url: string } | null;
-};
-
-/** One side of a movement, as the drawer prints it. */
-type Leg = { amount: string; symbol: string; image?: string };
-
-const legValue = (leg: Leg) => `${leg.amount} ${leg.symbol}`;
-
-/** Solana leg: the gas coin by ticker (with its mark), any other mint shortened. */
-function solanaLeg(asset: string, amount: string): Leg {
-  return asset === "SOL" ? { amount, symbol: "SOL", image: SOL_IMAGE } : { amount, symbol: shortMint(asset) };
-}
-
-/** Counterparty as the drawer's headline ("To 0x5bab…6000"). */
-const shortAddr = (v: string) => (v.length > 20 ? `${v.slice(0, 6)}…${v.slice(-4)}` : v);
-
-/** "uniswap_v3" → "Uniswap V3": the index's DEX id as a name. */
-const dexLabel = (dex: string) => dex.replace(/_/g, " ").replace(/(^|\s)\w/g, (c) => c.toUpperCase());
-
-function transferTitle(incoming: boolean, counterparty: string | null | undefined, side: string): string {
-  return counterparty ? `${incoming ? "From" : "To"} ${shortAddr(counterparty)}` : side;
-}
-
-/** One Solana movement: a paired leg is a trade, a lone leg a transfer. */
-function historyLine(t: ReturnType<typeof transfersOf>[number], coin: Coin): HistoryLine {
-  const incoming = t.direction === "in";
-  const own: Leg = {
-    amount: formatFixed(Number(t.amount) / 10 ** coin.decimals, 4),
-    symbol: coin.symbol,
-    image: coin.image,
-  };
-  const side = t.trade === null ? (incoming ? "Received" : "Sent") : incoming ? "Buy" : "Sell";
-  const details: HistoryLine["details"] = [];
-  let title = transferTitle(incoming, t.tx.counterparty, side);
-  if (t.trade !== null) {
-    // The paired leg is the counter side of the same transaction: what was paid
-    // for the token on a buy, what was received for it on a sell.
-    const counter = solanaLeg(t.trade.asset, formatFixed(Number(t.trade.amount) / 10 ** t.trade.decimals, 4));
-    const paid = incoming ? counter : own;
-    const received = incoming ? own : counter;
-    title = `${paid.symbol} → ${received.symbol}`;
-    details.push(
-      { label: "Paid", value: legValue(paid), symbol: paid.symbol, image: paid.image },
-      { label: "Received", value: legValue(received), symbol: received.symbol, image: received.image },
-    );
-  } else {
-    details.push({ label: incoming ? "Received" : "Sent", value: legValue(own), symbol: own.symbol, image: own.image });
-  }
-  return {
-    id: t.id,
-    at: t.at,
-    incoming,
-    kind: t.trade === null ? "Transfer" : "Trade",
-    network: t.tx.chain,
-    amount: legValue(own),
-    title,
-    details,
-    explorer:
-      t.tx.txHash === null
-        ? null
-        : { label: "View on Solana Explorer", url: solanaExplorerTxUrl(t.tx.txHash, t.tx.network) },
-  };
-}
-
-/** One EVM trade line: the pair, both legs, the DEX when the index named it, explorer. */
-function evmTradeLine(t: CoinTrade, coin: Coin): HistoryLine {
-  const own: Leg = { amount: formatFixed(Number(t.amount), 4), symbol: coin.symbol, image: coin.image };
-  const counter: Leg = {
-    amount: formatFixed(Number(t.counterAmount), 4),
-    symbol: coinIdLabel(t.counterAsset, coin.symbol),
-    image: NATIVE_IMAGES[t.counterAsset],
-  };
-  const incoming = t.side === "buy";
-  const paid = incoming ? counter : own;
-  const received = incoming ? own : counter;
-  return {
-    id: t.id,
-    at: t.at,
-    incoming,
-    kind: "Trade",
-    network: CHAIN_NAMES[t.chain] ?? t.chain,
-    amount: legValue(own),
-    title: `${paid.symbol} → ${received.symbol}`,
-    details: [
-      // Rows saved before the index reported the pool have no `dex`.
-      ...(t.dex ? [{ label: "Provider", value: dexLabel(t.dex) }] : []),
-      { label: "Paid", value: legValue(paid), symbol: paid.symbol, image: paid.image },
-      { label: "Received", value: legValue(received), symbol: received.symbol, image: received.image },
-    ],
-    explorer: evmExplorer(t.chain, t.txHash),
-  };
-}
-
-/** One EVM transfer line (deposit or withdrawal, no paired leg). */
-function evmTransferLine(t: CoinTransfer, symbol: string, image?: string): HistoryLine {
-  const incoming = t.direction === "in";
-  const own: Leg = { amount: formatFixed(Number(t.amount), 4), symbol, image };
-  const side = incoming ? "Received" : "Sent";
-  return {
-    id: t.id,
-    at: t.at,
-    incoming,
-    kind: "Transfer",
-    network: CHAIN_NAMES[t.chain] ?? t.chain,
-    amount: legValue(own),
-    title: transferTitle(incoming, t.counterparty, side),
-    details: [{ label: side, value: legValue(own), symbol, image }],
-    explorer: evmExplorer(t.chain, t.txHash),
-  };
-}
-
-function evmExplorer(chain: string, txHash: string): HistoryLine["explorer"] {
-  const meta = EVM_EXPLORERS[chain];
-  return meta === undefined ? null : { label: `View on ${meta.explorer}`, url: `${meta.txUrl}${txHash}` };
-}
-
-/**
- * One History row, on the wallet's one list row (same shape as Activity):
- * direction tile + the drawer's own headline + day, signed amount on the right.
- * The row and the drawer say the same thing ("BNB → 0x55d3…7955", "To 0x5bab…").
- */
-function HistoryRow({ line, onOpen }: { line: HistoryLine; onOpen: (line: HistoryLine) => void }) {
-  // Trade reads as the Swap action's own mark (the wallet has no trade entry of
-  // its own); a transfer keeps the in/out arrow. Only the amount is coloured.
-  const Icon = line.kind === "Trade" ? ArrowDownUp : line.incoming ? ArrowDownLeft : ArrowUpRight;
-  return (
-    <ListRow onPress={() => onOpen(line)}>
-      <RowTile>
-        <Icon size={16} className="text-muted-foreground" />
-      </RowTile>
-      <div className="flex flex-1 flex-col gap-0.5">
-        <span className="truncate font-sans text-base font-semibold text-foreground">{line.title}</span>
-        <span className="font-sans text-xs text-muted-foreground">{fmtDay(line.at)}</span>
-      </div>
-      <span className={`font-sans text-sm font-medium ${line.incoming ? "text-success" : "text-danger"}`}>
-        {line.incoming ? "+" : "-"}{line.amount}
-      </span>
-    </ListRow>
-  );
-}
-
-/**
- * The movement's drawer: the token's mark, a one-line headline (who it went to,
- * or the pair), the facts, then the amount block and the chain's explorer link.
- */
-function HistoryDetail({ line, coin, onClose }: { line: HistoryLine | null; coin: Coin; onClose: () => void }) {
-  return (
-    <BottomSheet visible={line !== null} title="Transaction" onClose={onClose}>
-      {line === null ? null : (
-        <>
-          {/* Two blocks, not three: the token mark stands alone, then the
-              headline and the facts read as one group (title 16px from its
-              rows, 24px from the mark above). */}
-          <div className="flex flex-col gap-6">
-            <CoinIcon symbol={coin.symbol} image={coin.image} className="h-14 w-14 text-lg" />
-            <div className="flex flex-col gap-4">
-              <span className="font-sans text-lg font-semibold text-foreground">{line.title}</span>
-              <div className="flex flex-col gap-3">
-                <SheetField label="Date" value={fmtDayTime(line.at)} />
-                {/* Every row here is settled: Solana history keeps confirmed rows
-                    only, and the EVM feeds are read from the chain index. */}
-                <SheetField label="Status" value="Success" />
-                <SheetField label="Network" value={line.network} />
-                <SheetField label="Type" value={line.kind} />
-              </div>
-            </div>
-          </div>
-          <SheetSection>
-            <span className="font-sans text-lg font-semibold text-foreground">
-              {line.kind === "Trade" ? "Trade Details" : "Transfer Details"}
-            </span>
-            {line.details.map((detail) => (
-              <SheetAmountRow key={detail.label} {...detail} />
-            ))}
-          </SheetSection>
-          {line.explorer === null ? null : <ExplorerButton explorer={line.explorer} />}
-        </>
-      )}
-    </BottomSheet>
-  );
-}
-
-/**
- * Drawer key/value line. Larger than `DetailRow` on purpose: a sheet is read
- * one row at a time, so label/value sit at 14/16 instead of 12/14, and the
- * padding comes from the sheet (DetailRow's `px-6 py-3` would double it).
- */
-function SheetField({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex items-baseline justify-between gap-4">
-      <span className="font-sans text-sm text-muted-foreground">{label}</span>
-      <span className="select-text text-right font-sans text-base text-foreground">{value}</span>
-    </div>
-  );
-}
-
-/** Amount line of the details block: label, amount, then the token's mark. */
-function SheetAmountRow({ label, value, symbol, image }: HistoryLine["details"][number]) {
-  return (
-    <div className="flex items-center justify-between gap-4">
-      <span className="font-sans text-sm text-muted-foreground">{label}</span>
-      <span className="flex min-w-0 items-center gap-2">
-        <span className="select-text truncate font-sans text-base text-foreground">{value}</span>
-        {symbol === undefined ? null : <CoinIcon symbol={symbol} image={image} className="h-7 w-7 text-xs" />}
-      </span>
-    </div>
-  );
-}
-
-function ExplorerButton({ explorer }: { explorer: NonNullable<HistoryLine["explorer"]> }) {
-  return (
-    <UIButton
-      title={explorer.label}
-      variant="primary"
-      onPress={() => {
-        openExternalUrl(explorer.url).catch(() => undefined);
-      }}
-    />
-  );
-}
-
-/**
- * EVM activity feed for one coin: every linked EVM wallet, indexed chains only.
- * Route-private (assembly of auth + market reads), so it stays in this screen.
- */
-function useEvmActivity(
-  peridot: ReturnType<typeof usePeridot>["peridot"],
-  coinKey: string,
-): { trades: CoinTrade[]; transfers: CoinTransfer[] } {
-  const [activity, setActivity] = useState<{ trades: CoinTrade[]; transfers: CoinTransfer[] }>({ trades: [], transfers: [] });
-  useEffect(() => {
-    if (!coinKey.startsWith("evm:")) {
-      setActivity({ trades: [], transfers: [] });
-      return;
-    }
-    const chains = getCachedChains() ?? [];
-    // Saved rows first (device storage, survives reload and logout), then one
-    // sync round per wallet+chain: the newest page plus one chunk further back
-    // while the past is unfinished.
-    let alive = true;
-    void (async () => {
-      const saved = await savedCoin(coinKey, chains);
-      if (alive) setActivity(saved);
-      const linked = await cachedRead("auth.wallets", { ttlMs: 60_000, tier: "device", staleOnError: true }, () =>
-        peridot.auth.wallets(),
-      ).catch(() => []);
-      const addresses = (Array.isArray(linked) ? linked : [])
-        .filter((w) => w.namespace === "evm")
-        .map((w) => w.address);
-      if (!addresses.length) return;
-      const results = await Promise.all(
-        addresses.flatMap((address) => activityRefs(chains).map((chain) => syncActivity(address, chain).catch(() => null))),
-      );
-      if (!alive) return;
-      const trades = results.flatMap((r) => r?.trades ?? []);
-      const transfers = results.flatMap((r) => r?.transfers ?? []);
-      setActivity({ trades: tradesOfCoin(trades, coinKey), transfers: transfersOfCoin(transfers, coinKey) });
-    })();
-    return () => {
-      alive = false;
-    };
-  }, [coinKey, peridot]);
-  return activity;
 }
 
 /** Everything the share card draws — plain values, so the canvas never reads React state. */

@@ -18,3 +18,30 @@ export function fmtDayTime(at: number): string {
   const time = date.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).toLowerCase();
   return `${dayFormat.format(date)} at ${time}`;
 }
+
+const MONTH = new Intl.DateTimeFormat("en-US", { month: "long" });
+const MONTH_YEAR = new Intl.DateTimeFormat("en-US", { month: "long", year: "numeric" });
+
+/**
+ * Feed split into calendar months, in the order the rows arrive (the feeds are
+ * newest first). A month of the current year needs no year ("January"); a month
+ * that has passed carries it ("January 2025"), so a long scroll never leaves the
+ * reader guessing which year they are in.
+ */
+export function monthGroups<T extends { at: number }>(
+  rows: T[],
+  now = new Date(),
+): { key: string; label: string; lines: T[] }[] {
+  const year = now.getFullYear();
+  const groups: { key: string; label: string; lines: T[] }[] = [];
+  for (const row of rows) {
+    const at = new Date(row.at);
+    const key = `${at.getFullYear()}-${at.getMonth()}`;
+    const last = groups[groups.length - 1];
+    const group =
+      last?.key === key ? last : { key, label: at.getFullYear() === year ? MONTH.format(at) : MONTH_YEAR.format(at), lines: [] };
+    if (group !== last) groups.push(group);
+    group.lines.push(row);
+  }
+  return groups;
+}
