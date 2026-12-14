@@ -366,17 +366,23 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
   const RIGHT = CARD_W - PAD;
   const accent = d.up === null ? "#a0a0a0" : d.up ? "#87e08b" : "#ff5f57";
 
+  // Two containers: the outer frame (peridot green border, inset from the
+  // canvas edge) holds an inner content panel; the band under the panel is
+  // taller than the side padding, so the lockup and the address sit inside the
+  // frame with room to breathe.
   ctx.fillStyle = "#151515";
   ctx.fillRect(0, 0, CARD_W, CARD_H);
   ctx.beginPath();
-  ctx.roundRect(40, 40, CARD_W - 80, CARD_H - 80, 56);
+  ctx.roundRect(28, 28, CARD_W - 56, CARD_H - 56, 64);
   ctx.fillStyle = "#1e1e1e";
   ctx.fill();
-  // The card's frame is the peridot green (theme accent, same as the chart's
-  // line and the focus ring) — the one decoration on an otherwise bare card.
   ctx.strokeStyle = "#87e08b";
-  ctx.lineWidth = 8;
+  ctx.lineWidth = 10;
   ctx.stroke();
+  ctx.beginPath();
+  ctx.roundRect(72, 72, CARD_W - 144, 1018, 40);
+  ctx.fillStyle = "#252525";
+  ctx.fill();
 
   // Token identity: logo (or monogram), name, symbol, range.
   ctx.save();
@@ -386,7 +392,7 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
   if (coinImg) {
     ctx.drawImage(coinImg, PAD, 112, 96, 96);
   } else {
-    ctx.fillStyle = "#252525";
+    ctx.fillStyle = "#3a3a3a";
     ctx.fillRect(PAD, 112, 96, 96);
     ctx.fillStyle = "#a0a0a0";
     ctx.font = "700 44px Manrope, sans-serif";
@@ -491,17 +497,17 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
         ctx.arc(PAD + (idx / (PTS.length - 1)) * (RIGHT - PAD), y(value), 12, 0, Math.PI * 2);
         ctx.fillStyle = mk.buy ? "#87e08b" : "#ff5f57";
         ctx.fill();
-        ctx.strokeStyle = "#1e1e1e";
+        ctx.strokeStyle = "#252525";
         ctx.lineWidth = 4;
         ctx.stroke();
       }
     }
   }
 
-  // Footer on the bare card (no band): the lockup bottom-left, the address
-  // bottom-right on the same line.
-  const FOOT_Y = 1180;
-  const LOGO_H = 44;
+  // Footer inside the frame, under the content panel: lockup bottom-left, the
+  // address bottom-right on the same line.
+  const FOOT_Y = 1203;
+  const LOGO_H = 48;
   if (brand && brand.height > 0) {
     ctx.drawImage(brand, PAD, FOOT_Y - LOGO_H / 2, (brand.width / brand.height) * LOGO_H, LOGO_H);
   } else {
