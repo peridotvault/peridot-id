@@ -372,14 +372,14 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
   ctx.fillStyle = "#151515";
   ctx.fillRect(0, 0, CARD_W, CARD_H);
   ctx.beginPath();
-  ctx.roundRect(28, 28, CARD_W - 56, CARD_H - 56, 64);
+  ctx.roundRect(24, 24, CARD_W - 48, CARD_H - 48, 56);
   ctx.fillStyle = "#87e08b";
   ctx.fill();
   // One inner container (the content panel) inside the frame: token, price and
   // chart live there. The band under it is the frame's own fill — taller than
   // the side insets, so the lockup and the address breathe inside the frame.
   ctx.beginPath();
-  ctx.roundRect(72, 72, CARD_W - 144, 1006, 40);
+  ctx.roundRect(48, 48, CARD_W - 96, 1032, 36);
   ctx.fillStyle = "#252525";
   ctx.fill();
 
@@ -506,7 +506,7 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
   // Footer on the frame's green fill: lockup left, address right, both in the
   // app's ink. The lockup SVG is a white wordmark, so it is flattened to a
   // silhouette (brightness 0) to sit on the light frame.
-  const FOOT_Y = 1195;
+  const FOOT_Y = 1203;
   const LOGO_H = 48;
   ctx.fillStyle = "#151515";
   if (brand && brand.height > 0) {
