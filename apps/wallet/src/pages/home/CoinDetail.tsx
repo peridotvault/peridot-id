@@ -467,17 +467,6 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
     const x = (i: number) => PAD + (i / (PTS.length - 1)) * (RIGHT - PAD);
     const y = (v: number) => BOTTOM - ((v - min) / span) * (BOTTOM - TOP - HEADROOM);
 
-    const fill = ctx.createLinearGradient(0, TOP, 0, BOTTOM);
-    fill.addColorStop(0, "rgba(135,224,139,0.30)");
-    fill.addColorStop(1, "rgba(135,224,139,0)");
-    ctx.beginPath();
-    ctx.moveTo(PAD, BOTTOM);
-    PTS.forEach((p, i) => ctx.lineTo(x(i), y(p.value)));
-    ctx.lineTo(RIGHT, BOTTOM);
-    ctx.closePath();
-    ctx.fillStyle = fill;
-    ctx.fill();
-
     ctx.beginPath();
     PTS.forEach((p, i) => (i === 0 ? ctx.moveTo(x(i), y(p.value)) : ctx.lineTo(x(i), y(p.value))));
     ctx.strokeStyle = "#87e08b";
