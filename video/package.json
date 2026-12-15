@@ -1,0 +1,23 @@
+{
+  "name": "peridotid-video",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "studio": "remotion studio src/index.ts",
+    "render": "remotion render src/index.ts PeridotID out/peridotid-x.mp4 --codec h264 --crf 16 --color-space bt709"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.550",
+    "@remotion/google-fonts": "4.0.550",
+    "@remotion/sfx": "^4.0.550",
+    "@remotion/transitions": "^4.0.550",
+    "react": "19.0.0",
+    "react-dom": "19.0.0",
+    "remotion": "4.0.550"
+  },
+  "devDependencies": {
+    "@types/react": "19.0.0",
+    "@types/react-dom": "19.0.0",
+    "typescript": "5.9.2"
+  }
+}
