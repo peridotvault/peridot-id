@@ -91,25 +91,35 @@ export interface SendToken {
   valueUsd: number | null;
 }
 
+/** One leg of a coin as a send row (a send leaves a single chain). */
+export function sendTokenOf(coin: Coin, holding: CoinHolding): SendToken {
+  return {
+    key: `${coin.key}:${holding.key}`,
+    symbol: coin.symbol,
+    name: coin.name,
+    image: coin.image,
+    decimals: holding.decimals,
+    raw: holding.raw,
+    amount: fmtBalance(holding.raw, holding.decimals),
+    mint: holding.mint,
+    chain: holding.chain,
+    chainImage: holding.chainImage,
+    priceUsd: coin.priceUsd,
+    valueUsd: holding.valueUsd,
+  };
+}
+
+/** One coin's sendable legs (provider + token), biggest value first. */
+export function sendCandidatesFor(coin: Coin, providers: SendProvider[]): { provider: SendProvider; token: SendToken }[] {
+  return coin.holdings
+    .flatMap((holding) =>
+      providers.filter((p) => p.match(holding)).map((provider) => ({ provider, token: sendTokenOf(coin, holding) })),
+    )
+    .sort((a, b) => (b.token.valueUsd ?? -1) - (a.token.valueUsd ?? -1));
+}
+
 export function sendTokensFor(coins: Coin[], match: (holding: CoinHolding) => boolean): SendToken[] {
-  const rows = coins.flatMap((coin) =>
-    coin.holdings
-      .filter(match)
-      .map((holding) => ({
-        key: `${coin.key}:${holding.key}`,
-        symbol: coin.symbol,
-        name: coin.name,
-        image: coin.image,
-        decimals: holding.decimals,
-        raw: holding.raw,
-        amount: fmtBalance(holding.raw, holding.decimals),
-        mint: holding.mint,
-        chain: holding.chain,
-        chainImage: holding.chainImage,
-        priceUsd: coin.priceUsd,
-        valueUsd: holding.valueUsd,
-      })),
-  );
+  const rows = coins.flatMap((coin) => coin.holdings.filter(match).map((holding) => sendTokenOf(coin, holding)));
   // Largest value first, unpriced rows last (Home's order).
   return rows.sort((a, b) => (b.valueUsd ?? -1) - (a.valueUsd ?? -1));
 }

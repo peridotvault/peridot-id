@@ -15,6 +15,12 @@ import { useCoinHistory } from "../../feat/chain/hooks/useCoinHistory";
 import { HistoryDetail, HistoryRow } from "../../feat/chain/components/CoinHistoryRows";
 import type { HistoryLine } from "../../feat/chain/utils/coinHistory";
 import { averageEntry } from "../../feat/chain/utils/costBasis";
+import type { LinkedWallet } from "@peridotvault/pid-types";
+import { cachedRead, peekCached } from "../../shared/data/apiCache";
+import { SendDrawer } from "../../feat/chain/components/SendDrawer";
+import { ListRow } from "../../shared/components/ui/ListRow";
+import { StackedLogo } from "../../feat/chain/components/CoinHoldings";
+import { buildSendProviders, sendCandidatesFor, type SendProvider, type SendToken } from "../../feat/chain/utils/sendProviders";
 import { fmtDay } from "../../shared/data/format";
 import { ArrowDownLeft, ArrowUpRight, Check, ChevronRight, Copy, Share } from "../../shared/components/icons";
 import {
@@ -128,6 +134,44 @@ export function CoinDetail({
 
   // Share opens the card preview; the PNG is drawn by drawShareCard below.
   const [shareOpen, setShareOpen] = useState(false);
+
+  // Send: the same drawer the /send page opens, for this coin only. A coin held
+  // in more than one provider/chain asks which leg first.
+  const [wallets, setWallets] = useState<LinkedWallet[]>(() => peekCached<LinkedWallet[]>("auth.wallets") ?? []);
+  useEffect(() => {
+    let alive = true;
+    cachedRead("auth.wallets", { ttlMs: 60_000, tier: "device", staleOnError: true }, () => peridot.auth.wallets())
+      .then((res) => {
+        if (alive) setWallets(Array.isArray(res) ? (res as LinkedWallet[]) : []);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [peridot]);
+  const sendCandidates = sendCandidatesFor(coin, buildSendProviders([coin], wallets));
+  const [pickOpen, setPickOpen] = useState(false);
+  const [sendOpen, setSendOpen] = useState(false);
+  const [sendPicked, setSendPicked] = useState<{ provider: SendProvider; token: SendToken } | null>(null);
+  const [sendResult, setSendResult] = useState<string | null>(null);
+  const openSend = () => {
+    setSendResult(null);
+    if (sendCandidates.length === 0) {
+      goSend();
+      return;
+    }
+    if (sendCandidates.length === 1) {
+      setSendPicked(sendCandidates[0]);
+      setSendOpen(true);
+      return;
+    }
+    setPickOpen(true);
+  };
+  const pickSend = (candidate: { provider: SendProvider; token: SendToken }) => {
+    setPickOpen(false);
+    setSendPicked(candidate);
+    setSendOpen(true);
+  };
   // The card needs the token logo, the lockup and the font faces. Fetch them
   // with the screen, so tapping Share paints on the first frame.
   useEffect(() => {
@@ -221,7 +265,7 @@ export function CoinDetail({
             plotClass="h-52 -mx-6"
           />
           <div className="grid grid-cols-3 gap-2">
-            <ActionTile icon={ArrowUpRight} label="Send" onPress={goSend} />
+            <ActionTile icon={ArrowUpRight} label="Send" onPress={openSend} />
             <ActionTile icon={ArrowDownLeft} label="Receive" onPress={goReceive} />
             <ActionTile icon={Share} label="Share" onPress={() => setShareOpen(true)} />
           </div>
@@ -338,6 +382,46 @@ export function CoinDetail({
       <HistoryDetail line={detail} coin={coin} onClose={() => setDetail(null)} />
 
       <ShareCardModal visible={shareOpen} data={shareData} onClose={() => setShareOpen(false)} />
+
+      <BottomSheet visible={pickOpen} title={`Send ${coin.name}`} onClose={() => setPickOpen(false)}>
+        {sendCandidates.map(({ provider, token }) => {
+          const legValue = token.priceUsd === undefined ? null : priceInCurrency(token.priceUsd, currency, rates) * (Number(token.raw) / 10 ** token.decimals);
+          return (
+            <ListRow
+              key={token.key}
+              onPress={() => pickSend({ provider, token })}
+              accessibilityLabel={`Send from ${provider.label} ${token.chain}`}
+            >
+              <StackedLogo base={{ label: token.symbol, image: token.image }} badge={{ label: token.chain, image: token.chainImage }} />
+              <div className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate font-sans text-base font-semibold text-foreground">{provider.label}</span>
+                <span className="truncate font-sans text-xs text-muted-foreground">{token.chain}</span>
+              </div>
+              <div className="flex shrink-0 flex-col items-end gap-0.5">
+                <span className="font-sans text-base font-medium tabular-nums text-foreground">
+                  {legValue === null ? "—" : formatAmount(legValue, currency)}
+                </span>
+                <span className="font-sans text-xs tabular-nums text-muted-foreground">{token.amount}</span>
+              </div>
+            </ListRow>
+          );
+        })}
+      </BottomSheet>
+
+      <SendDrawer
+        visible={sendOpen}
+        token={sendPicked?.token ?? null}
+        provider={sendPicked?.provider ?? null}
+        currency={currency}
+        rates={rates}
+        onClose={() => setSendOpen(false)}
+        onResult={setSendResult}
+      />
+      {sendResult && !sendOpen && (
+        <SectionHead className="py-3">
+          <span role="status" className="select-text whitespace-pre-wrap font-sans text-sm text-foreground">{sendResult}</span>
+        </SectionHead>
+      )}
     </div>
   );
 }
