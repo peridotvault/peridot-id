@@ -55,7 +55,7 @@ function LoginPreview() {
             key={label}
             className="flex items-center gap-3 border-b border-line px-4 py-2.5 text-xs text-foreground last:border-b-0"
           >
-            <Icon className="size-3.5 flex-none text-accent" aria-hidden />
+            <Icon className="size-3.5 flex-none text-primary" aria-hidden />
             {label}
             <span className="ml-auto text-label">ready</span>
           </li>
@@ -70,7 +70,7 @@ function PasskeyPreview() {
     <MockShell label="passkey">
       <div className="flex flex-col gap-3 p-4">
         <div className="flex items-center gap-3 rounded-md border border-border bg-card p-3">
-          <span className="flex size-8 flex-none items-center justify-center rounded-md bg-elevated text-accent">
+          <span className="flex size-8 flex-none items-center justify-center rounded-md bg-elevated text-primary">
             <KeyRound className="size-4" aria-hidden />
           </span>
           <div className="min-w-0 flex-1">
@@ -134,7 +134,7 @@ function ChainsPreview() {
             key={chain}
             className="flex items-center gap-3 border-b border-line px-4 py-2.5 text-xs last:border-b-0"
           >
-            <span className="size-2 flex-none rounded-sm bg-accent" aria-hidden />
+            <span className="size-2 flex-none rounded-sm bg-primary" aria-hidden />
             <span className="text-foreground">{chain}</span>
             <span className="ml-auto truncate text-label">{addr}</span>
           </li>
@@ -157,7 +157,7 @@ function SwapPreview() {
           <p className="mt-2 text-label">Jupiter · 1 route · slippage 0.5%</p>
         </div>
         <p className="flex items-center gap-2 text-xs text-label">
-          <span className="size-1.5 flex-none rounded-sm bg-accent" aria-hidden />
+          <span className="size-1.5 flex-none rounded-sm bg-primary" aria-hidden />
           rebalance · 3 moves planned
         </p>
       </div>
@@ -179,7 +179,7 @@ function InsightPreview() {
           <div key={symbol} className="flex items-center gap-3 text-xs">
             <span className="w-10 text-foreground">{symbol}</span>
             <span className="h-1.5 flex-1 overflow-hidden rounded-sm bg-elevated">
-              <span className="block h-full rounded-sm bg-accent" style={{ width: `${pct}%` }} />
+              <span className="block h-full rounded-sm bg-primary" style={{ width: `${pct}%` }} />
             </span>
             <span className="w-8 text-right tabular-nums text-label">{pct}%</span>
           </div>
@@ -195,7 +195,7 @@ function AiPreview() {
     <MockShell label="mcp · connection">
       <div className="flex flex-col gap-3 p-4">
         <div className="flex items-center gap-3 rounded-md border border-border bg-card p-3">
-          <span className="flex size-8 flex-none items-center justify-center rounded-md bg-elevated text-accent">
+          <span className="flex size-8 flex-none items-center justify-center rounded-md bg-elevated text-primary">
             <Bot className="size-4" aria-hidden />
           </span>
           <div className="min-w-0 flex-1">
@@ -221,7 +221,7 @@ function EmbedPreview() {
     <MockShell label="sdk · embed">
       <div className="flex flex-col gap-2 p-4">
         <div className="rounded-md border border-border bg-card p-3 text-xs text-foreground">
-          <span className="text-accent">Peridot</span>({"{ clientId }"})
+          <span className="text-primary">Peridot</span>({"{ clientId }"})
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs text-label">
           <span className="rounded-sm border border-border px-2 py-0.5">SDK</span>
@@ -442,34 +442,42 @@ export function About() {
         </div>
       </section>
 
-      <section className="mx-auto w-full max-w-[1100px] px-4 pt-4 pb-8 md:px-16">
-        <div className="flex flex-col items-center gap-3 text-center">
-          <p className="font-sans text-xs text-muted-foreground">Product</p>
-          <h2 className="max-w-2xl text-balance font-sans text-3xl font-medium tracking-tight text-foreground sm:text-4xl md:text-5xl">
-            One identity, a full wallet
-          </h2>
-          <p className="max-w-xl text-balance font-sans text-sm text-paragraph md:text-base">
-            Everything a gamer needs from sign-in to spending — passkeys, multi-chain assets, Rupiah and insight,
-            with a Solana smart account underneath.
-          </p>
-        </div>
-        <div className="mt-12 grid gap-4 md:grid-cols-12">
-          {PRODUCTS.map(({ title, description, icon: Icon, media, span }) => (
-            <Card key={title} className={cn("group flex h-full flex-col transition-colors hover:bg-hover", span)}>
-              <div className="flex flex-col gap-2 p-6">
-                <div className="flex items-center gap-2.5">
-                  <Icon className="size-5 flex-none text-accent" aria-hidden />
-                  <h3 className="font-sans text-xl font-medium tracking-tight text-foreground">{title}</h3>
+      <section className="relative border-b border-border">
+        <div className="mx-auto w-full max-w-[1280px] px-6 py-16 sm:py-20 md:py-24 lg:px-12">
+          <div className="flex flex-col items-center gap-3 text-center">
+            <p className="font-sans text-xs tracking-widest text-muted-foreground">Product</p>
+            <h2 className="max-w-2xl text-balance font-display text-3xl font-medium tracking-tight text-foreground sm:text-4xl md:text-5xl">
+              One identity, a full wallet
+            </h2>
+            <p className="max-w-xl text-balance font-sans text-base text-paragraph">
+              Everything a gamer needs from sign-in to spending — passkeys, multi-chain assets, Rupiah and insight,
+              with a Solana smart account underneath.
+            </p>
+          </div>
+          <div className="mt-12 grid gap-4 md:grid-cols-12">
+            {PRODUCTS.map(({ title, description, icon: Icon, media, span }) => (
+              <Card
+                key={title}
+                className={cn(
+                  "group flex h-full flex-col transition-colors hover:border-white/20 hover:bg-elevated",
+                  span,
+                )}
+              >
+                <div className="flex flex-col gap-2 p-6">
+                  <div className="flex items-center gap-2.5">
+                    <Icon className="size-5 flex-none text-primary" aria-hidden />
+                    <h3 className="font-sans text-xl font-medium tracking-tight text-foreground">{title}</h3>
+                  </div>
+                  <p className="font-sans text-sm text-paragraph">{description}</p>
                 </div>
-                <p className="font-sans text-sm text-paragraph">{description}</p>
-              </div>
-              <div aria-hidden="true" className="flex flex-1 items-center p-3 sm:p-4">
-                <div className="w-full overflow-hidden rounded-md border border-border bg-background">
-                  {media}
+                <div aria-hidden="true" className="flex flex-1 items-center p-3 sm:p-4">
+                  <div className="w-full overflow-hidden rounded-lg border border-border bg-background shadow-sm">
+                    {media}
+                  </div>
                 </div>
-              </div>
-            </Card>
-          ))}
+              </Card>
+            ))}
+          </div>
         </div>
       </section>
 

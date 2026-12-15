@@ -462,7 +462,8 @@ export function Insight({
   // Risk level (1–10) is a user-set preference: IndexedDB pref, same store the
   // other wallet preferences use. The level picks the target allocation.
   const [level, setLevel] = useState(DEFAULT_LEVEL);
-  const cloudLoadedRef = useRef(false);
+  const riskCloudLoadedRef = useRef(false);
+  const targetsCloudLoadedRef = useRef(false);
   const [showRisk, setShowRisk] = useState(false);
   const [showRebalance, setShowRebalance] = useState(false);
   const [swapDrawerMove, setSwapDrawerMove] = useState<RebalanceMove | null>(null);
@@ -472,31 +473,45 @@ export function Insight({
   const [bucketTargets, setBucketTargets] = useState<Partial<Record<Bucket, string[]>>>({});
   useEffect(() => {
     readPref<Partial<Record<Bucket, string[]>>>("pid:rebalance:targets").then((stored) => {
-      if (cloudLoadedRef.current) return;
+      if (targetsCloudLoadedRef.current) return;
       if (stored && typeof stored === "object") setBucketTargets(stored);
     });
   }, []);
   useEffect(() => {
     let alive = true;
-    peridot.get<{ riskLevel?: number | null; targets?: Partial<Record<Bucket, string[]>> }>("/v1/wallet/rebalance")
+    peridot.get<{ targets?: Partial<Record<Bucket, string[]>> }>("/v1/wallet/rebalance")
       .then((res) => {
         if (!alive || !res.ok) return;
-        const data = res.data as { riskLevel?: number | null; targets?: Partial<Record<Bucket, string[]>> };
-        cloudLoadedRef.current = true;
-        if (typeof data.riskLevel === "number" && data.riskLevel >= 1 && data.riskLevel <= 10) {
-          setLevel(Math.round(data.riskLevel * 2) / 2);
-        }
+        const data = res.data as { targets?: Partial<Record<Bucket, string[]>> };
+        targetsCloudLoadedRef.current = true;
         if (data.targets && typeof data.targets === "object") setBucketTargets(data.targets);
       })
       .catch(() => {});
     return () => { alive = false; };
   }, [peridot]);
-  const saveCloud = (riskLevel: number, targets: Partial<Record<Bucket, string[]>>) => {
-    void peridot.post("/v1/wallet/rebalance", { riskLevel, targets }).catch(() => undefined);
+  useEffect(() => {
+    let alive = true;
+    peridot.get<{ riskLevel?: number | null }>("/v1/wallet/risk-profile")
+      .then((res) => {
+        if (!alive || !res.ok) return;
+        const data = res.data as { riskLevel?: number | null };
+        riskCloudLoadedRef.current = true;
+        if (typeof data.riskLevel === "number" && data.riskLevel >= 1 && data.riskLevel <= 10) {
+          setLevel(Math.round(data.riskLevel * 2) / 2);
+        }
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [peridot]);
+  const saveRiskProfile = (riskLevel: number) => {
+    void peridot.post("/v1/wallet/risk-profile", { riskLevel }).catch(() => undefined);
+  };
+  const saveTargets = (targets: Partial<Record<Bucket, string[]>>) => {
+    void peridot.post("/v1/wallet/rebalance", { targets }).catch(() => undefined);
   };
   useEffect(() => {
     readPref<{ level: number }>(RISK_PREF_KEY).then((stored) => {
-      if (cloudLoadedRef.current) return;
+      if (riskCloudLoadedRef.current) return;
       const n = stored?.level;
       if (typeof n !== "number" || n < 1 || n > 10) return;
       setLevel(Math.round(n * 2) / 2);
@@ -506,7 +521,7 @@ export function Insight({
     const clamped = Math.min(10, Math.max(1, Math.round(next * 2) / 2));
     setLevel(clamped);
     void writePref(RISK_PREF_KEY, { level: clamped });
-    saveCloud(clamped, bucketTargets);
+    saveRiskProfile(clamped);
   };
   const activeProfile = PROFILES[profileOfLevel(level)];
   const ProfileIcon = PROFILE_ICONS[profileOfLevel(level)];
@@ -661,7 +676,7 @@ export function Insight({
     const next = { ...bucketTargets, [bucket]: nextList };
     setBucketTargets(next);
     void writePref("pid:rebalance:targets", next);
-    saveCloud(level, next);
+    saveTargets(next);
   };
   const applyTarget = (symbol: string) => {
     if (!picker) return;
@@ -674,7 +689,7 @@ export function Insight({
     const next = { ...bucketTargets, [bucket]: nextList.length > 0 ? nextList : [symbol] };
     setBucketTargets(next);
     void writePref("pid:rebalance:targets", next);
-    saveCloud(level, next);
+    saveTargets(next);
     setPicker(null);
     setPickerQuery("");
     setPickerClass("all");

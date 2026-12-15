@@ -13,6 +13,7 @@ const SCOPE_LABEL: Record<string, string> = {
   "wallet:read": "Read your balances and activity",
   "payments:read": "Read the payment requests it prepares",
   "rebalance:write": "Read and update your rebalance plan preferences",
+  "risk:write": "Read and update your risk profile",
 };
 
 /** Route-private: the request id rides the URL, never the grant itself. */

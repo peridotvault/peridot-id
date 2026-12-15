@@ -11,3 +11,10 @@ export class RebalancePreferenceDto {
   @IsObject()
   targets?: Record<string, unknown>;
 }
+
+export class RiskProfileDto {
+  @IsNumber()
+  @Min(1)
+  @Max(10)
+  riskLevel!: number;
+}

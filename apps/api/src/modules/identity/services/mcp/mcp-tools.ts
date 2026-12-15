@@ -64,10 +64,39 @@ export const MCP_TOOLS: McpTool[] = [
     },
   },
   {
+    name: "peridot.get_risk_profile",
+    title: "Get risk profile",
+    description:
+      "Read the user's saved Insight risk profile level (1–10, where lower is more conservative) and last update time. Includes a wallet link for review.",
+    scope: "wallet:read",
+    readOnly: true,
+    inputSchema: { type: "object", properties: {}, required: [], additionalProperties: false },
+  },
+  {
+    name: "peridot.set_risk_profile",
+    title: "Update risk profile",
+    description:
+      "Update the user's saved risk profile level (1–10, half steps allowed). Writes only the preference — cannot move funds or execute trades; all swaps still require review and passkey signing in the wallet.",
+    scope: "risk:write",
+    readOnly: false,
+    inputSchema: {
+      type: "object",
+      properties: {
+        risk_level: {
+          type: "string",
+          description: "Risk level 1–10, half steps allowed (e.g. 6 or 6.5).",
+          pattern: "^[1-9](\\.[05])?$|^10(\\.0)?$",
+        },
+      },
+      required: ["risk_level"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "peridot.get_rebalance_preferences",
     title: "Get rebalance preferences",
     description:
-      "Read the user's saved Insight rebalance preferences: risk level (1–10) and per-asset-class target token symbols (e.g. Stablecoins: [USDC, USDT]). Includes a wallet link for review.",
+      "Read the user's saved Insight rebalance target token symbols per asset class (e.g. Stablecoins: [USDC, USDT]) plus the saved risk level (use peridot.get_risk_profile for risk profile). Includes a wallet link for review.",
     scope: "wallet:read",
     readOnly: true,
     inputSchema: { type: "object", properties: {}, required: [], additionalProperties: false },
@@ -76,17 +105,12 @@ export const MCP_TOOLS: McpTool[] = [
     name: "peridot.set_rebalance_preferences",
     title: "Update rebalance preferences",
     description:
-      "Update the user's saved rebalance preferences. Only preferences are written — this tool cannot move funds, sign, or execute swaps. The user still reviews and signs every trade in the PeridotID wallet.",
+      "Update the user's saved rebalance target token symbols per asset class. Only preferences are written — cannot move funds, sign, or execute swaps; use peridot.set_risk_profile for risk level.",
     scope: "rebalance:write",
     readOnly: false,
     inputSchema: {
       type: "object",
       properties: {
-        risk_level: {
-          type: "string",
-          description: "Optional risk level 1–10, half steps allowed (e.g. 6 or 6.5).",
-          pattern: "^[1-9](\\.[05])?$|^10(\\.0)?$",
-        },
         targets: {
           type: "string",
           description: "Optional JSON object mapping bucket to symbols, e.g. {\"Stablecoins\":[\"USDC\",\"USDT\"]}.",

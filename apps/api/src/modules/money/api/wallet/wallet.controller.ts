@@ -13,7 +13,7 @@ import { ExecuteBatchQuoteDto, ExecuteQuoteDto, SponsoredExecuteBatchDto, Sponso
 import { SwapService } from "../../services/wallet/swap.service";
 import { SponsoredWithdrawService, WithdrawQuote } from "../../services/wallet/sponsored-withdraw.service";
 import { WalletService, WalletView } from "../../services/wallet/wallet.service";
-import { RebalancePreferenceDto } from "../../schemas/wallet/dto/rebalance.dto";
+import { RebalancePreferenceDto, RiskProfileDto } from "../../schemas/wallet/dto/rebalance.dto";
 import { RebalancePreferenceService } from "../../services/wallet/rebalance-preference.service";
 
 @Controller("v1/wallet")
@@ -163,6 +163,20 @@ export class WalletController {
   @UseGuards(JwtAuthGuard, UserTokenGuard)
   saveRebalance(@CurrentUser() user: AuthenticatedUser, @Body() dto: RebalancePreferenceDto) {
     return this.rebalancePreference.save(user.pid, dto);
+  }
+
+  @Get("risk-profile")
+  @UseGuards(JwtAuthGuard)
+  riskProfile(@CurrentUser() user: AuthenticatedUser) {
+    return this.rebalancePreference.get(user.pid);
+  }
+
+  @Post("risk-profile")
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
+  @UseGuards(JwtAuthGuard, UserTokenGuard)
+  saveRiskProfile(@CurrentUser() user: AuthenticatedUser, @Body() dto: RiskProfileDto) {
+    return this.rebalancePreference.save(user.pid, { riskLevel: dto.riskLevel });
   }
 
   @Post("swap/quote")

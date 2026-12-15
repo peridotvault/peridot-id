@@ -110,6 +110,10 @@ export class McpService {
         return this.identity(auth.pid);
       case "peridot.get_class_recommendations":
         return this.classRecommendations(args);
+      case "peridot.get_risk_profile":
+        return this.getRiskProfile(auth.pid);
+      case "peridot.set_risk_profile":
+        return this.setRiskProfile(auth.pid, args);
       case "peridot.get_rebalance_preferences":
         return this.getRebalance(auth.pid);
       case "peridot.set_rebalance_preferences":
@@ -160,6 +164,37 @@ export class McpService {
     };
   }
 
+  private async riskView(pid: string) {
+    const row = await this.prisma.rebalancePreference.findUnique({ where: { pid } });
+    const base = (process.env.WALLET_URL ?? "https://peridot.id").replace(/\/+$/, "");
+    return {
+      riskLevel: row?.riskLevel ?? null,
+      updatedAt: row?.updatedAt.toISOString() ?? null,
+      wallet_url: `${base}/insight`,
+    };
+  }
+
+  private async getRiskProfile(pid: string) {
+    return this.riskView(pid);
+  }
+
+  private parseRiskLevel(raw: string): number {
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value < 1 || value > 10) throw new ToolInputError("risk_level must be 1–10");
+    return Math.round(value * 2) / 2;
+  }
+
+  private async setRiskProfile(pid: string, args: Record<string, string>) {
+    if (args.risk_level === undefined) throw new ToolInputError("risk_level is required");
+    const riskLevel = this.parseRiskLevel(args.risk_level);
+    await this.prisma.rebalancePreference.upsert({
+      where: { pid },
+      create: { pid, riskLevel, targets: {} },
+      update: { riskLevel },
+    });
+    return this.riskView(pid);
+  }
+
   private async rebalanceView(pid: string) {
     const row = await this.prisma.rebalancePreference.findUnique({ where: { pid } });
     const base = (process.env.WALLET_URL ?? "https://peridot.id").replace(/\/+$/, "");
@@ -178,12 +213,6 @@ export class McpService {
   private async setRebalance(pid: string, args: Record<string, string>) {
     const buckets = new Set(["Crypto", "Crypto ETFs", "Stablecoins", "Gold", "Stocks", "Equity ETFs"]);
     const symbol = /^[A-Za-z0-9._-]{1,24}$/;
-    let riskLevel: number | undefined;
-    if (args.risk_level !== undefined) {
-      riskLevel = Number(args.risk_level);
-      if (!Number.isFinite(riskLevel) || riskLevel < 1 || riskLevel > 10) throw new ToolInputError("risk_level must be 1–10");
-      riskLevel = Math.round(riskLevel * 2) / 2;
-    }
     let targets: Record<string, string[]> | undefined;
     if (args.targets !== undefined) {
       let parsed: unknown;
@@ -204,9 +233,8 @@ export class McpService {
     }
     await this.prisma.rebalancePreference.upsert({
       where: { pid },
-      create: { pid, riskLevel: riskLevel ?? null, targets: targets ?? {} },
+      create: { pid, targets: targets ?? {} },
       update: {
-        ...(riskLevel !== undefined ? { riskLevel } : {}),
         ...(targets !== undefined ? { targets } : {}),
       },
     });
