@@ -37,6 +37,7 @@ exactly — there is no dynamic client registration.
 |---|---|
 | `wallet:read` | Identity and Asset Classification research/recommendations |
 | `payments:read` | Reserved for the payment tools (not available yet) |
+| `rebalance:write` | Update saved rebalance preferences (risk level, target tokens) — never moves funds |
 
 ### Tools
 
@@ -44,6 +45,8 @@ exactly — there is no dynamic client registration.
 |---|---|---|
 | `peridot.get_identity` | `wallet:read` | yes |
 | `peridot.get_class_recommendations` | `wallet:read` | yes — class evidence + top catalog tokens; includes a wallet link for personal rebalance review |
+| `peridot.get_rebalance_preferences` | `wallet:read` | yes — saved risk level + target token symbols per class |
+| `peridot.set_rebalance_preferences` | `rebalance:write` | no — writes preferences only; swaps still require wallet approval |
 
 Rebalance recommendations are planning information, not financial advice. The
 assistant never sees balances through this tool and cannot execute a swap;

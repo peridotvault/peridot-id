@@ -13,6 +13,8 @@ import { ExecuteBatchQuoteDto, ExecuteQuoteDto, SponsoredExecuteBatchDto, Sponso
 import { SwapService } from "../../services/wallet/swap.service";
 import { SponsoredWithdrawService, WithdrawQuote } from "../../services/wallet/sponsored-withdraw.service";
 import { WalletService, WalletView } from "../../services/wallet/wallet.service";
+import { RebalancePreferenceDto } from "../../schemas/wallet/dto/rebalance.dto";
+import { RebalancePreferenceService } from "../../services/wallet/rebalance-preference.service";
 
 @Controller("v1/wallet")
 @UseGuards(ThrottlerGuard)
@@ -23,6 +25,7 @@ export class WalletController {
     private readonly rotateService: RotateService,
     private readonly chains: ChainRegistryService,
     private readonly swapService: SwapService,
+    private readonly rebalancePreference: RebalancePreferenceService,
   ) {}
 
   /**
@@ -146,6 +149,20 @@ export class WalletController {
       },
       await this.selection(chainRefHeader, chainRefQuery),
     );
+  }
+
+  @Get("rebalance")
+  @UseGuards(JwtAuthGuard)
+  rebalance(@CurrentUser() user: AuthenticatedUser) {
+    return this.rebalancePreference.get(user.pid);
+  }
+
+  @Post("rebalance")
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
+  @UseGuards(JwtAuthGuard, UserTokenGuard)
+  saveRebalance(@CurrentUser() user: AuthenticatedUser, @Body() dto: RebalancePreferenceDto) {
+    return this.rebalancePreference.save(user.pid, dto);
   }
 
   @Post("swap/quote")

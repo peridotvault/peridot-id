@@ -110,6 +110,10 @@ export class McpService {
         return this.identity(auth.pid);
       case "peridot.get_class_recommendations":
         return this.classRecommendations(args);
+      case "peridot.get_rebalance_preferences":
+        return this.getRebalance(auth.pid);
+      case "peridot.set_rebalance_preferences":
+        return this.setRebalance(auth.pid, args);
       default:
         throw new ToolInputError("unknown tool");
     }
@@ -154,6 +158,59 @@ export class McpService {
       wallet_url: `${base}/insight`,
       disclaimer: "Profile-based planning information, not financial advice. Review and sign every swap in the wallet.",
     };
+  }
+
+  private async rebalanceView(pid: string) {
+    const row = await this.prisma.rebalancePreference.findUnique({ where: { pid } });
+    const base = (process.env.WALLET_URL ?? "https://peridot.id").replace(/\/+$/, "");
+    return {
+      riskLevel: row?.riskLevel ?? null,
+      targets: row?.targets ?? {},
+      updatedAt: row?.updatedAt.toISOString() ?? null,
+      wallet_url: `${base}/insight`,
+    };
+  }
+
+  private async getRebalance(pid: string) {
+    return this.rebalanceView(pid);
+  }
+
+  private async setRebalance(pid: string, args: Record<string, string>) {
+    const buckets = new Set(["Crypto", "Crypto ETFs", "Stablecoins", "Gold", "Stocks", "Equity ETFs"]);
+    const symbol = /^[A-Za-z0-9._-]{1,24}$/;
+    let riskLevel: number | undefined;
+    if (args.risk_level !== undefined) {
+      riskLevel = Number(args.risk_level);
+      if (!Number.isFinite(riskLevel) || riskLevel < 1 || riskLevel > 10) throw new ToolInputError("risk_level must be 1–10");
+      riskLevel = Math.round(riskLevel * 2) / 2;
+    }
+    let targets: Record<string, string[]> | undefined;
+    if (args.targets !== undefined) {
+      let parsed: unknown;
+      try { parsed = JSON.parse(args.targets); } catch { throw new ToolInputError("targets must be valid JSON"); }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new ToolInputError("targets must be an object");
+      targets = {};
+      for (const [bucket, list] of Object.entries(parsed as Record<string, unknown>)) {
+        if (!buckets.has(bucket)) throw new ToolInputError(`unknown bucket: ${bucket}`);
+        if (!Array.isArray(list) || list.length > 20) throw new ToolInputError("targets must be token symbol arrays");
+        const symbols: string[] = [];
+        for (const item of list) {
+          if (typeof item !== "string" || !symbol.test(item)) throw new ToolInputError("invalid token symbol");
+          const s = item.toUpperCase();
+          if (!symbols.includes(s)) symbols.push(s);
+        }
+        targets[bucket] = symbols.slice(0, 10);
+      }
+    }
+    await this.prisma.rebalancePreference.upsert({
+      where: { pid },
+      create: { pid, riskLevel: riskLevel ?? null, targets: targets ?? {} },
+      update: {
+        ...(riskLevel !== undefined ? { riskLevel } : {}),
+        ...(targets !== undefined ? { targets } : {}),
+      },
+    });
+    return this.rebalanceView(pid);
   }
 
   /** Bounded on purpose: no emails, no keys, no other identities, capped lists. */

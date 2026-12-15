@@ -7,7 +7,7 @@
 import { isLoopbackReturnTo } from "../auth/sso.service";
 
 /** Everything an MCP client may ask for. Nothing outside this list is grantable. */
-export const MCP_SCOPES = ["wallet:read", "payments:read"] as const;
+export const MCP_SCOPES = ["wallet:read", "payments:read", "rebalance:write"] as const;
 export type McpScope = (typeof MCP_SCOPES)[number];
 
 export interface McpOAuthClient {

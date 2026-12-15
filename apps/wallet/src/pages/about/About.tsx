@@ -4,34 +4,299 @@ import { PageFooter, SOURCE_CODE_URL } from "../../shared/components/shell/PageF
 import { AsciiRidges } from "../../shared/components/ui/AsciiRidges";
 import { buttonVariants } from "../../shared/components/ui/Button";
 import { cn } from "../../shared/styles/cn";
-import { Globe, KeyRound, Plus, ReceiptText } from "../../shared/components/icons";
+import {
+  ArrowDownUp,
+  ArrowRight,
+  Bot,
+  ChartLine,
+  Coins,
+  Globe,
+  KeyRound,
+  Link2,
+  Mail,
+  Plus,
+  ReceiptText,
+  Wallet,
+} from "../../shared/components/icons";
 import { Card } from "../../shared/components/ui/Card";
 
 // Public page (`/about`): no session, no wallet shell, no API calls — the same
 // bundle serves a signed-in user and a stranger who followed the footer link.
-// Layout mirrors Internet Identity's about page (hero, three cards, FAQ) so the
-// two read as the same kind of product page; the copy is PeridotID's.
+// Layout mirrors the peridotbase landing: hero, product bento (copy on top,
+// CSS mock underneath), FAQ. Every mock is decorative.
 
 const HERO_WORDS = ["Real ownership", "No seed phrase", "One identity", "PeridotID"];
 
-const CARDS = [
+function MockShell({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex w-full flex-col bg-background">
+      <div className="flex items-center gap-2 border-b border-line px-4 py-2.5">
+        <span className="size-2 rounded-sm bg-muted-foreground" aria-hidden />
+        <span className="ml-auto text-xs text-label">{label}</span>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+const SIGN_IN_METHODS = [
+  { icon: Globe, label: "Google" },
+  { icon: Mail, label: "Email code" },
+  { icon: KeyRound, label: "Passkey" },
+  { icon: Wallet, label: "Existing wallet" },
+];
+
+function LoginPreview() {
+  return (
+    <MockShell label="sign in">
+      <ul className="flex flex-col">
+        {SIGN_IN_METHODS.map(({ icon: Icon, label }) => (
+          <li
+            key={label}
+            className="flex items-center gap-3 border-b border-line px-4 py-2.5 text-xs text-foreground last:border-b-0"
+          >
+            <Icon className="size-3.5 flex-none text-accent" aria-hidden />
+            {label}
+            <span className="ml-auto text-label">ready</span>
+          </li>
+        ))}
+      </ul>
+    </MockShell>
+  );
+}
+
+function PasskeyPreview() {
+  return (
+    <MockShell label="passkey">
+      <div className="flex flex-col gap-3 p-4">
+        <div className="flex items-center gap-3 rounded-md border border-border bg-card p-3">
+          <span className="flex size-8 flex-none items-center justify-center rounded-md bg-elevated text-accent">
+            <KeyRound className="size-4" aria-hidden />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-xs text-foreground">ifal@pid</p>
+            <p className="text-xs text-label">Face ID · on device</p>
+          </div>
+          <span className="rounded-sm border border-border px-2 py-0.5 text-xs text-label">synced</span>
+        </div>
+        <div className="grid grid-cols-2 gap-2 text-xs text-label">
+          {["no password", "no seed phrase"].map((item) => (
+            <span key={item} className="rounded-sm border border-dashed border-border px-2 py-1.5 text-center">
+              {item}
+            </span>
+          ))}
+        </div>
+      </div>
+    </MockShell>
+  );
+}
+
+const SESSION_APPS = [
+  ["Game studio", "profile"],
+  ["Marketplace", "pay"],
+];
+
+function ControlPreview() {
+  return (
+    <MockShell label="sessions · 2">
+      <ul className="flex flex-col">
+        {SESSION_APPS.map(([name, scope]) => (
+          <li
+            key={name}
+            className="flex items-center gap-3 border-b border-line px-4 py-2.5 text-xs last:border-b-0"
+          >
+            <span className="truncate text-foreground">{name}</span>
+            <span className="ml-auto rounded-sm border border-border px-1.5 py-0.5 text-label">{scope}</span>
+          </li>
+        ))}
+      </ul>
+      <div className="border-t border-line px-4 py-2.5 text-xs text-label">
+        ledger · Rp 1.250.000 · revocable
+      </div>
+    </MockShell>
+  );
+}
+
+const CHAINS = [
+  ["Solana", "8sK2…Qf9m"],
+  ["Ethereum", "0x4f2a…9d1c"],
+  ["BNB Chain", "0x8c17…3e5b"],
+  ["Base", "0xb93d…7a02"],
+  ["Arbitrum", "0x2tLp…7bVa"],
+];
+
+function ChainsPreview() {
+  return (
+    <MockShell label="networks · 5">
+      <ul className="flex flex-col">
+        {CHAINS.map(([chain, addr]) => (
+          <li
+            key={chain}
+            className="flex items-center gap-3 border-b border-line px-4 py-2.5 text-xs last:border-b-0"
+          >
+            <span className="size-2 flex-none rounded-sm bg-accent" aria-hidden />
+            <span className="text-foreground">{chain}</span>
+            <span className="ml-auto truncate text-label">{addr}</span>
+          </li>
+        ))}
+      </ul>
+    </MockShell>
+  );
+}
+
+function SwapPreview() {
+  return (
+    <MockShell label="swap">
+      <div className="flex flex-col gap-2 p-4">
+        <div className="rounded-md border border-border bg-card p-3 text-xs">
+          <div className="flex items-center justify-between gap-3 text-foreground">
+            <span>1.20 SOL</span>
+            <ArrowRight className="size-3.5 flex-none text-label" aria-hidden />
+            <span>214.50 USDC</span>
+          </div>
+          <p className="mt-2 text-label">Jupiter · 1 route · slippage 0.5%</p>
+        </div>
+        <p className="flex items-center gap-2 text-xs text-label">
+          <span className="size-1.5 flex-none rounded-sm bg-accent" aria-hidden />
+          rebalance · 3 moves planned
+        </p>
+      </div>
+    </MockShell>
+  );
+}
+
+const ALLOCATION: [string, number][] = [
+  ["SOL", 45],
+  ["USDC", 35],
+  ["ETH", 20],
+];
+
+function InsightPreview() {
+  return (
+    <MockShell label="insight · allocation">
+      <div className="flex flex-col gap-2.5 p-4">
+        {ALLOCATION.map(([symbol, pct]) => (
+          <div key={symbol} className="flex items-center gap-3 text-xs">
+            <span className="w-10 text-foreground">{symbol}</span>
+            <span className="h-1.5 flex-1 overflow-hidden rounded-sm bg-elevated">
+              <span className="block h-full rounded-sm bg-accent" style={{ width: `${pct}%` }} />
+            </span>
+            <span className="w-8 text-right tabular-nums text-label">{pct}%</span>
+          </div>
+        ))}
+        <p className="text-xs text-label">risk · moderate · 5y horizon</p>
+      </div>
+    </MockShell>
+  );
+}
+
+function AiPreview() {
+  return (
+    <MockShell label="mcp · connection">
+      <div className="flex flex-col gap-3 p-4">
+        <div className="flex items-center gap-3 rounded-md border border-border bg-card p-3">
+          <span className="flex size-8 flex-none items-center justify-center rounded-md bg-elevated text-accent">
+            <Bot className="size-4" aria-hidden />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-xs text-foreground">Research assistant</p>
+            <p className="text-xs text-label">scope: read portfolio · expires 24h</p>
+          </div>
+          <span className="rounded-sm border border-border px-2 py-0.5 text-xs text-label">revocable</span>
+        </div>
+        <div className="grid grid-cols-2 gap-2 text-xs text-label">
+          {["no key export", "per-app session"].map((item) => (
+            <span key={item} className="rounded-sm border border-dashed border-border px-2 py-1.5 text-center">
+              {item}
+            </span>
+          ))}
+        </div>
+      </div>
+    </MockShell>
+  );
+}
+
+function EmbedPreview() {
+  return (
+    <MockShell label="sdk · embed">
+      <div className="flex flex-col gap-2 p-4">
+        <div className="rounded-md border border-border bg-card p-3 text-xs text-foreground">
+          <span className="text-accent">Peridot</span>({"{ clientId }"})
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-xs text-label">
+          <span className="rounded-sm border border-border px-2 py-0.5">SDK</span>
+          <span className="rounded-sm border border-border px-2 py-0.5">iframe</span>
+          <span>passkey login in your app</span>
+        </div>
+      </div>
+    </MockShell>
+  );
+}
+
+const PRODUCTS = [
   {
+    title: "Easy access",
+    description:
+      "Google, an email code, a passkey, or a wallet you already have. One PID, and every app that asks for it gets an answer you approved.",
     icon: Globe,
-    header: "Easy access",
-    subheader: "Sign in your way",
-    body: "Google, an email code, a passkey, or a wallet you already have. One PID, and every app that asks for it gets an answer you approved.",
+    media: <LoginPreview />,
+    span: "md:col-span-6 lg:col-span-5",
   },
   {
+    title: "Password-free",
+    description:
+      "Your signing key is created and unlocked by your own device — Face ID, fingerprint, or device PIN. Nothing to write down, nothing to leak.",
     icon: KeyRound,
-    header: "Password-free",
-    subheader: "Passkeys, not phrases",
-    body: "Your signing key is created and unlocked by your own device — Face ID, fingerprint, or device PIN. Nothing to write down, nothing to leak.",
+    media: <PasskeyPreview />,
+    span: "md:col-span-6 lg:col-span-4",
   },
   {
+    title: "Full control",
+    description:
+      "Approve an app once and choose what it may do. Sessions, permissions and every Rupiah ledger entry stay visible — and revocable — in the wallet.",
     icon: ReceiptText,
-    header: "Full control",
-    subheader: "Apps, money, sessions",
-    body: "Approve an app once and choose what it may do. Sessions, permissions and every Rupiah ledger entry stay visible — and revocable — in the wallet.",
+    media: <ControlPreview />,
+    span: "md:col-span-6 lg:col-span-3",
+  },
+  {
+    title: "Multi-chain wallet",
+    description:
+      "One smart account on Solana plus EVM chains — Ethereum, BNB Chain, Base and Arbitrum — from a single PID.",
+    icon: Coins,
+    media: <ChainsPreview />,
+    span: "md:col-span-6 lg:col-span-3",
+  },
+  {
+    title: "Swap and rebalance",
+    description:
+      "Swap through Jupiter, follow a target allocation with a rebalance plan, and see every amount in Rupiah at the live rate.",
+    icon: ArrowDownUp,
+    media: <SwapPreview />,
+    span: "md:col-span-6 lg:col-span-4",
+  },
+  {
+    title: "Market and insight",
+    description:
+      "Explore trending tokens, tokenized stocks and ETFs, read risk classification, and project your portfolio against a risk profile and horizon.",
+    icon: ChartLine,
+    media: <InsightPreview />,
+    span: "md:col-span-6 lg:col-span-5",
+  },
+  {
+    title: "AI-ready",
+    description:
+      "Connect AI assistants through MCP with their own session, scoped permissions and expiry. Review or revoke any connection from the wallet.",
+    icon: Bot,
+    media: <AiPreview />,
+    span: "md:col-span-6 lg:col-span-6",
+  },
+  {
+    title: "Built to embed",
+    description:
+      "Drop PeridotID into any app with the SDK or a style-free iframe embed — passkey login with no host or environment config.",
+    icon: Link2,
+    media: <EmbedPreview />,
+    span: "md:col-span-6 lg:col-span-6",
   },
 ];
 
@@ -72,6 +337,33 @@ const FAQ: { q: string; a: ReactNode }[] = [
         Only what you approved. Each app gets its own session with its own permissions and expiry — never your
         keys. You can review and revoke any session from the wallet, and verified partners are marked as such
         before you approve them.
+      </p>
+    ),
+  },
+  {
+    q: "Which chains and tokens does the wallet support?",
+    a: (
+      <p>
+        A smart account on Solana plus EVM chains — Ethereum, BNB Chain, Base and Arbitrum. The Explore tab lists
+        trending tokens as well as tokenized stocks and ETFs, with market data from CoinGecko.
+      </p>
+    ),
+  },
+  {
+    q: "Can I swap tokens or rebalance my portfolio?",
+    a: (
+      <p>
+        Yes. Swaps route through Jupiter, and the Insight tab builds a rebalance plan from your target allocation
+        and risk profile, showing each move and its value in Rupiah.
+      </p>
+    ),
+  },
+  {
+    q: "Can an AI assistant access my wallet?",
+    a: (
+      <p>
+        Only if you connect it. AI assistants connect through MCP with their own session, scoped permissions and
+        expiry — you can review or revoke each connection from the wallet at any time.
       </p>
     ),
   },
@@ -150,20 +442,36 @@ export function About() {
         </div>
       </section>
 
-      <div className="w-full min-w-0 overflow-x-auto px-4 pt-4 pb-8 sm:px-8">
-        <div className="flex min-w-fit flex-row flex-nowrap justify-center gap-4">
-          {CARDS.map(({ icon: Icon, header, subheader, body }) => (
-            <Card key={header} className="flex w-[300px] shrink-0 flex-col gap-3 p-6">
-              <Icon size={22} className="text-accent" aria-hidden />
-              <div className="flex flex-col gap-1">
-                <span className="font-sans text-xs text-muted-foreground">{header}</span>
-                <span className="font-sans text-lg font-semibold text-foreground">{subheader}</span>
+      <section className="mx-auto w-full max-w-[1100px] px-4 pt-4 pb-8 md:px-16">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <p className="font-sans text-xs text-muted-foreground">Product</p>
+          <h2 className="max-w-2xl text-balance font-sans text-3xl font-medium tracking-tight text-foreground sm:text-4xl md:text-5xl">
+            One identity, a full wallet
+          </h2>
+          <p className="max-w-xl text-balance font-sans text-sm text-paragraph md:text-base">
+            Everything a gamer needs from sign-in to spending — passkeys, multi-chain assets, Rupiah and insight,
+            with a Solana smart account underneath.
+          </p>
+        </div>
+        <div className="mt-12 grid gap-4 md:grid-cols-12">
+          {PRODUCTS.map(({ title, description, icon: Icon, media, span }) => (
+            <Card key={title} className={cn("group flex h-full flex-col transition-colors hover:bg-hover", span)}>
+              <div className="flex flex-col gap-2 p-6">
+                <div className="flex items-center gap-2.5">
+                  <Icon className="size-5 flex-none text-accent" aria-hidden />
+                  <h3 className="font-sans text-xl font-medium tracking-tight text-foreground">{title}</h3>
+                </div>
+                <p className="font-sans text-sm text-paragraph">{description}</p>
               </div>
-              <p className="font-sans text-sm leading-relaxed text-paragraph">{body}</p>
+              <div aria-hidden="true" className="flex flex-1 items-center p-3 sm:p-4">
+                <div className="w-full overflow-hidden rounded-md border border-border bg-background">
+                  {media}
+                </div>
+              </div>
             </Card>
           ))}
         </div>
-      </div>
+      </section>
 
       <div className="mx-auto flex w-full max-w-[1100px] flex-col gap-10 px-4 py-16 md:px-16 lg:flex-row lg:py-24">
         <div className="flex flex-1 flex-col gap-3">

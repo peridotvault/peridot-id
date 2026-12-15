@@ -93,6 +93,7 @@ model Identity {
   xpTaskCompletions        XpTaskCompletion[]
   xpSuspiciousEvents       XpSuspiciousActivity[]
   xpOrgQuota               XpOrgQuota?
+  rebalancePreference      RebalancePreference?
 
   @@map("identities")
 }
@@ -1811,4 +1812,17 @@ model AssetClassification {
   @@index([classKey])
   @@index([rank])
   @@map("asset_classifications")
+}
+
+
+// Per-identity Insight rebalance preferences, stored in Postgres so the same
+// plan is available on every device and to the user's connected AI agents.
+model RebalancePreference {
+  pid        String   @id
+  identity   Identity @relation(fields: [pid], references: [pid], onDelete: Cascade)
+  riskLevel  Float?
+  targets    Json     @default("{}")
+  updatedAt  DateTime @updatedAt @db.Timestamptz(3)
+
+  @@map("rebalance_preferences")
 }

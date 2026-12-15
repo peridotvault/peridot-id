@@ -16,6 +16,20 @@ function setup() {
     identityCredential: { findMany: jest.fn(async () => [{ provider: "google" }]) },
     assetClassResearch: { findMany: jest.fn(async () => [{ key: "gold", label: "Gold", risk: 4, annualReturn: 0.05, volatility: 0.15, note: "note", horizons: [] }]) },
     assetClassification: { findMany: jest.fn(async () => [{ symbol: "PAXG", name: "PAX Gold", rank: 100, marketCapUsd: 5e8 }]) },
+    rebalancePreference: (() => {
+      let row: { riskLevel: number | null; targets: Record<string, string[]>; updatedAt: Date } | null = null;
+      return {
+        findUnique: jest.fn(async () => row),
+        upsert: jest.fn(async (a: any) => {
+          row = {
+            riskLevel: a.update?.riskLevel ?? a.create?.riskLevel ?? row?.riskLevel ?? null,
+            targets: a.update?.targets ?? a.create?.targets ?? row?.targets ?? {},
+            updatedAt: new Date(),
+          };
+          return row;
+        }),
+      };
+    })(),
   };
   const service = new McpService(prisma as unknown as PrismaService);
   return { service, prisma };
@@ -51,7 +65,7 @@ describe("McpService", () => {
     const { service } = setup();
     const out = await service.handle(rpc("tools/list"), AUTH);
     const tools = (out.body as any).result.tools as Array<Record<string, any>>;
-    expect(tools.map((t) => t.name)).toEqual(["peridot.get_identity", "peridot.get_class_recommendations"]);
+    expect(tools.map((t) => t.name)).toEqual(["peridot.get_identity", "peridot.get_class_recommendations", "peridot.get_rebalance_preferences", "peridot.set_rebalance_preferences"]);
     expect(tools[0].annotations.readOnlyHint).toBe(true);
     expect(tools.every((t) => t.inputSchema.additionalProperties === false)).toBe(true);
   });
@@ -91,6 +105,26 @@ describe("McpService", () => {
     expect(text.classes[0]).toMatchObject({ key: "gold", label: "Gold" });
     expect(text.classes[0].tokens[0]).toMatchObject({ symbol: "PAXG" });
     expect(text.wallet_url).toContain("/insight");
+  });
+
+  it("reads and writes rebalance preferences through the consent scope", async () => {
+    const { service, prisma } = setup();
+    const write = await service.handle(
+      rpc("tools/call", {
+        name: "peridot.set_rebalance_preferences",
+        arguments: { risk_level: "6.5", targets: JSON.stringify({ Stablecoins: ["usdc", "USDT"] }) },
+      }),
+      { ...AUTH, scopes: ["wallet:read", "rebalance:write"] },
+    );
+    const written = JSON.parse((write.body as any).result.content[0].text);
+    expect(written.riskLevel).toBe(6.5);
+    expect(written.targets).toEqual({ Stablecoins: ["USDC", "USDT"] });
+    const denied = await service.handle(
+      rpc("tools/call", { name: "peridot.set_rebalance_preferences", arguments: {} }),
+      AUTH,
+    );
+    expect((denied.body as any).result.isError).toBe(true);
+    expect(prisma.rebalancePreference.upsert).toHaveBeenCalled();
   });
 
   it("hides unexpected failures", async () => {
