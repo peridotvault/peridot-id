@@ -456,12 +456,21 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
   ctx.fillText(d.dateLabel, RIGHT, 112);
   ctx.textBaseline = "alphabetic";
 
-  // Headline is the holding's PnL percentage, in the PnL's own colour.
+  // Headline is the holding's PnL percentage, in the PnL's own colour. It sits
+  // centred between the header and the Entry/Current row, so the gap above and
+  // below it are the same measured box, not font guesses.
+  const HEADER_BOTTOM = 218;
+  const LABEL_BASELINE = 492;
+  const MAX_W = RIGHT - PAD;
   ctx.textAlign = "left";
   ctx.fillStyle = accent;
   ctx.font = "700 132px Manrope, sans-serif";
-  const MAX_W = RIGHT - PAD;
-  ctx.fillText(d.pctText, PAD, 360);
+  const head = ctx.measureText(d.pctText);
+  ctx.font = "600 26px Manrope, sans-serif";
+  const lowerTop = LABEL_BASELINE - ctx.measureText("Entry").actualBoundingBoxAscent;
+  const gap = Math.max(0, (lowerTop - HEADER_BOTTOM - (head.actualBoundingBoxAscent + head.actualBoundingBoxDescent)) / 2);
+  ctx.font = "700 132px Manrope, sans-serif";
+  ctx.fillText(d.pctText, PAD, HEADER_BOTTOM + gap + head.actualBoundingBoxAscent);
 
   // Entry and Current per-token prices, two columns under the PnL.
   const HALF = MAX_W / 2;
@@ -471,7 +480,7 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
   ] as const) {
     ctx.fillStyle = "#a0a0a0";
     ctx.font = "600 26px Manrope, sans-serif";
-    ctx.fillText(label, x, 492);
+    ctx.fillText(label, x, LABEL_BASELINE);
     ctx.fillStyle = "#ededed";
     let s = 44;
     do {
