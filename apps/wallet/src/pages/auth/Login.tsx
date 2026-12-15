@@ -284,6 +284,7 @@ export function Login({
       onSubmitEmail={() => emailSignIn.start()}
       onPasskey={signIn.signInWithPasskey}
       onWallet={signIn.signInWithWallet}
+      onMobileWallet={signIn.signInWithMobileWallet}
     />
   );
 }

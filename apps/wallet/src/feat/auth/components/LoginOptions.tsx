@@ -11,6 +11,7 @@ import { AuthHeading } from "./AuthHeading";
 import { ConsentShell } from "./ConsentShell";
 import { PageFooter } from "../../../shared/components/shell/PageFooter";
 import type { AccountMenuModel } from "../../../shared/components/shell/AccountMenu";
+import { isMobileBrowser, type MobileWalletKind } from "../utils/mobileWallets";
 
 /** Catalogue icon with fallback; never renders catalogue SVG/HTML. */
 function CatalogIcon({ provider, fallback }: { provider: CatalogProvider; fallback: React.ReactNode }) {
@@ -78,6 +79,7 @@ export function LoginOptions({
   onSubmitEmail,
   onPasskey,
   onWallet,
+  onMobileWallet,
 }: {
   busy: boolean;
   error: string | null;
@@ -98,6 +100,7 @@ export function LoginOptions({
   onSubmitEmail: () => void;
   onPasskey: () => void;
   onWallet: (wallet: WalletConnector) => void;
+  onMobileWallet: (kind: MobileWalletKind) => void;
 }) {
   // Discovery runs once per mount and also over EIP-6963, so MetaMask is found
   // even when the browser's own wallet answers on `window.ethereum`.
@@ -128,6 +131,13 @@ export function LoginOptions({
   const visibleWallets = wallets
     .filter((w) => allows(w.kind))
     .filter((w, i, all) => all.findIndex((x) => x.kind === w.kind) === i);
+  // Mobile Safari and installed PWAs have no injected provider: offer the
+  // wallet apps through Phantom deep links / MetaMask Connect instead.
+  const mobileWallets: MobileWalletKind[] =
+    isMobileBrowser() && visibleWallets.length === 0
+      ? (["phantom", "metamask"] as const).filter((kind) => allows(kind))
+      : [];
+  const hasWalletOption = visibleWallets.length > 0 || mobileWallets.length > 0;
   // Shape check only (no API round-trip): the arrow stays disabled until the
   // address looks like `local@domain.tld`. The server stays the authority.
   const canSubmitEmail = !busy && EMAIL_RE.test(email.trim());
@@ -203,7 +213,7 @@ export function LoginOptions({
               icon={google ? <CatalogIcon provider={google} fallback={<GoogleIcon size={16} />} /> : <GoogleIcon size={16} />}
             />
           )}
-          {visibleWallets.length > 0 && (
+          {hasWalletOption && (
             <UIButton
               title="Continue with Wallet"
               onPress={() => setWalletSheet(true)}
@@ -238,7 +248,7 @@ export function LoginOptions({
         title="Continue with Wallet"
         onClose={() => setWalletSheet(false)}
       >
-        <span className="font-sans text-xs text-muted-foreground">Pick a browser wallet to sign in.</span>
+        <span className="font-sans text-xs text-muted-foreground">Pick a wallet to sign in.</span>
         <div className="flex flex-col gap-2">
           {visibleWallets.map((wallet) => {
             const provider = byCode.get(wallet.kind);
@@ -249,6 +259,23 @@ export function LoginOptions({
                 onPress={() => {
                   setWalletSheet(false);
                   onWallet(wallet);
+                }}
+                disabled={busy}
+                align="left"
+                icon={provider ? <CatalogIcon provider={provider} fallback={<Wallet size={16} />} /> : <Wallet size={16} />}
+                className="bg-elevated hover:bg-hover"
+              />
+            );
+          })}
+          {mobileWallets.map((kind) => {
+            const provider = byCode.get(kind);
+            return (
+              <UIButton
+                key={kind}
+                title={provider?.name ?? (kind === "phantom" ? "Phantom" : "MetaMask")}
+                onPress={() => {
+                  setWalletSheet(false);
+                  onMobileWallet(kind);
                 }}
                 disabled={busy}
                 align="left"

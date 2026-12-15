@@ -274,7 +274,7 @@ async function main(): Promise<void> {
     const token = await prisma.token.upsert({
       where: { symbol: t.symbol },
       update: { name: t.name },
-      create: { symbol: t.symbol, name: t.name, logoKey: `public/tokens/${t.symbol}.png` },
+      create: { symbol: t.symbol, name: t.name, logoKey: `public/tokens/${t.symbol.toUpperCase()}.png` },
     });
     for (const d of t.deployments) {
       const chain = await prisma.chain.findUnique({

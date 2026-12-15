@@ -22,6 +22,7 @@ export {
   CircleX,
   Coins,
   Copy,
+  Download,
   FlaskConical,
   Gauge,
   Globe,

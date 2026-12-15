@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import type { PeridotClient, WalletConnector } from "@peridotvault/pid-sdk-js";
 import { detectWallets } from "@peridotvault/pid-sdk-js";
 import { APP_REFUSED_MESSAGE, deliverLoginCode, type LoginContext } from "../utils/popupLogin";
@@ -5,6 +6,13 @@ import { finishSso, type SsoRequest } from "../utils/sso";
 import type { LoginFlowFlags } from "../types/login";
 import { clearApiCache } from "../../../shared/data/apiCache";
 import { play } from "../../../shared/sfx/player";
+import {
+  clearPhantomFlow,
+  consumePhantomReturn,
+  continuePhantomSign,
+  startPhantomConnect,
+} from "../utils/phantomDeeplink";
+import { metamaskMobileConnector, type MobileWalletKind } from "../utils/mobileWallets";
 
 export function useSignInMethods(
   peridot: PeridotClient,
@@ -118,6 +126,40 @@ export function useSignInMethods(
     }
   };
 
+  const walletChallengeArgs = (providerCode: WalletConnector["kind"], namespace: WalletConnector["namespace"], reference: string, address: string) => ({
+    providerCode,
+    namespace,
+    reference,
+    address,
+    ...(ctx ? {} : sso ? { returnTo: sso.redirectUri, clientId: sso.clientId } : {}),
+    ...(sso?.codeChallenge ? { codeChallenge: sso.codeChallenge } : {}),
+  });
+
+  /** Post-verify delivery shared by injected and mobile wallets. */
+  const finishWallet = async (res: Awaited<ReturnType<typeof peridot.auth.walletVerify>>) => {
+    if (res.pendingClaim) {
+      await refreshClaim?.();
+      return;
+    }
+    if (ctx) {
+      flags.delivered = true;
+      if (await deliverLoginCode(peridot, ctx)) {
+        play("signed-in");
+        onCtxDone?.(false);
+        return;
+      }
+      // Signed in, but the app refused a code: leaving the popup silent is
+      // what makes this look like a wallet crash.
+      flags.delivered = false;
+      setError(APP_REFUSED_MESSAGE);
+      play("failed");
+      return;
+    }
+    if (finishSso(sso, res.pidCode)) return;
+    play("signed-in");
+    onLoggedIn();
+  };
+
   /**
    * External wallet sign-in (Phantom/MetaMask). The signature proves control of
    * the address and is verified server-side; keys stay in the extension and no
@@ -129,37 +171,12 @@ export function useSignInMethods(
     clearApiCache();
     try {
       const address = await wallet.connect();
-      const challenge = await peridot.auth.walletChallenge({
-        providerCode: wallet.kind,
-        namespace: wallet.namespace,
-        reference: wallet.reference,
-        address,
-        ...(ctx ? {} : sso ? { returnTo: sso.redirectUri, clientId: sso.clientId } : {}),
-        ...(sso?.codeChallenge ? { codeChallenge: sso.codeChallenge } : {}),
-      });
+      const challenge = await peridot.auth.walletChallenge(
+        walletChallengeArgs(wallet.kind, wallet.namespace, wallet.reference, address),
+      );
       const signature = await wallet.signMessage(address, challenge.message);
       const res = await peridot.auth.walletVerify(challenge.challengeId, signature);
-      if (res.pendingClaim) {
-        await refreshClaim?.();
-        return;
-      }
-      if (ctx) {
-        flags.delivered = true;
-        if (await deliverLoginCode(peridot, ctx)) {
-          play("signed-in");
-          onCtxDone?.(false);
-          return;
-        }
-        // Signed in, but the app refused a code: leaving the popup silent is
-        // what makes this look like a wallet crash.
-        flags.delivered = false;
-        setError(APP_REFUSED_MESSAGE);
-        play("failed");
-        return;
-      }
-      if (finishSso(sso, res.pidCode)) return;
-      play("signed-in");
-      onLoggedIn();
+      await finishWallet(res);
     } catch (e) {
       // Never rewrite the wallet's own reason: the user needs it ("User rejected
       // the request", "already pending for origin", …). Masking it with a
@@ -171,5 +188,59 @@ export function useSignInMethods(
     }
   };
 
-  return { signInWithPasskey, continueWithGoogle, signInWithWallet };
+  /** Mobile Safari / PWA login: Phantom deep link or MetaMask Connect. */
+  const signInWithMobileWallet = async (kind: MobileWalletKind) => {
+    setBusy(true);
+    setError(null);
+    if (kind === "phantom") {
+      startPhantomConnect();
+      return;
+    }
+    try {
+      const wallet = await metamaskMobileConnector();
+      await signInWithWallet(wallet);
+    } catch (e) {
+      setBusy(false);
+      setError(e instanceof Error ? e.message : "Wallet sign-in failed");
+      play("failed");
+    }
+  };
+
+  // Phantom's redirect back lands on a fresh page: continue where it left off.
+  useEffect(() => {
+    const ret = consumePhantomReturn();
+    if (!ret) return;
+    if (ret.kind === "error") {
+      setError(ret.message);
+      play("failed");
+      return;
+    }
+    // No cleanup guard: StrictMode re-runs this effect, and the first run has
+    // already consumed (and stripped) the callback params.
+    void (async () => {
+      setBusy(true);
+      setError(null);
+      clearApiCache();
+      try {
+        if (ret.kind === "connect") {
+          const challenge = await peridot.auth.walletChallenge(
+            walletChallengeArgs("phantom", "solana", "mainnet-beta", ret.address),
+          );
+          continuePhantomSign(challenge.message, challenge.challengeId);
+          return;
+        }
+        const res = await peridot.auth.walletVerify(ret.challengeId, ret.signature);
+        await finishWallet(res);
+      } catch (e) {
+        clearPhantomFlow();
+        setError(e instanceof Error ? e.message : "Wallet sign-in failed");
+        play("failed");
+      } finally {
+        setBusy(false);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return { signInWithPasskey, continueWithGoogle, signInWithWallet, signInWithMobileWallet };
 }

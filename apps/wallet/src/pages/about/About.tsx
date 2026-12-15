@@ -10,6 +10,7 @@ import {
   Bot,
   ChartLine,
   Coins,
+  Download,
   Globe,
   KeyRound,
   Link2,
@@ -19,6 +20,8 @@ import {
   Wallet,
 } from "../../shared/components/icons";
 import { Card } from "../../shared/components/ui/Card";
+import { useInstallState } from "../../shared/hooks/useInstallState";
+import { installApp } from "../../shared/app/pwa";
 
 // Public page (`/about`): no session, no wallet shell, no API calls — the same
 // bundle serves a signed-in user and a stranger who followed the footer link.
@@ -407,6 +410,16 @@ function useRotatingWord(words: string[], ms = 2600) {
 
 export function About() {
   const word = useRotatingWord(HERO_WORDS);
+  const install = useInstallState();
+  const onInstall = () => {
+    if (install === "available") {
+      void installApp();
+      return;
+    }
+    if (/iphone|ipad|ipod/i.test(navigator.userAgent)) {
+      window.alert("To install PeridotID, tap Share, then Add to Home Screen.");
+    }
+  };
   // `isolate`: AsciiRidges paints at z-index -1, so the page itself has to be
   // the stacking context or its own background hides the ridges.
   return (
@@ -432,13 +445,25 @@ export function About() {
           >
             {word}
           </span>
-          <p className="mt-6 mb-6 max-w-[600px] text-balance font-sans text-base text-paragraph">
+          <p className="mt-6 max-w-[600px] text-balance font-sans text-base text-paragraph">
             PeridotID gives you one identity for gaming: a passkey-secured wallet on Solana and Rupiah you can
             actually spend — no passwords, no seed phrase, no account to hand over.
           </p>
-          <a href="/" className={cn(buttonVariants({ variant: "primary" }), "w-auto px-8")}>
-            Get started
-          </a>
+          <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+            <a href="/" className={cn(buttonVariants({ variant: "primary" }), "w-auto px-8")}>
+              Get started
+            </a>
+            {install !== "installed" && (
+              <button
+                type="button"
+                onClick={onInstall}
+                className={cn(buttonVariants({ variant: "outline" }), "w-auto flex-row items-center gap-2 px-8")}
+              >
+                <Download className="size-4" aria-hidden />
+                Install app
+              </button>
+            )}
+          </div>
         </div>
       </section>
 
