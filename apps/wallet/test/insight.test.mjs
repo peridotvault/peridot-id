@@ -2,19 +2,60 @@
 // Run: `node --test test/` from apps/wallet.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { bucketOf, futureValue, HORIZON_MONTHS, HORIZONS, profileOfLevel, projectionPoints, projectValue, REAL_SHARE } from "../src/feat/chain/utils/insight.ts";
+import {
+  bucketOf,
+  classMetricsFromSeries,
+  futureValue,
+  historicalEs95,
+  HORIZON_MONTHS,
+  HORIZONS,
+  marketRiskFromSeries,
+  marketRiskScore,
+  profileOfLevel,
+  projectionPoints,
+  projectValue,
+  PROFILES,
+  REAL_SHARE,
+  riskLevelOfScore,
+} from "../src/feat/chain/utils/insight.ts";
 
 describe("bucketOf", () => {
   it("classifies stablecoins, gold, ETFs and tokenized stocks", () => {
     assert.equal(bucketOf({ symbol: "USDC", name: "USD Coin" }), "Stablecoins");
     assert.equal(bucketOf({ symbol: "XAUT", name: "Tether Gold" }), "Gold");
-    assert.equal(bucketOf({ symbol: "SPYx", name: "S&P 500" }), "ETFs");
+    assert.equal(bucketOf({ symbol: "SPYx", name: "S&P 500" }), "Equity ETFs");
+    assert.equal(bucketOf({ symbol: "CMC20", name: "CoinMarketCap 20 Index" }), "Crypto ETFs");
     assert.equal(bucketOf({ symbol: "AAPLx", name: "Apple" }), "Stocks");
   });
 
   it("falls back to Crypto for anything unrecognised", () => {
     assert.equal(bucketOf({ symbol: "BONK", name: "Bonk" }), "Crypto");
     assert.equal(bucketOf({}), "Crypto");
+  });
+});
+
+describe("classMetricsFromSeries", () => {
+  it("returns annualized trailing return and ES95 risk from one series", () => {
+    const day = 86_400_000;
+    const start = Date.UTC(2025, 0, 1);
+    const up = Array.from({ length: 366 }, (_, i) => ({ t: start + i * day, value: 100 * 1.1 ** (i / 365) }));
+    const metrics = classMetricsFromSeries(up);
+    assert.ok(Math.abs(metrics.annualReturn - 0.1) < 1e-6);
+    assert.equal(metrics.risk.level, "Very Low");
+    const short = up.slice(0, 20);
+    assert.equal(classMetricsFromSeries(short).annualReturn, null);
+  });
+});
+
+describe("profile targets", () => {
+  it("uses different asset-class targets across profiles", () => {
+    for (const p of Object.values(PROFILES)) {
+      assert.equal(Object.values(p.target).reduce((a, b) => a + b, 0), 100);
+    }
+    assert.equal(PROFILES.conservative.target.Crypto, 0);
+    assert.equal(PROFILES.conservative.target["Crypto ETFs"], 0);
+    assert.ok(PROFILES.aggressive.target["Crypto ETFs"] > PROFILES.balanced.target["Crypto ETFs"]);
+    assert.ok(PROFILES.conservative.target.Stablecoins > PROFILES.aggressive.target.Stablecoins);
   });
 });
 
@@ -28,6 +69,41 @@ describe("profileOfLevel", () => {
     assert.equal(profileOfLevel(10), "aggressive");
     assert.equal(profileOfLevel(3.5), "balanced");
     assert.equal(profileOfLevel(7.5), "aggressive");
+  });
+});
+
+describe("cross-asset risk score (research v0.1)", () => {
+  it("computes ES95 with fractional tail weighting", () => {
+    const losses = [1, 2, 3, 4, 5, 6, ...Array(97).fill(0)];
+    const es = historicalEs95(losses);
+    assert.ok(Math.abs(es - 20.15 / 5.15) < 1e-12);
+    assert.equal(historicalEs95([]), null);
+    assert.equal(historicalEs95([-0.02, -0.01]), -0.01);
+  });
+
+  it("maps ES95 boundaries and five levels exactly", () => {
+    assert.equal(marketRiskScore(-0.1), 1);
+    assert.equal(marketRiskScore(0), 1);
+    assert.equal(marketRiskScore(0.00249), 1);
+    assert.equal(marketRiskScore(0.0025), 2);
+    assert.equal(marketRiskScore(0.04), 6);
+    assert.equal(marketRiskScore(0.12), 8);
+    assert.equal(marketRiskScore(0.35), 10);
+    const levels = ["Very Low", "Very Low", "Low", "Low", "Moderate", "Moderate", "High", "High", "Very High", "Very High"];
+    assert.deepEqual(levels, Array.from({ length: 10 }, (_, i) => riskLevelOfScore(i + 1)));
+  });
+
+  it("scores the portfolio series and returns Unrated on short history", () => {
+    const day = 86_400_000;
+    const start = Date.UTC(2026, 0, 1);
+    const flat = Array.from({ length: 40 }, (_, i) => ({ t: start + i * day, value: 100 }));
+    assert.equal(marketRiskFromSeries(flat).level, "Very Low");
+    const drop = Array.from({ length: 60 }, (_, i) => ({ t: start + i * day, value: i < 30 ? 100 : 80 }));
+    const risk = marketRiskFromSeries(drop);
+    assert.equal(risk.score, 9);
+    assert.equal(risk.level, "Very High");
+    assert.equal(risk.observations, 53);
+    assert.equal(marketRiskFromSeries(drop.slice(0, 15)), null);
   });
 });
 

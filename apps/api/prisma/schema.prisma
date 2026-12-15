@@ -1753,3 +1753,62 @@ model MarketPricePoint {
   @@id([asset, resolution, at])
   @@map("market_price_points")
 }
+
+// Insight Asset Classification — Research v1. Class research windows/proxies
+// live here so the wallet classification catalog reads one DB source instead
+// of a sparse token registry. Admin/seed writes only; public read via
+// GET /v1/insight/classification.
+model AssetClassResearch {
+  key          String              @id
+  label        String
+  risk         Int
+  annualReturn Float?
+  volatility   Float?
+  note         String
+  sources      Json
+  updatedAt    DateTime            @updatedAt @db.Timestamptz(3)
+  horizons     AssetClassHorizon[]
+  assets       AssetClassification[]
+
+  @@map("asset_class_research")
+}
+
+model AssetClassHorizon {
+  id         String            @id @default(uuid())
+  classKey   String
+  assetClass AssetClassResearch @relation(fields: [classKey], references: [key], onDelete: Cascade)
+  years      Int
+  count      Int
+  losses     Int
+  median     Float
+  low        Float
+  high       Float
+  worstValue Float
+  worstStart String
+  worstEnd   String
+  bestValue  Float
+  bestStart  String
+  bestEnd    String
+  updatedAt  DateTime          @updatedAt @db.Timestamptz(3)
+
+  @@unique([classKey, years])
+  @@map("asset_class_horizons")
+}
+
+model AssetClassification {
+  id           String             @id @default(uuid())
+  assetKey     String             @unique
+  symbol       String
+  name         String
+  classKey     String?
+  assetClass   AssetClassResearch? @relation(fields: [classKey], references: [key], onDelete: SetNull)
+  imageUrl     String?
+  marketCapUsd Float?
+  rank         Int?
+  source       String
+  updatedAt    DateTime           @updatedAt @db.Timestamptz(3)
+
+  @@index([classKey])
+  @@index([rank])
+  @@map("asset_classifications")
+}

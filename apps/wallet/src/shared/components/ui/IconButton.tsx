@@ -14,6 +14,7 @@ export function IconButton({
   sfx,
   size = "md",
   variant = "filled",
+  expanded,
 }: {
   label: string;
   icon: ReactNode;
@@ -25,12 +26,14 @@ export function IconButton({
   size?: "md" | "sm";
   /** `ghost` = no fill or border, muted glyph: a dismiss sitting in a header. */
   variant?: "filled" | "ghost";
+  expanded?: boolean;
 }) {
   return (
     <Pressable
       onPress={onPress}
       disabled={disabled}
       accessibilityLabel={label}
+      accessibilityState={expanded === undefined ? undefined : { expanded }}
       sfx={sfx}
       style={{ flexDirection: "row" }}
     >

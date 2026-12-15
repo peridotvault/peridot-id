@@ -24,6 +24,7 @@ import { SOL_COIN_KEY } from "../utils/coins";
 import { sendDestinationError } from "../utils/solanaAddress";
 import { couldSignWith, sendWithMetaMask, sendWithPhantom } from "../utils/externalSend";
 import { fromUnits } from "../utils/units";
+import { spendableBaseUnits, baseUnitsToHuman, SOL_SEND_FEE_RESERVE_LAMPORTS } from "../../../shared/data/balanceReserve";
 import { formatAmount, type Currency, type Rates } from "../../../shared/data/currency";
 import { parseAmountInput } from "../../../shared/data/numberInput";
 import { priceInCurrency } from "../../../shared/data/market";
@@ -301,8 +302,13 @@ export function SendDrawer({
       setError("Enter an amount greater than 0.");
       return;
     }
-    if (BigInt(lamports) > BigInt(coin.raw)) {
-      setError(`Amount exceeds your ${from.label} ${coin.symbol} balance.`);
+    const spendable = spendableBaseUnits(coin.raw, { isSol: isSol(coin), reserveLamports: SOL_SEND_FEE_RESERVE_LAMPORTS });
+    if (BigInt(lamports) > spendable) {
+      setError(
+        isSol(coin) && BigInt(lamports) <= BigInt(coin.raw)
+          ? "Leave a little SOL for network fees."
+          : `Amount exceeds your ${from.label} ${coin.symbol} balance.`,
+      );
       return;
     }
     if (from.kind !== "peridot") {
@@ -368,7 +374,7 @@ export function SendDrawer({
           play("failed");
         } else {
           toast.warning("Transaction not confirmed", {
-            description: "Submitted but not yet confirmed. Check your Activity in a moment — no funds were lost.",
+            description: "Submitted but not yet confirmed. Check the token's history in a moment — no funds were lost.",
           });
           play("pending");
         }
@@ -554,7 +560,12 @@ export function SendDrawer({
                   </div>
                   <Pressable
                     onPress={() => {
-                      setAmount(token.amount);
+                      if (isSol(token)) {
+                        const max = spendableBaseUnits(token.raw, { isSol: true, reserveLamports: SOL_SEND_FEE_RESERVE_LAMPORTS });
+                        setAmount(baseUnitsToHuman(max.toString(), token.decimals));
+                      } else {
+                        setAmount(token.amount);
+                      }
                       setFiatView(false);
                     }}
                     accessibilityLabel="Use the full balance"

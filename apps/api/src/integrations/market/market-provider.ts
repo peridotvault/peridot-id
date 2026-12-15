@@ -1,3 +1,4 @@
+import type { ExploreOrder, ExploreScope, ExplorePage, ExploreDetail } from './explore-provider';
 export interface ProviderQuote {
   asset: string; priceUsd: number; priceIdr?: number; name?: string; symbol?: string;
   image?: string; address?: string; marketCapUsd?: number; fdvUsd?: number; volumeUsd24h?: number;
@@ -63,7 +64,19 @@ export async function newestActiveWindow(probe: (end: number) => Promise<boolean
   return null;
 }
 
+/** Top Solana token from CoinGecko markets joined with its SPL mint. */
+export interface SolanaMarketToken {
+  id: string;
+  mint: string;
+  symbol: string;
+  name: string;
+  image: string | null;
+}
+
 export interface MarketProvider {
+  solanaTokens?(): Promise<SolanaMarketToken[]>;
+  explore?(scope: ExploreScope, page: number, order: ExploreOrder, query: string): Promise<ExplorePage>;
+  exploreDetail?(id: string): Promise<ExploreDetail>;
   quotes(assets: string[]): Promise<ProviderQuote[]>;
   history(asset: string, from: number, to: number): Promise<[number, number][]>;
   /**

@@ -45,6 +45,8 @@
   --color-destructive: #ff5f57;
   --color-destructive-foreground: #151515;
   --color-success: #87e08b;
+  --color-risk-moderate: #e8c04d;
+  --color-risk-high: #f5a65b;
   --color-ring: #87e08b;
 
   /* Radius scale, the same 0.625rem base the landing page uses

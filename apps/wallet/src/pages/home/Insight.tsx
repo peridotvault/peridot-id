@@ -1,14 +1,16 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { IconButton } from "../../shared/components/ui/IconButton";
-import { Bird, Cat, ChartLine, Gauge, Minus, Plus, Rabbit } from "../../shared/components/icons";
+import { ArrowDownUp, Bird, Cat, ChartLine, Check, CircleHelp, Info, Minus, Plus, Rabbit, TriangleAlert } from "../../shared/components/icons";
+import { Bar, BarChart, Cell, XAxis, type BarShapeProps } from "recharts";
+import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "../../shared/components/ui/chart";
 import { SkeletonBlock, SkeletonStatus } from "../../shared/components/ui/Skeleton";
 import { Section, SectionHead, SectionTitle } from "../../shared/components/ui/Section";
 import { Card } from "../../shared/components/ui/Card";
-import { AmountRow } from "../../shared/components/ui/AmountRow";
+import { ListRow } from "../../shared/components/ui/ListRow";
 import { Label } from "../../shared/components/ui/Label";
 import { NumberField } from "../../shared/components/ui/NumberField";
 import { Pressable } from "../../shared/components/ui/Pressable";
-import { BottomSheet, SheetSection } from "../../shared/components/ui/BottomSheet";
+import { BottomSheet } from "../../shared/components/ui/BottomSheet";
 import { UIButton } from "../../shared/components/ui/UIButton";
 import { formatAmount, formatFixed, type Currency } from "../../shared/data/currency";
 import { Chart, FORECAST_COLOR } from "../../shared/components/ui/Sparkline";
@@ -23,12 +25,23 @@ import {
   HORIZONS,
   PROFILES,
   profileOfLevel,
-  projectionPoints,
   projectValue,
   REAL_SHARE,
   type Bucket,
   type Horizon,
 } from "../../feat/chain/utils/insight";
+
+import { InfoPopover } from "../../shared/components/ui/InfoPopover";
+import {
+  ASSET_STANDARDS,
+  classifyStandard,
+  historyModelFromSeries,
+  portfolioModelFromClasses,
+  resolveClassModels,
+  simulateClassModel,
+  type StandardKey,
+} from "../../feat/chain/utils/assetStandards";
+
 
 const RISK_PREF_KEY = "pid:insight:risk";
 /** Middle of the scale, i.e. the Moderate band. */
@@ -37,26 +50,113 @@ const DEFAULT_LEVEL = 6;
  *  tiger, so the ladder is rabbit → bird → cat. */
 const PROFILE_ICONS = { conservative: Rabbit, balanced: Bird, aggressive: Cat } as const;
 const DAY_MS = 86_400_000;
+const EMPTY_COINS: Coin[] = [];
 
 const pct = (share: number) => `${formatFixed(share * 100, 1)}%`;
 
 // Data-viz palette: brand green first, then hues far enough apart to read as
 // separate slices on the dark card. Not UI accents — no button uses these.
+// Asset-identity colours deliberately avoid the status palette
+// (green / yellow / red) used by the target hatch.
 const BUCKET_FILL: Record<Bucket, string> = {
-  Crypto: "#87e08b",
-  Stablecoins: "#3f7f5f",
-  Gold: "#d9b45b",
-  Stocks: "#7f9cd8",
-  ETFs: "#a58ac9",
+  Crypto: "#7f9cd8",
+  "Crypto ETFs": "#c07fd0",
+  Stablecoins: "#78909c",
+  Gold: "#b08968",
+  Stocks: "#5fb3a8",
+  "Equity ETFs": "#9a8fd8",
 };
 
-/** Screen title row; actions exist only once there is data to act on. */
-function InsightHead({ actions }: { actions?: ReactNode }) {
+/** Fallback buy token for a bucket with no holding yet. Swap ignores a symbol
+ *  it cannot trade and keeps its own default. */
+const BUCKET_TARGET: Record<Bucket, string> = {
+  Crypto: "SOL",
+  "Crypto ETFs": "CMC20",
+  Stablecoins: "USDC",
+  Gold: "PAXG",
+  Stocks: "AAPLX",
+  "Equity ETFs": "SPYX",
+};
+
+/** Stable ids for the per-bar hatch pattern. */
+const BUCKET_SLUG: Record<Bucket, string> = {
+  Crypto: "crypto",
+  "Crypto ETFs": "cryptoEtf",
+  Stablecoins: "stablecoins",
+  Gold: "gold",
+  Stocks: "stocks",
+  "Equity ETFs": "equityEtfs",
+};
+
+const ALLOCATION_CHART_CONFIG = {
+  current: { label: "Current", color: "var(--color-accent)" },
+  target: { label: "Target", color: "var(--color-muted-foreground)" },
+} satisfies ChartConfig;
+
+/** Screen title row: profile chip, mismatch warning, actions. */
+function InsightHead({
+  icon: Icon,
+  label,
+  level,
+  onPress,
+  warning,
+  actions,
+}: {
+  icon: typeof Rabbit;
+  label: string;
+  level: number;
+  onPress?: () => void;
+  warning?: { gap: number; severe: boolean } | null;
+  actions?: ReactNode;
+}) {
+  const content = (
+    <span className="flex h-full items-center gap-2 px-3">
+      <Icon size={16} className="text-accent" aria-hidden />
+      <span>{label}</span>
+      <span className="font-sans text-xs text-muted-foreground">{level.toFixed(1)}</span>
+    </span>
+  );
+  const title = (
+    <h1 className="h-full text-sm font-semibold text-foreground">
+      {onPress ? (
+        <Pressable
+          className="h-full rounded-lg hover:bg-hover"
+          style={{ flexDirection: "row" }}
+          onPress={onPress}
+          accessibilityLabel={`Risk profile: ${label}`}
+        >
+          {content}
+        </Pressable>
+      ) : (
+        content
+      )}
+    </h1>
+  );
   return (
     <Section className="border-t-0">
       <SectionHead className="pb-0">
         <div className="flex items-center justify-between gap-2">
-          <h1 className="text-xl font-semibold text-foreground">Insight</h1>
+          <div className="flex min-w-0 items-center gap-2">
+            <Card className="h-10 p-0">{title}</Card>
+            {warning && (
+              <Pressable
+                onPress={onPress}
+                accessibilityLabel={`Portfolio risk is ${warning.gap} points above your profile. Review risk profile.`}
+              >
+                <span
+                  title={`Holdings ${warning.gap} risk points above your profile`}
+                  className={`flex h-10 items-center gap-1.5 rounded-md border px-2.5 ${
+                    warning.severe
+                      ? "border-danger/40 bg-danger/10 text-danger motion-safe:animate-pulse"
+                      : "border-risk-moderate/40 bg-risk-moderate/10 text-risk-moderate"
+                  }`}
+                >
+                  {warning.severe ? <TriangleAlert size={16} aria-hidden /> : <CircleHelp size={16} aria-hidden />}
+                  <span className="font-sans text-xs font-semibold tabular-nums">+{warning.gap}</span>
+                </span>
+              </Pressable>
+            )}
+          </div>
           {actions}
         </div>
       </SectionHead>
@@ -64,113 +164,133 @@ function InsightHead({ actions }: { actions?: ReactNode }) {
   );
 }
 
-/** Donut of bucket shares. SVG strokes (not a conic-gradient div) so the
- *  geometry is exact and nothing needs a pill radius. Hovering a slice widens
- *  it, dims the rest, and floats the same value card Sparkline shows. */
-function AllocationChart({
-  slices,
-  label = "Allocation",
-}: {
-  slices: { bucket: Bucket; share: number }[];
-  label?: string;
-}) {
-  const box = useRef<HTMLDivElement | null>(null);
-  const [hover, setHover] = useState<{ bucket: Bucket; x: number; y: number; flip: boolean } | null>(null);
-  const active = hover?.bucket ?? null;
-  const R = 40;
-  const CIRC = 2 * Math.PI * R;
-  let offset = 0;
-  const drawn = slices
-    .filter((s) => s.share > 0)
-    .map((s) => {
-      const len = s.share * CIRC;
-      const circle = (
-        <circle
-          key={s.bucket}
-          cx="50"
-          cy="50"
-          r={R}
-          fill="none"
-          stroke={BUCKET_FILL[s.bucket]}
-          strokeWidth={active === s.bucket ? 18 : 14}
-          opacity={active === null || active === s.bucket ? 1 : 0.35}
-          strokeDasharray={`${len} ${CIRC - len}`}
-          strokeDashoffset={-offset}
-          transform="rotate(-90 50 50)"
-          onPointerMove={(e) => {
-            const rect = box.current?.getBoundingClientRect();
-            if (!rect) return;
-            const x = e.clientX - rect.left;
-            setHover({ bucket: s.bucket, x, y: e.clientY - rect.top, flip: x > rect.width * 0.6 });
-          }}
-          onPointerLeave={() => setHover(null)}
-          className="cursor-pointer transition-[stroke-width,opacity] duration-200 ease-out motion-reduce:transition-none"
-        />
-      );
-      offset += len;
-      return circle;
-    });
-  const summary = slices
-    .filter((s) => s.share > 0)
-    .map((s) => `${s.bucket} ${pct(s.share)}`)
-    .join(", ");
-  const hovered = slices.find((s) => s.bucket === active) ?? null;
+/** Current vs target mix: the shadcn ChartContainer wraps a 100% stacked
+ *  Recharts bar with the standard ChartTooltipContent. One shared chart config
+ *  also drives the tooltip labels/colours and the legend below. */
+/** Target segment: a neutral foreground hatch over the asset-coloured current
+ *  bar. Hue stays the asset's identity; the hatch is only the target marker. */
+function TargetHatchBar({ x, y, width, height, payload }: BarShapeProps) {
+  const row = payload as { slug?: string } | undefined;
+  const color = "var(--color-foreground)";
+  const id = `hatch-${row?.slug ?? "class"}`;
+  if (!(width > 0) || !(height > 0)) return <g />;
+  const step = 5;
+  const lines: React.ReactNode[] = [];
+  for (let offset = -height; offset < width + height; offset += step) {
+    lines.push(
+      <line
+        key={offset}
+        x1={x + offset}
+        y1={y + height}
+        x2={x + offset + height}
+        y2={y}
+        stroke={color}
+        strokeWidth={1}
+        opacity={0.35}
+      />,
+    );
+  }
   return (
-    <div className="flex flex-col gap-4">
-      <div ref={box} className="relative w-fit self-center">
-        <svg viewBox="0 0 100 100" role="img" aria-label={`Allocation: ${summary}`} className="h-40 w-40">
-          <circle cx="50" cy="50" r={R} fill="none" stroke="var(--color-elevated)" strokeWidth="14" />
-          {drawn}
-        </svg>
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <span className="text-xs text-muted-foreground">{label}</span>
-        </div>
-        {hover && hovered && (
-          <div
-            className={`pointer-events-none absolute z-10 -translate-y-full whitespace-nowrap rounded-md border border-border bg-elevated px-2 py-1 shadow-lg ${
-              hover.flip ? "-translate-x-full" : ""
-            }`}
-            style={{ left: hover.x, top: hover.y - 8 }}
-          >
-            <span className="block text-xs text-muted-foreground">{hover.bucket}</span>
-            <span className="font-sans text-xs text-foreground">{pct(hovered.share)}</span>
-          </div>
-        )}
-      </div>
-      <div className="flex flex-col gap-3">
-        {slices.map(({ bucket, share }) => (
-          <div
-            key={bucket}
-            className={`flex flex-row items-baseline justify-between gap-3 transition-opacity duration-200 ease-out motion-reduce:transition-none ${
-              active === null || active === bucket ? "opacity-100" : "opacity-50"
-            }`}
-          >
-            <span className="flex flex-row items-baseline gap-2 text-sm text-foreground">
-              <span className="h-2 w-2 shrink-0 rounded-sm" style={{ backgroundColor: BUCKET_FILL[bucket] }} />
-              {bucket}
-            </span>
-            <span className="font-sans text-xs text-muted-foreground">{pct(share)}</span>
-          </div>
-        ))}
-      </div>
-    </div>
+    <g pointerEvents="none">
+      <clipPath id={id}>
+        <rect x={x} y={y} width={width} height={height} />
+      </clipPath>
+      <rect x={x} y={y} width={width} height={height} fill={color} fillOpacity={0.06} />
+      <g clipPath={`url(#${id})`}>{lines}</g>
+    </g>
   );
 }
 
-/** Two paths of the same portfolio: yellow compounds the profile's yearly
- *  gain, red compounds its downside. Both start at today's balance and share
- *  one t grid, which the chart's hover relies on. */
-function scenarioSeries(total: number, up: number, down: number, years: number) {
-  const samples = 24;
-  const points = (rate: number) =>
-    Array.from({ length: samples + 1 }, (_, i) => {
-      const step = (i / samples) * years;
-      return { t: Date.now() + step * 365 * DAY_MS, value: total * Math.max(0.05, 1 + rate) ** step };
-    });
-  return [
-    { label: "Good case", color: FORECAST_COLOR, points: points(up) },
-    { label: "Bad case", color: "var(--color-danger)", points: points(down) },
-  ];
+function AllocationMeter({
+  slices,
+  target,
+}: {
+  slices: { bucket: Bucket; share: number }[];
+  target: { bucket: Bucket; share: number }[];
+}) {
+  const actualOf = (bucket: Bucket) => slices.find((s) => s.bucket === bucket)?.share ?? 0;
+  const targetOf = (bucket: Bucket) => target.find((s) => s.bucket === bucket)?.share ?? 0;
+  const buckets = BUCKETS.filter((bucket) => actualOf(bucket) > 0 || targetOf(bucket) > 0);
+  const normalized = (value: (bucket: Bucket) => number) => {
+    const total = buckets.reduce((sum, bucket) => sum + Math.max(0, value(bucket)), 0);
+    return (bucket: Bucket) => (total > 0 ? (Math.max(0, value(bucket)) / total) * 100 : 0);
+  };
+  const actualPct = normalized(actualOf);
+  const targetPct = normalized(targetOf);
+  // Darker bar fills so the light foreground hatch stays clearly visible.
+  const statusOf = (actual: number, goal: number) => {
+    const gap = (actual - goal) * 100;
+    const onTarget = Math.abs(gap) < 10;
+    return onTarget
+      ? { tone: "text-success", fill: "#2e7d5b", label: "On target" }
+      : gap > 0
+        ? { tone: "text-danger", fill: "#9c3b38", label: "Over" }
+        : { tone: "text-risk-moderate", fill: "#8f6b1f", label: "Under" };
+  };
+  // Rows are asset classes; the target hatch overlays the solid status bar.
+  const rows = buckets.map((bucket) => ({
+    bucket,
+    slug: BUCKET_SLUG[bucket],
+    current: Math.round(actualPct(bucket) * 10) / 10,
+    target: Math.round(targetPct(bucket) * 10) / 10,
+    statusFill: statusOf(actualOf(bucket), targetOf(bucket)).fill,
+  }));
+  const reduceMotion = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  return (
+    <div className="flex flex-col gap-4">
+      <ChartContainer config={ALLOCATION_CHART_CONFIG}>
+        <BarChart accessibilityLayer data={rows} barGap={-40} barCategoryGap="22%">
+          <XAxis dataKey="bucket" hide />
+          <ChartTooltip content={<ChartTooltipContent />} cursor={false} defaultIndex={1} />
+          <Bar
+            dataKey="current"
+            barSize={40}
+            radius={[4, 4, 0, 0]}
+            isAnimationActive={!reduceMotion}
+            animationDuration={450}
+          >
+            {rows.map((row) => (
+              <Cell key={row.bucket} fill={row.statusFill} />
+            ))}
+          </Bar>
+          <Bar
+            dataKey="target"
+            barSize={40}
+            shape={TargetHatchBar}
+            isAnimationActive={!reduceMotion}
+            animationDuration={450}
+          />
+        </BarChart>
+      </ChartContainer>
+      <div className="flex flex-col gap-2">
+        <div className="grid grid-cols-[minmax(0,1fr)_3.25rem_3.25rem_4.25rem] items-center gap-x-2 text-xs text-muted-foreground">
+          <span>Asset class</span>
+          <span className="text-right">Current</span>
+          <span className="text-right">Target</span>
+          <span className="text-right">Status</span>
+        </div>
+        {buckets.map((bucket) => {
+          const actual = actualOf(bucket);
+          const goal = targetOf(bucket);
+          const status = statusOf(actual, goal);
+          return (
+            <div
+              key={bucket}
+              className="grid grid-cols-[minmax(0,1fr)_3.25rem_3.25rem_4.25rem] items-center gap-x-2 text-xs"
+            >
+              <span className="flex min-w-0 items-center gap-2 text-foreground">
+                <span className="h-2 w-2 shrink-0 rounded-sm" style={{ backgroundColor: status.fill }} />
+                <span className="truncate">{bucket}</span>
+              </span>
+              <span className={`text-right font-sans tabular-nums ${status.tone}`}>{pct(actual)}</span>
+              <span className="text-right font-sans tabular-nums text-muted-foreground">{pct(goal)}</span>
+              <span className={`text-right font-medium ${status.tone}`}>{status.label}</span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
 
 /** Horizon chips: forecast card, risk drawer and projection sheet. */
@@ -200,13 +320,18 @@ function HorizonTabs({ value, onChange }: { value: Horizon; onChange: (h: Horizo
 export function Insight({
   snapshot,
   onGoHome,
+  onOpenClassification,
+  onSwap,
 }: {
   /** Home's last portfolio (fresh, or restored from the device cache). */
   snapshot: InsightSnapshot | null;
   /** Empty state: the portfolio needs Home to load it first. */
   onGoHome: () => void;
+  onOpenClassification: () => void;
+  /** Rebalance via the existing Swap flow, optionally with a token pair. */
+  onSwap: (intent?: { sell?: string; buy?: string }) => void;
 }) {
-  const coins = snapshot?.coins ?? [];
+  const coins = snapshot?.coins ?? EMPTY_COINS;
   const total = snapshot?.total ?? 0;
   const currency = snapshot?.currency ?? "IDR";
   const rates = snapshot?.rates ?? null;
@@ -218,7 +343,7 @@ export function Insight({
 
   // Chart legs: same shape Home's total uses, plus the fiat ledger as a flat
   // leg so the actual line ends at the balance Home shows.
-  const legs = useMemo<HistoryLeg[]>(() => {
+  const { legs, cashUsd } = useMemo(() => {
     const list: HistoryLeg[] = coins.map((c) => {
       const units = Number(c.raw) / 10 ** c.decimals;
       return { id: historyAsset(c), units, valueUsd: c.priceUsd === undefined ? 0 : units * c.priceUsd };
@@ -226,7 +351,7 @@ export function Insight({
     const coinsUsd = list.reduce((sum, l) => sum + l.valueUsd, 0);
     const cashUsd = Math.max(0, total / (currency === "USD" ? 1 : idrPerUsd) - coinsUsd);
     if (cashUsd > 0) list.push({ id: null, units: 0, valueUsd: cashUsd });
-    return list;
+    return { legs: list, cashUsd };
   }, [coins, currency, idrPerUsd, total]);
 
   // Forecast: the real leg fills REAL_SHARE of the time axis and the yellow
@@ -235,30 +360,91 @@ export function Insight({
   // young portfolios simply have less history and the forecast fills more.
   const [horizon, setHorizon] = useState<Horizon>("1Y");
   const [real, setReal] = useState<HistoryPoint[] | null>(null);
+  const [classHistories, setClassHistories] = useState<Partial<Record<StandardKey, HistoryPoint[]>> | null>(null);
   const months = HORIZON_MONTHS[horizon];
   const share = REAL_SHARE[horizon];
+  const standards = useMemo(() => coins.map((coin) => ({
+    coin,
+    standard: classifyStandard({ ...coin, marketCapUsd: coin.market?.marketCapUsd, stale: coin.market?.stale }),
+    valueUsd: coin.priceUsd === undefined ? null : Number(coin.raw) / 10 ** coin.decimals * coin.priceUsd,
+  })), [coins]);
   useEffect(() => {
     let alive = true;
     setReal(null);
+    setClassHistories(null);
     const days = (months * share) / (1 - share) * 30.44;
     const ids = [...new Set(legs.map((l) => l.id).filter((id): id is string => id !== null))];
     if (ids.length === 0) {
       setReal([]);
+      setClassHistories({});
       return;
     }
     Promise.all(ids.map(async (id) => [id, await getPriceHistoryDays(id, days)] as const)).then((pairs) => {
       if (!alive) return;
-      setReal(
-        buildHistorySeries(
-          legs,
-          new Map(pairs.filter((p): p is [string, [number, number][]] => p[1] !== null)),
-        ),
-      );
+      const series = new Map(pairs.filter((p): p is [string, [number, number][]] => p[1] !== null));
+      setReal(buildHistorySeries(legs, series));
+      // Per-class series: classes without a benchmark derive their own
+      // history-implied drift and volatility from their own holdings.
+      const byClass = new Map<StandardKey, HistoryLeg[]>();
+      standards.forEach((a, i) => {
+        if (!a.standard || i >= legs.length) return;
+        const list = byClass.get(a.standard) ?? [];
+        list.push(legs[i]);
+        byClass.set(a.standard, list);
+      });
+      const next: Partial<Record<StandardKey, HistoryPoint[]>> = {};
+      for (const [key, classLegs] of byClass) next[key] = buildHistorySeries(classLegs, series);
+      setClassHistories(next);
     });
     return () => {
       alive = false;
     };
-  }, [horizon, legs, months, share]);
+  }, [horizon, legs, months, share, standards]);
+
+  // Per-class model: benchmark where loaded, history-implied for the rest.
+  // Portfolio return is the allocation-weighted class return.
+  // Unclassified / unpriced coins (airdrop noise) are ignored by the model —
+  // they still show in the backcast chart and allocation, never block the UI.
+  const positions = useMemo(() => {
+    const totalUsd = total / (currency === "USD" ? 1 : idrPerUsd);
+    if (totalUsd <= 0) return null;
+    const classified = standards.filter((a) => a.standard !== null && a.valueUsd !== null);
+    const classifiedUsd = classified.reduce((sum, a) => sum + (a.valueUsd ?? 0), 0);
+    const consideredUsd = classifiedUsd + cashUsd;
+    if (consideredUsd <= 0) return null;
+    return [
+      ...classified.map((a) => ({ key: a.standard!, weight: (a.valueUsd ?? 0) / consideredUsd })),
+      { key: "cash" as const, weight: cashUsd / consideredUsd },
+    ];
+  }, [standards, total, currency, idrPerUsd, cashUsd]);
+  const resolvedClasses = useMemo(
+    () => (positions ? resolveClassModels(positions, classHistories ?? {}) : null),
+    [positions, classHistories],
+  );
+  const model = useMemo(
+    () => portfolioModelFromClasses(resolvedClasses, real),
+    [resolvedClasses, real],
+  );
+  const modelSource: "benchmark" | "history" | null = resolvedClasses
+    ? resolvedClasses.some((c) => c.source === "history") ? "history" : "benchmark"
+    : null;
+  const missingHistoryClasses = useMemo(() => {
+    if (!positions || !classHistories) return [] as StandardKey[];
+    const keys = new Set<StandardKey>();
+    for (const p of positions) {
+      if (p.weight <= 0) continue;
+      const standard = ASSET_STANDARDS[p.key];
+      if (standard.annualReturn === null && !historyModelFromSeries(classHistories[p.key] ?? [])) keys.add(p.key);
+    }
+    return [...keys];
+  }, [positions, classHistories]);
+  const modelStatus = model
+    ? null
+    : real === null || classHistories === null
+      ? "Loading simulation"
+      : missingHistoryClasses.length > 0
+        ? `Not enough price history (needs 30+ days): ${missingHistoryClasses.map((k) => ASSET_STANDARDS[k].label).join(", ")}`
+        : "Forecast unavailable";
 
   // Allocation. Coin values are USD in the model; the fiat ledger is the only
   // display-currency number, so it is derived as the remainder of the total.
@@ -279,29 +465,14 @@ export function Insight({
 
   const shareOf = (bucket: Bucket) => buckets.find((b) => b.bucket === bucket)?.share ?? 0;
 
-  const top = useMemo(() => {
-    let best: { coin: Coin; value: number } | null = null;
-    for (const c of coins) {
-      if (c.priceUsd === undefined) continue;
-      const value = toDisplay((Number(c.raw) / 10 ** c.decimals) * c.priceUsd);
-      if (!best || value > best.value) best = { coin: c, value };
-    }
-    return best;
-  }, [coins, toDisplay]);
-  const topShare = top && total > 0 ? top.value / total : 0;
-
-  // Risk, read from the real portfolio: HHI over the buckets (fiat cash is real
-  // exposure too). 1/1.0 = one asset, 1/5 = perfectly even.
-  const hhi = buckets.reduce((sum, b) => sum + b.share ** 2, 0);
-  const riskLevel = total <= 0 ? "—" : hhi < 0.3 ? "Low" : hhi < 0.55 ? "Moderate" : "High";
-  const riskTone = riskLevel === "High" ? "text-danger" : riskLevel === "Low" ? "text-success" : "text-foreground";
-  const riskDot = riskLevel === "High" ? "bg-danger" : riskLevel === "Low" ? "bg-success" : "bg-muted-foreground";
+  const classRows = standards.filter((a) => a.standard !== null);
+  const riskPreset = classRows.length > 0
+    ? Math.max(1, ...classRows.map((a) => ASSET_STANDARDS[a.standard!].risk)) : null;
 
   // Risk level (1–10) is a user-set preference: IndexedDB pref, same store the
   // other wallet preferences use. The level picks the target allocation.
   const [level, setLevel] = useState(DEFAULT_LEVEL);
   const [showRisk, setShowRisk] = useState(false);
-  const [scenarioHorizon, setScenarioHorizon] = useState<Horizon>("5Y");
   useEffect(() => {
     readPref<{ level: number }>(RISK_PREF_KEY).then((stored) => {
       const n = stored?.level;
@@ -317,13 +488,35 @@ export function Insight({
   const activeProfile = PROFILES[profileOfLevel(level)];
   const ProfileIcon = PROFILE_ICONS[profileOfLevel(level)];
   const targetSlices = BUCKETS.map((bucket) => ({ bucket, share: activeProfile.target[bucket] / 100 }));
+  const riskGap = riskPreset === null ? 0 : Math.max(0, Math.round(riskPreset - level));
+  const mismatch = riskGap > 0 ? { gap: riskGap, severe: riskGap >= 3 } : null;
 
-  // Risk drawer chart: the two paths, plus the growth they reach over the
-  // chosen horizon (the percentages beside the chips and under the plot).
-  const scenarioYears = HORIZON_MONTHS[scenarioHorizon] / 12;
-  const goodReturn = (1 + activeProfile.annualReturn) ** scenarioYears - 1;
-  const badReturn = Math.max(0.05, 1 - activeProfile.vol * 2) ** scenarioYears - 1;
-  const scenarioLines = scenarioSeries(total, activeProfile.annualReturn, -activeProfile.vol * 2, scenarioYears);
+  // Largest held token in a bucket, preferring a Solana leg so Swap can trade it.
+  const coinInBucket = (bucket: Bucket): Coin | null => {
+    let best: { coin: Coin; value: number } | null = null;
+    for (const c of coins) {
+      if (c.priceUsd === undefined || bucketOf(c) !== bucket) continue;
+      const value = (Number(c.raw) / 10 ** c.decimals) * c.priceUsd;
+      if (!Number.isFinite(value) || value <= 0) continue;
+      if (!best || value > best.value) best = { coin: c, value };
+    }
+    return best?.coin ?? null;
+  };
+  const symbolInBucket = (bucket: Bucket) => {
+    const coin = coinInBucket(bucket);
+    if (coin?.symbol) return coin.symbol.toUpperCase();
+    return BUCKET_TARGET[bucket];
+  };
+  const rebalanceSwap = (bucket: Bucket) => {
+    const action = actions.find((a) => a.bucket === bucket);
+    if (!action) return onSwap();
+    const add = [...actions].filter((a) => a.delta < 0).sort((a, b) => a.delta - b.delta)[0];
+    const trim = [...actions].filter((a) => a.delta > 0).sort((a, b) => b.delta - a.delta)[0];
+    const sellBucket = action.delta > 0 ? bucket : trim?.bucket;
+    const buyBucket = action.delta > 0 ? add?.bucket : bucket;
+    if (!sellBucket || !buyBucket) return onSwap();
+    onSwap({ sell: symbolInBucket(sellBucket), buy: symbolInBucket(buyBucket) });
+  };
 
   // Projection drawer: step 1 takes the contribution, step 2 shows the chart
   // and the compounded balance at each horizon. The page chart never reads it.
@@ -335,31 +528,37 @@ export function Insight({
   const contribution = parseAmountInput(monthly);
   const perMonth = perYear ? contribution / 12 : contribution;
   const projectionMonths = HORIZON_MONTHS[projectionHorizon];
-  // The page chart compounds the existing balance only: the drawer's
-  // contribution is a separate scenario and must not move the page forecast.
-  const forecastPoints = (contributionPerMonth: number, horizonMonths: number) => {
-    const now = Date.now();
-    const toUsd = currency === "USD" ? 1 : idrPerUsd;
-    return projectionPoints({
-      total,
-      monthly: contributionPerMonth,
-      months: horizonMonths,
-      annualReturn: activeProfile.annualReturn,
-      samples: horizonMonths,
-    }).map((p) => ({ t: now + p.month * 30.44 * DAY_MS, value: p.value / toUsd }));
-  };
-  const forecast = useMemo(() => forecastPoints(0, months), [activeProfile.annualReturn, currency, idrPerUsd, months, total]);
-  const scenario = useMemo(
-    () => forecastPoints(perMonth, projectionMonths),
-    [activeProfile.annualReturn, currency, idrPerUsd, perMonth, projectionMonths, total],
-  );
-  const horizonReturn =
-    total > 0 ? projectValue({ total, monthly: 0, years: months / 12, annualReturn: activeProfile.annualReturn }).future / total - 1 : 0;
+  // Both simulations share historical shocks. Contributions stay in the drawer.
+  const [simulationStart] = useState(() => Date.now());
+  const simulation = useMemo(() => simulateClassModel({
+    model, total, monthly: 0, months, start: simulationStart,
+  }), [model, total, months, simulationStart]);
+  const contributionSimulation = useMemo(() => simulateClassModel({
+    model, total, monthly: perMonth, months: projectionMonths, start: simulationStart,
+  }), [model, total, perMonth, projectionMonths, simulationStart]);
+  const toUsd = currency === "USD" ? 1 : idrPerUsd;
+  const forecast = simulation?.path.map((p) => ({ ...p, value: p.value / toUsd })) ?? [];
+  const forecastBand = simulation?.band.map((p) => ({ ...p, low: p.low / toUsd, high: p.high / toUsd }));
+  const scenario = contributionSimulation?.path.map((p) => ({ ...p, value: p.value / toUsd })) ?? [];
+  const scenarioBand = contributionSimulation?.band.map((p) => ({ ...p, low: p.low / toUsd, high: p.high / toUsd }));
+  // Headline forecast: the simulated median path's end value vs today.
+  const forecastFinal = simulation ? simulation.path[simulation.path.length - 1].value : null;
+  const forecastChange = forecastFinal === null ? null : forecastFinal - total;
+  const forecastPct = forecastFinal === null || total <= 0 ? null : forecastFinal / total - 1;
+  const forecastTone = forecastPct === null || Math.abs(forecastPct) < 0.0005
+    ? "text-muted-foreground"
+    : forecastPct > 0 ? "text-success" : "text-danger";
+  const forecastDirection = forecastPct === null || Math.abs(forecastPct) < 0.0005
+    ? "stable"
+    : forecastPct > 0 ? "plus" : "minus";
+  // Geometric (median) growth: simulate subtracts volatility²/2, so the
+  // constant-growth projection uses the same expected log drift.
+  const growthRate = model ? Math.expm1(Math.log1p(model.annualReturn) - (model.volatility ** 2) / 2) : 0;
   const projectionResult = projectValue({
     total,
     monthly: perMonth,
     years: projectionMonths / 12,
-    annualReturn: activeProfile.annualReturn,
+    annualReturn: growthRate,
   });
 
   // Suggestions, one section: the actions (buckets off the profile target,
@@ -378,41 +577,24 @@ export function Insight({
     [buckets, activeProfile],
   );
 
-  const insights = useMemo(() => {
-    const lines: string[] = [];
-    const stableShare = shareOf("Stablecoins");
-    if (top && topShare > 0.5) {
-      lines.push(`${top.coin.symbol ?? top.coin.name} is ${pct(topShare)} of the portfolio — one asset drives most of the outcome.`);
-    }
-    if (stableShare < 0.1 && total > 0) {
-      lines.push("Stablecoins and cash are under 10% — a market drawdown would hit the whole balance.");
-    } else if (stableShare > 0.6) {
-      lines.push(`${pct(stableShare)} sits in stablecoins and cash: low volatility, and low growth.`);
-    }
-    if (coins.length > 0 && coins.length < 3) {
-      lines.push("Fewer than three assets — unrelated assets would lower single-asset risk.");
-    }
-    return lines;
-  }, [coins.length, top, topShare, total, buckets]);
-
   // Nothing to show yet: no snapshot at all (first visit on this device before
   // Home ever loaded), or Home's first paint still loading with a zero total.
   // Skeleton blocks hold the layout instead of a sentence that looks like an
   // answer; Home publishes on first paint and the finished read is cached, so
   // later visits paint real numbers.
-  if (snapshot === null || (!snapshot.complete && total <= 0)) {
+  if (snapshot === null || (!snapshot.complete && !snapshot.settled && total <= 0)) {
     return (
       <SkeletonStatus label="Loading your portfolio" className="flex flex-1 flex-col">
-        <InsightHead />
+        <InsightHead icon={ProfileIcon} label={activeProfile.label} level={level} />
         <Section>
-          <SectionTitle>Portfolio forecast</SectionTitle>
+          <SectionTitle>Forecast</SectionTitle>
           <SectionHead className="flex flex-col gap-3 pt-0">
             <SkeletonBlock className="h-40" />
             <SkeletonBlock className="h-3 w-2/3" />
           </SectionHead>
         </Section>
         <Section>
-          <SectionTitle>Asset allocation</SectionTitle>
+          <SectionTitle>Allocation</SectionTitle>
           <SectionHead className="flex flex-col gap-3 pt-0">
             <SkeletonBlock className="h-32" />
             <SkeletonBlock className="h-3 w-1/2" />
@@ -425,7 +607,7 @@ export function Insight({
   if (total <= 0) {
     return (
       <div className="flex flex-1 flex-col">
-        <InsightHead />
+        <InsightHead icon={ProfileIcon} label={activeProfile.label} level={level} />
         <Section>
           <SectionHead className="flex flex-col items-start gap-4">
             <p className="text-sm leading-5 text-muted-foreground">
@@ -441,8 +623,18 @@ export function Insight({
   return (
     <div className="graph-fade flex flex-1 flex-col">
       <InsightHead
+        icon={ProfileIcon}
+        label={activeProfile.label}
+        level={level}
+        warning={mismatch}
+        onPress={() => setShowRisk(true)}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-row items-center gap-2">
+            <IconButton
+              label="Asset classification standards"
+              icon={<Info size={16} className="text-foreground" />}
+              onPress={onOpenClassification}
+            />
             <IconButton
               label="Projection"
               icon={<ChartLine size={16} className="text-foreground" />}
@@ -452,106 +644,107 @@ export function Insight({
                 setShowProjection(true);
               }}
             />
-            <IconButton
-              label="Risk profile"
-              icon={<Gauge size={16} className="text-foreground" />}
-              onPress={() => setShowRisk(true)}
-            />
           </div>
         }
       />
 
       <Section className="border-t-0">
-        <SectionTitle>Portfolio forecast</SectionTitle>
+        <SectionTitle>Forecast</SectionTitle>
       <SectionHead className="flex flex-col gap-4 pt-0">
-          <Card className="flex flex-col gap-4 p-4">
-            <div className="flex flex-row items-center justify-between gap-2">
-              <HorizonTabs value={horizon} onChange={setHorizon} />
-              <span
-                className="font-sans text-xs font-medium"
-                style={{ color: FORECAST_COLOR }}
-                title={`${horizon} forecast return`}
-              >
-                +{pct(horizonReturn)}
+          {model && forecastFinal !== null && forecastChange !== null && forecastPct !== null ? (
+            <div className="flex flex-col gap-1">
+              <span className="font-sans text-2xl text-foreground">{formatAmount(forecastFinal, currency)}</span>
+              <span className={`font-sans text-sm ${forecastTone}`}>
+                {forecastDirection === "stable"
+                  ? "Stable · 0%"
+                  : `${forecastDirection === "plus" ? "+" : "−"}${formatAmount(Math.abs(forecastChange), currency)} (${forecastDirection === "plus" ? "+" : "−"}${formatFixed(Math.abs(forecastPct) * 100, 1)}%)`}
               </span>
             </div>
-            <Chart points={real} rangeKey={horizon} currency={currency} rates={rates} forecast={forecast} />
-            <div className="flex flex-row gap-4 text-xs text-muted-foreground">
-              <span className="flex flex-row items-center gap-2">
-                <span className="h-2 w-2 rounded-sm bg-accent" />
-                Actual
-              </span>
-              <span className="flex flex-row items-center gap-2">
-                <span className="h-2 w-2 rounded-sm" style={{ backgroundColor: FORECAST_COLOR }} />
-                Forecast
-              </span>
-            </div>
-          </Card>
-        </SectionHead>
-      </Section>
-
-      <Section>
-        <SectionTitle>Asset allocation</SectionTitle>
-      <SectionHead className="flex flex-col gap-4 pt-0">
-          {/* Real portfolio, not the preference: these read the actual buckets. */}
-          <div className="flex flex-row flex-wrap items-center gap-2">
-            <span className="flex flex-row items-center gap-2 rounded-md border border-border bg-elevated px-2.5 py-1 text-xs">
-              <span className={`h-2 w-2 rounded-sm ${riskDot}`} />
-              <span className="text-muted-foreground">Risk</span>
-              <span className={riskTone}>{riskLevel}</span>
+          ) : (
+            <p className="text-sm text-muted-foreground" role="status">{modelStatus}</p>
+          )}
+          <div className="flex flex-row items-center justify-between gap-2">
+            <HorizonTabs value={horizon} onChange={setHorizon} />
+            <InfoPopover label="About this simulation">
+                {modelSource === "history" ? (
+                  <>
+                    <p>A held class has no benchmark, so its volatility comes from its own holdings&apos; backcast series (daily returns over the fetched price history, up to 365 days, minimum 30 daily returns, capped at 150%/yr). Its median growth is assumed flat: research does not establish a validated long-run class return, so recent price action is not extrapolated into growth or decline. Benchmark-supported classes keep their benchmark parameters; portfolio volatility uses the whole backcast series.</p>
+                    <p>One of 256 illustrative lognormal paths. Shading shows simulated pointwise P10–P90, not a guaranteed range. Outcomes can fall outside it. Fees, taxes, inflation, FX changes and structural failures are excluded. Lognormal shocks simplify historical tail behavior.</p>
+                  </>
+                ) : (
+                  <>
+                    <p>One of 256 illustrative lognormal paths. Supported classes use historical annual benchmark mean and volatility from NYU Stern, 1972–2025. Shading shows simulated pointwise P10–P90, not the empirical ranges in the research table or a guaranteed range. Outcomes can fall outside it.</p>
+                    <p>{model ? `Portfolio growth assumption: ${pct(model.annualReturn)} per year. ` : "A supported benchmark is required for every holding. "}The historical benchmark mean is not a return forecast. Unsupported classes do not receive invented return parameters. Risk preference does not change them.</p>
+                    <p>The green line values today&apos;s holdings at historical prices; it is not your past balance. Fees, taxes, inflation, FX changes and structural failures are excluded. Supported benchmark dependencies use their aligned annual observations. Lognormal shocks still simplify historical tail behavior.</p>
+                  </>
+                )}
+            </InfoPopover>
+          </div>
+          {/* Full-bleed plot: no card, edge to edge inside the section rail. */}
+          <div className="-mx-6">
+            <Chart points={real} rangeKey={horizon} currency={currency} rates={rates} forecast={forecast} forecastBand={forecastBand} historyLabel="History" plotClass="h-48" />
+          </div>
+          <div className="flex flex-row flex-wrap gap-x-4 gap-y-2 text-xs text-muted-foreground">
+            <span className="flex flex-row items-center gap-2">
+              <span className="h-2 w-2 rounded-sm bg-accent" />
+              History
             </span>
-            <span className="flex flex-row items-center gap-2 rounded-md border border-border bg-elevated px-2.5 py-1 text-xs">
-              <span className="text-muted-foreground">Top</span>
-              <span className="font-sans text-foreground">
-                {top ? `${top.coin.symbol ?? top.coin.name} ${pct(topShare)}` : "—"}
-              </span>
+            <span className="flex flex-row items-center gap-2">
+              <span className="h-2 w-2 rounded-sm" style={{ backgroundColor: FORECAST_COLOR }} />
+              Forecast · range
             </span>
           </div>
+        </SectionHead>
+      </Section>
+
+      <Section>
+        <SectionTitle>Allocation</SectionTitle>
+        <SectionHead className="pt-0">
           <Card className="flex flex-col gap-4 p-4">
-            <AllocationChart slices={buckets} />
+            <AllocationMeter slices={buckets} target={targetSlices} />
           </Card>
         </SectionHead>
       </Section>
 
       <Section>
-        <SectionTitle>Suggestion</SectionTitle>
+        <SectionTitle>Rebalance</SectionTitle>
         <SectionHead className="flex flex-col gap-4 pt-0">
-            {insights.map((line) => (
-              <p key={line} className="text-sm leading-5 text-muted-foreground">
-                {line}
-              </p>
-            ))}
-            {/* The actions are the highlight — the observations above are context. */}
-            <Card className="flex flex-col gap-3 p-4">
+          <div className="flex items-center justify-between gap-3">
+            <span className="flex items-center gap-2 text-sm text-muted-foreground">
               {actions.length > 0 ? (
-                <div className="flex flex-col gap-3">
-                  {actions.map(({ bucket, current, target, delta }) => (
-                    <AmountRow
-                      key={bucket}
-                      label={bucket}
-                      value={
-                        <span className="flex flex-row items-baseline gap-3">
-                          <span className="text-muted-foreground">
-                            {current.toFixed(0)}% → {target}%
-                          </span>
-                          <span className={delta > 0 ? "text-danger" : "text-success"}>
-                            {delta > 0 ? "trim" : "add"} {Math.abs(delta).toFixed(0)}pt
-                          </span>
-                        </span>
-                      }
-                    />
-                  ))}
-                </div>
+                <>
+                  <ArrowDownUp size={16} className="text-accent" aria-hidden />
+                  {actions.length} moves to {activeProfile.label}
+                </>
               ) : (
-                <p className="text-sm text-muted-foreground">
-                  Every bucket is within 5 points of the {activeProfile.label.toLowerCase()} target.
-                </p>
+                <>
+                  <Check size={16} className="text-success" aria-hidden />
+                  On target
+                </>
               )}
-              <p className="text-xs text-muted-foreground">
-                Targets follow the {activeProfile.label.toLowerCase()} profile (level {level}/10). Balances and
-                allocation only, no external model.
-              </p>
+            </span>
+            <UIButton title="Swap" icon={<ArrowDownUp size={16} />} variant="outline" onPress={onSwap} />
+          </div>
+          {actions.length > 0 && (
+            <Card className="overflow-hidden p-0">
+              {actions.map(({ bucket, current, target, delta }) => (
+                <ListRow
+                  key={bucket}
+                  onPress={() => rebalanceSwap(bucket)}
+                  accessibilityLabel={`Swap to rebalance ${bucket}: ${current.toFixed(0)}% to ${target}%`}
+                >
+                  <span className="h-2 w-2 shrink-0 rounded-sm" style={{ backgroundColor: BUCKET_FILL[bucket] }} />
+                  <span className="min-w-0 flex-1 truncate text-sm text-foreground">{bucket}</span>
+                  <span className="shrink-0 font-sans text-xs tabular-nums text-muted-foreground">
+                    {current.toFixed(0)}% <span className="text-label">→</span> {target}%
+                  </span>
+                  <span className={`shrink-0 rounded-md px-2 py-1 text-xs ${delta > 0 ? "bg-danger/10 text-danger" : "bg-secondary text-success"}`}>
+                    {delta > 0 ? "Trim" : "Add"} {Math.abs(delta).toFixed(0)}pt
+                  </span>
+                </ListRow>
+              ))}
             </Card>
+          )}
         </SectionHead>
       </Section>
 
@@ -589,48 +782,19 @@ export function Insight({
           </div>
         }
       >
-        <div className="flex flex-col">
-          {/* Chart block: horizon chips on top, the plot bleeding past the
-              sheet padding. */}
-          <div className="flex flex-col gap-3 pb-4">
-            <div className="flex flex-row items-center justify-between gap-2">
-              <HorizonTabs value={scenarioHorizon} onChange={setScenarioHorizon} />
-              <span className="font-sans text-xs font-medium" style={{ color: FORECAST_COLOR }}>
-                +{pct(goodReturn)}
-              </span>
+        <div className="flex flex-col gap-4">
+          <Card className="flex flex-col gap-4 p-4">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-sm text-foreground">Your mix</span>
+              <span className="font-sans text-xs text-muted-foreground">target</span>
             </div>
-            <Chart
-              series={scenarioLines}
-              rangeKey={scenarioHorizon}
-              currency={currency}
-              rates={rates}
-              plotClass="h-64 -mx-6"
-              formatValue={(v) => formatAmount(v, currency)}
-            />
-            <div className="flex flex-row items-center justify-between gap-2 text-xs text-muted-foreground">
-              <span className="flex flex-row items-center gap-4">
-                <span className="flex flex-row items-center gap-2">
-                  <span className="h-2 w-2 rounded-sm" style={{ backgroundColor: FORECAST_COLOR }} />
-                  Good case
-                </span>
-                <span className="flex flex-row items-center gap-2">
-                  <span className="h-2 w-2 rounded-sm" style={{ backgroundColor: "var(--color-danger)" }} />
-                  Bad case
-                </span>
-              </span>
-              <span className="font-sans text-danger">−{pct(-badReturn)}</span>
-            </div>
-          </div>
-          {/* Section rail, same convention as the screens: `Section` owns the
-              line, content owns the padding. */}
-          <SheetSection>
-            <Card className="p-4">
-              <AllocationChart slices={targetSlices} label="Target" />
-            </Card>
-            <p className="text-xs text-muted-foreground">
-              A prediction, and market volatility can make it wrong.
+            <AllocationMeter slices={buckets} target={targetSlices} />
+          </Card>
+          {mismatch && (
+            <p className="text-xs leading-5 text-muted-foreground">
+              Holdings preset is {riskPreset}/10, {riskGap} points above this profile.
             </p>
-          </SheetSection>
+          )}
         </div>
       </BottomSheet>
 
@@ -667,35 +831,39 @@ export function Insight({
               ))}
             </div>
             <p className="text-xs text-muted-foreground">
-              Added at the current allocation, growing {pct(activeProfile.annualReturn)} a year from a{" "}
-              {activeProfile.label.toLowerCase()} profile. An assumption, not a forecast.
+              {modelSource === "history"
+                ? `Uses ${pct(model!.annualReturn)} history-implied annual growth assumption.`
+                : `Uses ${model ? pct(model.annualReturn) : "an unavailable"} class-based annual growth assumption.`}
             </p>
             <UIButton title="Done" className="w-full" onPress={() => setProjectionStep("result")} />
           </div>
         ) : (
           <div className="flex flex-col gap-4">
             <HorizonTabs value={projectionHorizon} onChange={setProjectionHorizon} />
-            <Card className="flex flex-col gap-3 p-4">
-              <Chart points={real} rangeKey={projectionHorizon} currency={currency} rates={rates} forecast={scenario} />
-              <div className="flex flex-row gap-4 text-xs text-muted-foreground">
-                <span className="flex flex-row items-center gap-2">
-                  <span className="h-2 w-2 rounded-sm bg-accent" />
-                  Actual
-                </span>
-                <span className="flex flex-row items-center gap-2">
-                  <span className="h-2 w-2 rounded-sm" style={{ backgroundColor: FORECAST_COLOR }} />
-                  Forecast
-                </span>
-              </div>
-            </Card>
-            <div className="flex flex-col gap-1">
-              <span className="text-xs text-muted-foreground">Total Balance</span>
-              <span className="font-sans text-2xl text-foreground">{formatAmount(projectionResult.future, currency)}</span>
+            <div className="-mx-6">
+              <Chart points={real} rangeKey={projectionHorizon} currency={currency} rates={rates} forecast={scenario} forecastBand={scenarioBand} historyLabel="History" plotClass="h-40" />
             </div>
-            <AllocationChart
-              slices={buckets.map((b) => ({ bucket: b.bucket, share: b.share }))}
-              label="Projected mix"
-            />
+            <div className="flex flex-row flex-wrap gap-x-4 gap-y-2 text-xs text-muted-foreground">
+              <span className="flex flex-row items-center gap-2">
+                <span className="h-2 w-2 rounded-sm bg-accent" />
+                History
+              </span>
+              <span className="flex flex-row items-center gap-2">
+                <span className="h-2 w-2 rounded-sm" style={{ backgroundColor: FORECAST_COLOR }} />
+                Forecast · range
+              </span>
+            </div>
+            <div className="flex flex-col gap-1">
+              <span className="text-xs text-muted-foreground">Balance under growth assumption</span>
+              <span className="font-sans text-2xl text-foreground">{model ? formatAmount(projectionResult.future, currency) : "Unavailable"}</span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs text-muted-foreground">{contributionSimulation ? "Monthly contributions included" : "Return evidence incomplete"}</span>
+              <InfoPopover label="About contributions">
+                <p>The line is one illustrative simulation path. Shading is the simulated P10–P90 range. The balance is a separate constant-growth calculation, not the line's final value.</p>
+                <p>Contributions arrive at month end. Fees, taxes, inflation and changing allocations are excluded.</p>
+              </InfoPopover>
+            </div>
           </div>
         )}
       </BottomSheet>

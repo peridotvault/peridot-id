@@ -9,7 +9,8 @@ import { CreateWalletDto } from "../../schemas/wallet/dto/create-wallet.dto";
 import { RotateAuthorityDto, RotateAuthorityResult } from "../../schemas/wallet/dto/rotate.dto";
 import { RotateService } from "../../services/wallet/rotate.service";
 import { SponsoredWithdrawDto, SponsoredWithdrawResult, WithdrawQuoteDto } from "../../schemas/wallet/dto/sponsored-withdraw.dto";
-import { ExecuteQuoteDto, SponsoredExecuteDto } from "../../schemas/wallet/dto/execute.dto";
+import { ExecuteBatchQuoteDto, ExecuteQuoteDto, SponsoredExecuteBatchDto, SponsoredExecuteDto, SwapQuoteDto } from "../../schemas/wallet/dto/execute.dto";
+import { SwapService } from "../../services/wallet/swap.service";
 import { SponsoredWithdrawService, WithdrawQuote } from "../../services/wallet/sponsored-withdraw.service";
 import { WalletService, WalletView } from "../../services/wallet/wallet.service";
 
@@ -21,6 +22,7 @@ export class WalletController {
     private readonly sponsoredWithdrawService: SponsoredWithdrawService,
     private readonly rotateService: RotateService,
     private readonly chains: ChainRegistryService,
+    private readonly swapService: SwapService,
   ) {}
 
   /**
@@ -116,6 +118,67 @@ export class WalletController {
         assertion: dto.assertion as never,
         activation: dto.activation as never,
       },
+      await this.selection(chainRefHeader, chainRefQuery),
+    );
+  }
+
+  @Post("execute-batch")
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @UseGuards(JwtAuthGuard, UserTokenGuard)
+  async executeBatch(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: SponsoredExecuteBatchDto,
+    @Headers(CHAIN_REFERENCE_HEADER) chainRefHeader?: string,
+    @Query(CHAIN_REFERENCE_QUERY) chainRefQuery?: string | string[],
+  ) {
+    if (dto.quoteId) this.swapService.verifyQuote(user.pid, dto.quoteId, dto.calls);
+    return this.sponsoredWithdrawService.executeBatch(
+      user.pid,
+      {
+        calls: dto.calls,
+        nonce: dto.nonce,
+        expiry: dto.expiry,
+        feePolicyVersion: dto.feePolicyVersion,
+        quotedNetworkFeeLamports: dto.quotedNetworkFeeLamports,
+        maxTotalFeeLamports: dto.maxTotalFeeLamports,
+        assertion: dto.assertion as never,
+      },
+      await this.selection(chainRefHeader, chainRefQuery),
+    );
+  }
+
+  @Post("swap/quote")
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
+  @UseGuards(JwtAuthGuard, UserTokenGuard)
+  async swapQuote(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: SwapQuoteDto,
+    @Headers(CHAIN_REFERENCE_HEADER) chainRefHeader?: string,
+    @Query(CHAIN_REFERENCE_QUERY) chainRefQuery?: string | string[],
+  ) {
+    return this.swapService.quote(
+      user.pid,
+      { inputMint: dto.inputMint, outputMint: dto.outputMint, amount: dto.amount, slippageBps: dto.slippageBps },
+      await this.selection(chainRefHeader, chainRefQuery),
+      dto.owner,
+    );
+  }
+
+  @Post("execute-batch/quote")
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
+  @UseGuards(JwtAuthGuard, UserTokenGuard)
+  async executeBatchQuote(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: ExecuteBatchQuoteDto,
+    @Headers(CHAIN_REFERENCE_HEADER) chainRefHeader?: string,
+    @Query(CHAIN_REFERENCE_QUERY) chainRefQuery?: string | string[],
+  ) {
+    return this.sponsoredWithdrawService.quoteExecuteBatch(
+      user.pid,
+      dto.calls,
       await this.selection(chainRefHeader, chainRefQuery),
     );
   }

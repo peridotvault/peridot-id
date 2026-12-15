@@ -1,13 +1,15 @@
 # Cross-Asset Risk Classification and Scoring for PeridotID Insight: A Proposed Quantitative Methodology
 
 **Document type:** Research proposal; IEEE-style technical manuscript  
-**Methodology version:** 0.1 (unvalidated)  
-**Date:** December 5, 2026  
+**Methodology version:** 0.1 (unvalidated); documentation/presentation revision 0.1.1
+
+**Date:** December 5, 2026; updated December 15, 2026
+
 **Scope:** Asset taxonomy, instrument-level risk indicators, and portfolio risk measurement for `/insight` only.
 
 ## Abstract
 
-PeridotID Insight requires a transparent method for comparing cryptocurrency, stablecoin, equity, exchange-traded fund, and tokenized-asset exposures without treating an asset-class label as a risk rating. This manuscript proposes a two-layer taxonomy separating economic exposure from the instrument through which it is held. Historical expected shortfall at 95% confidence, computed from seven-calendar-day simple returns, supplies the primary market-risk measure. Executable exit costs characterize liquidity, while documented structural evidence supplies non-compensatory risk floors. Supporting diagnostics include volatility, maximum drawdown, Amihud illiquidity, peg deviations, reserve coverage, and token-to-underlying tracking error. Proposed fixed thresholds map market and liquidity measures to integer scores from 1 to 10 and five descriptive levels; the highest component determines the instrument indicator. These thresholds, evidence-to-floor mappings, and aggregation rule are research hypotheses rather than conclusions established by the cited literature. Portfolio market risk is estimated from aligned joint returns, with separate treatment of liquidity, common dependencies, and unassessed exposures. A reproducibility and empirical evaluation protocol addresses overlapping returns, asynchronous markets, historical coverage, survivorship, and lookahead bias. No empirical dataset has been assembled or evaluated for this proposal; no calibrated parameters, asset ratings, experimental results, or predictive performance are claimed.
+PeridotID Insight requires a transparent method for comparing cryptocurrency, stablecoin, equity, exchange-traded fund, and tokenized-asset exposures without treating an asset-class label as a risk rating. This manuscript proposes a two-layer taxonomy separating economic exposure from the instrument through which it is held. Historical expected shortfall at 95% confidence, computed from seven-calendar-day simple returns, supplies the primary market-risk measure. Executable exit costs characterize liquidity, while documented structural evidence supplies non-compensatory risk floors. Supporting diagnostics include volatility, maximum drawdown, Amihud illiquidity, peg deviations, reserve coverage, and token-to-underlying tracking error. Proposed fixed thresholds map market and liquidity measures to integer scores from 1 to 10 and five descriptive levels; the highest component determines the instrument indicator. These thresholds, evidence-to-floor mappings, and aggregation rule are research hypotheses rather than conclusions established by the cited literature. Portfolio market risk is estimated from aligned joint returns, with separate treatment of liquidity, common dependencies, and unassessed exposures. A reproducibility and empirical evaluation protocol addresses overlapping returns, asynchronous markets, historical coverage, survivorship, and lookahead bias. The ES/liquidity/structural scoring proposal has not been empirically calibrated or validated. An accompanying historical holding-period benchmark snapshot is now available for exploratory UI comparison; it does not validate the proposed scores, thresholds, structural floors, or predictive performance.
 
 **Index Terms—** Cross-asset risk, expected shortfall, cryptocurrency, tokenized equity, stablecoins, liquidity, risk taxonomy, portfolio covariance, reproducibility.
 
@@ -62,6 +64,25 @@ Each registry entry must distinguish an `exposureId` from an `instrumentId`. Exp
 A tokenized equity inherits its **equity size classification from the underlying company**, never from on-chain token capitalization. Token supply value remains an instrument-scale statistic. ETF assets under management (AUM) are not the market capitalization of a company and must not be substituted for constituent capitalization. Wrapped and bridged assets retain the underlying exposure identity while receiving distinct instrument records.
 
 The xStocks issuer documentation describes tracker certificates and distinguishes economic exposure from shareholder rights [12]. This is an issuer description, not independent verification of backing or enforceability. Product-specific terms, reserve evidence, and applicable redemption restrictions must be checked for each instrument and observation date.
+
+**Taxonomy clarification, December 15, 2026:** “Leveraged / inverse ETF” is a
+product/strategy category, not an underlying economic asset class. ETF identifies
+the fund wrapper; leverage multiple, direction and daily reset identify payoff
+features. TQQQ (ProShares UltraPro QQQ) targets +3 times the Nasdaq-100's daily
+performance before fees/expenses [23]; SQQQ (ProShares UltraPro Short QQQ)
+targets -3 times its daily performance [24]. Both reference equity-index exposure;
+one is leveraged long and the other leveraged inverse. These are issuer-stated
+objectives, not guaranteed returns or evidence that either must lose over every
+long holding period.
+
+The prototype currently retains a `leveraged` grouping alongside exposure/size
+categories for guarding unsupported simulation. That grouping must not be read
+as a new asset class or proof of a universal 10/10 rating. The mixed UI taxonomy
+is an implementation limitation: exposure, wrapper, direction, leverage and
+reset frequency are separate dimensions in the proposed registry. Verified
+issuer examples do not imply those funds, or tokenized versions, are registered
+or available in PeridotID. Classification must also distinguish an ETF share
+from a token claiming exposure to it.
 
 ### B. Measurable subclasses
 
@@ -248,6 +269,45 @@ Levels $\ell=1,2,3,4,5$ mean Very Low, Low, Moderate, High, and Very High, respe
 
 An illustrative component tuple $(R_M,R_L,R_S)=(2,6,7)$ yields score 7 and High. This is a mathematical example, not an asset rating. Keep the component vector, raw metrics, dominant driver, history windows, methodology version, status, and evidence visible. Two assets with the same integer score may have substantially different risks. If any required component is missing, return `Unrated` with a null final score and level, not a maximum over the available subset. A complete but proxy-based or short-history assessment remains `Provisional`; all version 0.1 indicators remain experimental regardless of data status.
 
+### C. Presentation, international comparators, and accessibility — update 2026-12-15
+
+The reviewed PRIIPs technical standard uses a **1–7** summary risk indicator,
+with its own market/credit methodology and presentation rules [13]. It is a
+regional regulatory comparator, not a universal cross-asset 1–10 rating. The
+PeridotID 1–10 cutoffs must not be called an international standard, translated
+linearly into a PRIIPs class, or presented as regulatory compliance. These
+references do not validate class-level presets based solely on capitalization.
+
+Keep the five bands already defined by Equation (10); presentation does not
+change the scoring thresholds or the treatment of missing evidence:
+
+| Internal score | Visible level | Product UI color | Wallet token |
+| --- | --- | --- | --- |
+| 1–2 | Very Low | Green | `success` |
+| 3–4 | Low | Green | `success` |
+| 5–6 | Moderate | Yellow | `risk-moderate` |
+| 7–8 | High | Orange | `risk-high` |
+| 9–10 | Very High | Red | `danger` |
+| Missing/invalid | Unrated | Neutral gray | `muted-foreground` |
+
+This palette is a **PeridotID display convention**, not an internationally
+prescribed color mapping for a ten-point financial score. Green means a lower
+internal band, not safety, principal protection or absence of failure risk.
+No color or low band can fill in a missing required risk component.
+
+WCAG 2.2 SC 1.4.1 requires that color not be the sole means of conveying
+information [14]. Every colored indicator therefore retains its number and
+visible level text, including a neutral Unrated label. Normal text targets a
+minimum 4.5:1 contrast on the actual dark surfaces [15]. The current palette is
+`#87e08b`, `#e8c04d`, `#f5a65b`, and `#ff5f57`; these are design choices, not
+financial calibrations. Keep CSS and theme tokens synchronized.
+
+Sort catalog rows by ascending **internal preset score**, then by display label
+for tied scores. Keep unclassified rows last, without manufacturing a score.
+The catalog's presets remain separate from an instrument assessment satisfying
+all components of Equation (10). Use the same presentation helper in the table,
+class drawer and portfolio's internal-preset summary to prevent band drift.
+
 ## VII. Portfolio-Level Risk Assessment
 
 Let $w_i\ge0$ denote current USD value weights for a fully priced, long-only portfolio, with $\sum_i w_i=1$. On common valid seven-day endpoints,
@@ -340,6 +400,108 @@ The scope is unlevered holdings and clearly understood fund/instrument exposures
 
 This proposal defines an auditable research design for PeridotID Insight's cross-asset classification and risk indicators. It separates economic exposure from holding instruments, applies a common seven-calendar-day market-loss horizon, preserves liquidity and structural constraints, and reserves Unrated status for insufficient evidence. Established literature supports the measurement concepts; the ten-point thresholds, five levels, data gates, and maximum aggregation remain unvalidated hypotheses. The next research milestone is a reproducible point-in-time dataset and preregistered out-of-sample evaluation, not publication of purportedly validated asset ratings.
 
+## Implementation and evidence update — December 15, 2026
+
+The deployed-in-source catalog is currently a class-based planning/evidence
+interface, not an implementation of the complete instrument-assessment pipeline
+proposed above. Its 1–10 preset numbers are unvalidated product policy. Unknown
+company capitalization, missing instrument metadata or absent return evidence
+must remain visible as distinct gaps.
+
+Research and dataset details are recorded in the companion
+[holding-period evidence report](horizon-dependent-returns.md), including the
+committed CSV, hash, generator, proxy definitions and tests. The NYU Stern
+snapshot [16] covers 54 complete annual observations per benchmark, 1972–2025.
+The UI computes separate overlapping 1/3/5/10-year windows rather than applying
+one optimistic CAGR to every horizon. Those historical frequencies are not
+future loss probabilities. The index proxies are not individual-stock forecasts.
+
+The review incorporates Erb and Harvey's gold research [17], Bessembinder's
+individual-equity research [18], the crypto survivorship/delisting study [19],
+and primary SEC and BIS evidence on leveraged funds, bankruptcy and stablecoins
+[20]–[22]. These sources support distinguishing holding-period distributions,
+permanent loss and instrument mechanisms; they do not provide universal returns
+or 1–10 scores for each capitalization tier.
+
+Unsupported crypto return presets have been removed; matching point-in-time,
+delisting-adjusted cohorts remain unavailable. Leveraged/inverse funds are
+separated from broad ETFs. The synthetic benchmark-proxy simulation excludes
+exact-zero failures; a separate -100% zero-recovery stress for an affected
+position is shown without inventing event probabilities. For tokenized gold,
+that stress concerns custody/issuer failure, not a claim that physical gold's
+market price necessarily falls to zero.
+
+**History-implied fallback, December 15, 2026:** When a held class lacks a
+supported benchmark, that class uses its own holdings' backcast series:
+annualized drift and volatility from daily log returns over the fetched price
+window (up to 365 days, minimum 30 daily returns), shown as "history-implied"
+and not as a class benchmark. The simulation resolves parameters per asset
+class (benchmark where loaded, history-implied otherwise), weights class
+expected returns by allocation, and takes portfolio volatility from the whole
+backcast series; the arithmetic annual return conversion preserves the mean log
+drift instead of double-subtracting variance. It is a recent-history
+extrapolation, not a forecast; recency and survivorship bias apply and no
+class-level return parameter is supplied. History-implied classes contribute
+their observed volatility only (capped at 150%/yr) with **zero median log drift**
+— a short observed window is not extrapolated into permanent growth or decline.
+Benchmark-supported classes keep their benchmark drift, and the portfolio
+annual return is rebuilt from the allocation-weighted log drift so simulator
+volatility drag is not double-counted.
+
+**Monthly class proxies, December 15, 2026:** `cryptoLarge` and `cryptoEtf`
+use an equal-weight monthly-rebalanced basket of 26 major crypto assets
+(Yahoo Finance monthly closes, 2014-10 to 2026-11; constituents enter as data
+starts, faded assets included, delisted coins still excluded) as a limited
+proxy; CMC20 itself has only about one year of data. `cryptoMid`, `cryptoSmall`
+and `cryptoMicro` use pooled individual-coin monthly windows from current
+cap-band samples (CoinGecko Pro, 2013-2026; faded/failed assets curated, no
+delisting-completed cohort). `equityMid` uses IJH adjusted close (S&P MidCap
+400 ETF, 2000-06 to 2026-11) and `leveraged` uses an equal-weight
+monthly-rebalanced basket of TQQQ/SQQQ/UPRO/SPXU (2010-03 to 2026-11, kept out
+of the simulation). The catalog is seeded into `asset_class_research`,
+`asset_class_horizons` and `asset_classifications` and served by
+`GET /v1/insight/classification` (Research v1). Details and limits are in the
+companion [holding-period report](horizon-dependent-returns.md).
+
+**Crypto index ETFs, December 15, 2026:** Crypto index tokens such as CMC20
+(CoinMarketCap 20 Index) are classified in a separate `Crypto ETFs` bucket and
+`cryptoEtf` class, not in equity ETFs. The wrapper is a fund over crypto
+exposure; the taxonomy still separates exposure from wrapper (§II.A). No
+crypto class benchmark is loaded; simulation uses the holding's own price
+history as above.
+
+**Explore metadata integration, December 15, 2026:** The wallet now has a
+read-only Explore catalog using CoinGecko's market, category, search and coin
+metadata endpoints [25]. Verified category identifiers at this date are
+`xstocks-ecosystem`, `tokenized-stock`, and
+`tokenized-exchange-traded-funds-etfs`. Category membership is provider metadata,
+not proof of eligibility, reserves, legal enforceability or a risk rating.
+CoinGecko's token market capitalization must not become the underlying company's
+capitalization in the size taxonomy above. Current market changes are not a
+user's PnL and cannot calibrate the paper's long-horizon loss distributions.
+
+The xStocks public asset metadata endpoint exposes instrument identifiers,
+underlying references and per-chain deployments [26]. For a CoinGecko xStocks
+entry, issuer enrichment requires a matching CoinGecko ID or matching contract
+on the same mapped chain; ticker similarity alone is insufficient. Solana
+addresses remain case-sensitive. Missing/mismatched issuer metadata stays
+unverified, without preventing the provider's catalog entry from being visible.
+The official public endpoint was successfully read without a key at verification
+time; no issuance, redemption, RFQ or trading integration is implemented.
+Displayed issuer matches are metadata matches, not independent collateral audits.
+The FAQ's tracker-certificate and shareholder-rights distinctions still apply [12].
+
+Catalog pages are cached and loaded on demand, not an import of every CoinGecko
+endpoint or a copy of its entire database. Gainers/losers rank only the loaded
+subset by 24h price change, explicitly labeled; no global ranking or personal
+profit claim is made. Details: [Explore implementation](../EXPLORE.md).
+
+Maintenance rule: update this canonical manuscript in the same task whenever
+Insight research, benchmarks, risk bands or classification methodology change.
+Include dated primary references, evidence limitations and implementation
+status; supporting reports must not silently replace the canonical update.
+This is change-driven maintenance, not automatic monitoring of new publications.
+
 ## References
 
 [1] P. Artzner, F. Delbaen, J.-M. Eber, and D. Heath, “Coherent measures of risk,” *Mathematical Finance*, vol. 9, no. 3, pp. 203–228, 1999, doi: [10.1111/1467-9965.00068](https://doi.org/10.1111/1467-9965.00068). [Publisher record](https://onlinelibrary.wiley.com/doi/10.1111/1467-9965.00068).
@@ -365,3 +527,34 @@ This proposal defines an auditable research design for PeridotID Insight's cross
 [11] T. Fissler and J. F. Ziegel, “Higher order elicitability and Osband’s principle,” *The Annals of Statistics*, vol. 44, no. 4, pp. 1680–1707, 2016, doi: [10.1214/16-AOS1439](https://doi.org/10.1214/16-AOS1439). [Author-deposited manuscript and journal metadata](https://arxiv.org/abs/1503.08123). [Authors' correction supplement](https://arxiv.org/abs/1901.08826).
 
 [12] xStocks, “Frequently asked questions,” *xStocks Docs*, n.d. [Online]. Available: [Official issuer documentation](https://docs.xstocks.fi/docs/frequently-asked-questions). Accessed: Dec. 5, 2026. Mutable issuer disclosure; not independent reserve assurance. No DOI stated.
+
+
+[13] European Commission, “Commission Delegated Regulation (EU) 2017/653,” consolidated text dated January 1, 2023, Article 3 and Annexes II–III. [Official consolidated text](https://eur-lex.europa.eu/eli/reg_del/2017/653/2023-01-01/eng). Accessed December 15, 2026. Comparator only; no claim of current compliance or exhaustive legal review.
+
+[14] W3C WAI, “Understanding WCAG 2.2 SC 1.4.1: Use of Color.” [Official guidance](https://www.w3.org/WAI/WCAG22/Understanding/use-of-color.html). Accessed December 15, 2026.
+
+[15] W3C WAI, “Understanding WCAG 2.2 SC 1.4.3: Contrast (Minimum).” [Official guidance](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html). Accessed December 15, 2026.
+
+[16] A. Damodaran, “Historical Returns on Stocks, Bonds and Bills,” NYU Stern, January 2026 update. [Original dataset](https://pages.stern.nyu.edu/~adamodar/New_Home_Page/datafile/histretSP.html). Retrieved December 15, 2026; actual rows through 2025 despite the older page heading. Companion report documents our derived statistics and sample restrictions.
+
+[17] C. B. Erb and C. R. Harvey, “The Golden Dilemma,” Financial Analysts Journal, vol. 69, no. 4, 2013; NBER WP 18706. [Working-paper DOI](https://doi.org/10.3386/w18706), [published paper, author-hosted](https://people.duke.edu/~charvey/Research/Published_Papers/P113_The_golden_dilemma.pdf). Reviewed December 15, 2026.
+
+[18] H. Bessembinder, “Do stocks outperform Treasury bills?” Journal of Financial Economics, 2018. [Author's university research page and data](https://wpcarey.asu.edu/department-finance/faculty-research/do-stocks-outperform-treasury-bills). Reviewed December 15, 2026.
+
+[19] M. Ammann, L. Liebi, T. Burdorf and S. Stöckl, “Survivorship and Delisting Bias in Cryptocurrency Markets,” working paper. [Author's paper page](https://www.sebastianstoeckl.com/publications/wp2022_liebi_survivorship/). Reviewed December 15, 2026; working-paper status retained.
+
+[20] SEC/FINRA, “Leveraged and Inverse ETFs: Specialized Products with Extra Risks for Buy-and-Hold Investors,” August 18, 2009. [Primary investor alert](https://www.sec.gov/files/investor/pubs/leveragedetfs-alert.htm). Reviewed December 15, 2026.
+
+[21] SEC, “Corporate Bankruptcy.” [Primary investor guide](https://www.sec.gov/files/investor/pubs/bankrupt.htm). Reviewed December 15, 2026.
+
+[22] A. Kosse, M. Glowka, I. Mattei and T. Rice, “Will the real stablecoin please stand up?” BIS Papers 141, November 2023. [Original study](https://www.bis.org/publications/paper-141-will-real-stablecoin-please-stand-up). Reviewed December 15, 2026. Complements the existing stablecoin references; not a source for preset 1–10 ratings.
+
+
+[23] ProShares, “TQQQ — UltraPro QQQ,” issuer fund page, investment objective and daily-target disclosure. [Official fund page](https://www.proshares.com/our-etfs/leveraged-and-inverse/tqqq). Verified December 15, 2026. +3x daily Nasdaq-100 objective before fees/expenses; not a multi-year performance guarantee.
+
+[24] ProShares, “SQQQ — UltraPro Short QQQ,” issuer fund page, investment objective and daily-target disclosure. [Official fund page](https://www.proshares.com/our-etfs/leveraged-and-inverse/sqqq). Verified December 15, 2026. -3x daily Nasdaq-100 objective before fees/expenses; not a multi-year performance guarantee.
+
+
+[25] CoinGecko, “Coins List with Market Data,” “Coin Data by ID,” and “Search Queries,” official API documentation. [Market pages](https://docs.coingecko.com/reference/coins-markets), [asset metadata](https://docs.coingecko.com/reference/coins-id), [search](https://docs.coingecko.com/reference/search-data). Reviewed December 15, 2026; category IDs additionally verified via the live public `/coins/categories/list` API and an xStocks market request. This is market-data metadata, not an independent asset taxonomy or rating.
+
+[26] xStocks, “Assets,” public API v2 and developer documentation. [API contract](https://docs.xstocks.fi/apis/openapi/assets), [integrator guide](https://docs.xstocks.fi/developers). Reviewed and public read verified December 15, 2026. Underlying identifiers and deployment metadata are issuer statements, not independently verified reserves.

@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { contractOf, historyAsset, shortMint, type Coin } from "../../feat/chain/utils/coins";
+import { useEffect, useRef, useState } from "react";
+import { coinSlug, contractOf, historyAsset, shortMint, SOL_COIN_KEY, type Coin } from "../../feat/chain/utils/coins";
+import { BuyDrawer } from "../../feat/chain/components/BuyDrawer";
+import { SOL_MINT } from "../../shared/data/swap";
 import { CoinIcon, HoldingRow } from "../../feat/chain/components/CoinHoldings";
 import { useCopyAddress } from "../../feat/chain/hooks/useCopyAddress";
 import { PushHeader } from "../../shared/components/ui/PushHeader";
@@ -8,21 +10,27 @@ import { DetailRow } from "../../shared/components/ui/DetailRow";
 import { Pressable } from "../../shared/components/ui/Pressable";
 import { Sparkline } from "../../shared/components/ui/Sparkline";
 import { ActionTile } from "../../shared/components/ui/ActionTile";
-import { BottomSheet } from "../../shared/components/ui/BottomSheet";
 import { UIButton } from "../../shared/components/ui/UIButton";
+import { BottomSheet } from "../../shared/components/ui/BottomSheet";
 import { usePeridot } from "../../shared/app/AppContext";
+import { API_BASE_URL } from "../../shared/app/config";
+import { getCachedChains, refreshRegistryChains } from "../../shared/data/selectedChains";
 import { useCoinHistory } from "../../feat/chain/hooks/useCoinHistory";
 import { HistoryDetail, HistoryRow } from "../../feat/chain/components/CoinHistoryRows";
 import type { HistoryLine } from "../../feat/chain/utils/coinHistory";
-import { averageEntry } from "../../feat/chain/utils/costBasis";
 import type { LinkedWallet } from "@peridotvault/pid-types";
 import { cachedRead, peekCached } from "../../shared/data/apiCache";
 import { SendDrawer } from "../../feat/chain/components/SendDrawer";
 import { ListRow } from "../../shared/components/ui/ListRow";
 import { StackedLogo } from "../../feat/chain/components/CoinHoldings";
 import { buildSendProviders, sendCandidatesFor, type SendProvider, type SendToken } from "../../feat/chain/utils/sendProviders";
-import { fmtDay } from "../../shared/data/format";
-import { ArrowDownLeft, ArrowUpRight, Check, ChevronRight, Copy, Share } from "../../shared/components/icons";
+import { ArrowDownLeft, ArrowUpRight, Check, ChevronDown, ChevronRight, Copy, Link2 } from "../../shared/components/icons";
+import { coinPath } from "../../shared/app/routes";
+import { toast } from "../../shared/components/ui/Toast";
+import { play } from "../../shared/sfx/player";
+import { Popover } from "@peridotvault/pid-ui";
+import { exploreDetail, exploreNetworkLabel, NETWORK_PRIORITY } from "../../shared/data/explore";
+import type { Chain, ExploreDetail } from "@peridotvault/pid-types";
 import {
   formatAmount,
   formatCompact,
@@ -59,6 +67,7 @@ export function CoinDetail({
   goSend,
   goReceive,
   goHistory,
+  heldCoins = [],
 }: {
   coin: Coin;
   onDone: () => void;
@@ -66,9 +75,38 @@ export function CoinDetail({
   goReceive: () => void;
   /** Opens the full History screen (this block previews the five newest). */
   goHistory: () => void;
+  heldCoins?: Coin[];
 }) {
   const [currency] = useState<Currency>(getCurrency);
   const [rates, setRates] = useState<Rates | null>(null);
+  // Explore-only tokens carry no onchain key: their metadata (all-chain
+  // contracts, instrument type) comes from the CoinGecko detail endpoint.
+  const exploreId = coin.key.startsWith("explore:") ? coin.key.slice("explore:".length) : null;
+  const [marketDetail, setMarketDetail] = useState<ExploreDetail | null>(null);
+  const [chainLogos, setChainLogos] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (exploreId === null) { setMarketDetail(null); return; }
+    let alive = true;
+    exploreDetail(exploreId).then((detail) => { if (alive) setMarketDetail(detail); }).catch(() => {});
+    return () => { alive = false; };
+  }, [exploreId]);
+  useEffect(() => {
+    if (exploreId === null) return;
+    let alive = true;
+    const collect = (rows: Chain[]) => {
+      const logos: Record<string, string> = {};
+      for (const [network, target] of Object.entries(NETWORK_CHAIN_REF)) {
+        const matches = rows.filter((row) => row.namespace === target.namespace && (!target.reference || row.reference === target.reference));
+        const row = matches.find((r) => !r.isTestnet && r.logoUrl) ?? matches.find((r) => r.logoUrl);
+        if (row?.logoUrl) logos[network] = row.logoUrl;
+      }
+      return logos;
+    };
+    const cached = getCachedChains();
+    if (cached) setChainLogos(collect(cached));
+    refreshRegistryChains(API_BASE_URL).then((rows) => { if (alive) setChainLogos(collect(rows)); }).catch(() => {});
+    return () => { alive = false; };
+  }, [exploreId]);
   // Non-fatal: without rates the page shows token amounts and em-dashes.
   useEffect(() => {
     getRates().then(setRates).catch(() => setRates(null));
@@ -91,6 +129,7 @@ export function CoinDetail({
 
   const price = coin.priceUsd === undefined ? null : priceInCurrency(coin.priceUsd, currency, rates);
   const value = price === null ? null : price * (Number(coin.raw) / 10 ** coin.decimals);
+  const hasBalance = coin.holdings.length > 0 && Number(coin.raw) > 0;
 
   // The selected range's move: last point against the first of the same series.
   const first = series?.[0]?.value;
@@ -104,36 +143,8 @@ export function CoinDetail({
   // transfer. Receipt prices are not execution costs. The feed is shared with
   // the full History screen; this block previews its five newest rows.
   const { peridot } = usePeridot();
-  const { lines: historyLines, transfers, buys, busy: historyBusy, error: historyError } = useCoinHistory(peridot, coin);
+  const { lines: historyLines, busy: historyBusy, error: historyError } = useCoinHistory(peridot, coin);
   const [detail, setDetail] = useState<HistoryLine | null>(null);
-
-  // Average entry price: each buy valued by the token's own daily history at
-  // the time it happened (365 days back, cached in IndexedDB).
-  const [entryUsd, setEntryUsd] = useState<number | null>(null);
-  useEffect(() => {
-    if (id === null || buys.length === 0) {
-      setEntryUsd(null);
-      // The card shows "—" for entry/PnL; name the missing half so a blank
-      // reading is one console line away from its cause, not a guess.
-      console.warn("[pnl] no basis for", coin.key, id === null ? "no price history id" : "no recorded buy");
-      return;
-    }
-    let alive = true;
-    const take = (points: [number, number][] | null) => {
-      if (!alive) return;
-      if (points === null || points.length === 0) console.warn("[pnl] no price history for", id);
-      setEntryUsd(points === null || points.length === 0 ? null : averageEntry(buys, points));
-    };
-    const cached = peekHistory(id, "1Y");
-    if (cached !== null) take(cached);
-    getPriceHistory(id, "1Y").then((points) => take(points));
-    return () => {
-      alive = false;
-    };
-  }, [id, buys]);
-
-  // Share opens the card preview; the PNG is drawn by drawShareCard below.
-  const [shareOpen, setShareOpen] = useState(false);
 
   // Send: the same drawer the /send page opens, for this coin only. A coin held
   // in more than one provider/chain asks which leg first.
@@ -172,32 +183,17 @@ export function CoinDetail({
     setSendPicked(candidate);
     setSendOpen(true);
   };
-  // The card needs the token logo, the lockup and the font faces. Fetch them
-  // with the screen, so tapping Share paints on the first frame.
-  useEffect(() => {
-    void loadImage("/logo/logo-text.svg");
-    void loadImage(coin.image);
-    void document.fonts.ready;
-  }, [coin.image]);
 
-  // Headline is the holding's move against its average entry; Entry/Current
-  // are the per-token prices behind it.
-  const entryPrice = entryUsd === null ? null : priceInCurrency(entryUsd, currency, rates);
-  const pnlPct =
-    entryUsd === null || entryUsd <= 0 || coin.priceUsd === undefined
-      ? null
-      : ((coin.priceUsd - entryUsd) / entryUsd) * 100;
-  const shareData: ShareCardData = {
-    name: coin.name,
-    symbol: coin.symbol,
-    image: coin.image,
-    pctText: pnlPct === null ? "—" : `${pnlPct >= 0 ? "+" : ""}${formatFixed(pnlPct, 2)}%`,
-    entryText: entryPrice === null ? "—" : formatAmount(entryPrice, currency),
-    currentText: price === null ? "—" : formatAmount(price, currency),
-    dateLabel: fmtDay(Date.now()),
-    up: pnlPct === null ? null : pnlPct >= 0,
-    points: series ?? [],
-    marks: transfers.map((t) => ({ t: t.at, buy: t.direction === "in" })),
+  // Share copies this token's detail URL on PeridotID.
+  const copyTokenLink = async () => {
+    const url = `${window.location.origin}${coinPath(coinSlug(coin.key))}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      play("copied");
+      toast.success("Link copied", { duration: 2000 });
+    } catch {
+      /* clipboard unavailable */
+    }
   };
 
   // Reference rows: what the wallet can state about the token itself, the
@@ -206,6 +202,18 @@ export function CoinDetail({
   // Contract from the CoinGecko market record (same feed that prices the row);
   // the coin key is the fallback. Natives have none, so the row hides.
   const contract = coin.market?.address ?? contractOf(coin.key);
+  const contracts = [...(marketDetail?.contracts ?? [])].sort((a, b) => {
+    const rank = (network: string) => {
+      const i = NETWORK_PRIORITY.indexOf(network);
+      return i === -1 ? NETWORK_PRIORITY.length : i;
+    };
+    return rank(a.network) - rank(b.network) || exploreNetworkLabel(a.network).localeCompare(exploreNetworkLabel(b.network));
+  });
+
+  const [buyOpen, setBuyOpen] = useState(false);
+  const solanaMint = contracts.find((c) => c.network === "solana")?.address
+    ?? contractOf(coin.key)
+    ?? (coin.key === SOL_COIN_KEY ? SOL_MINT : null);
   const { copy, isCopied } = useCopyAddress();
   const m = coin.market;
   const toDisplay = (usd: number) => priceInCurrency(usd, currency, rates);
@@ -226,7 +234,7 @@ export function CoinDetail({
   const filled = marketRows.filter((row): row is [string, string] => row[1] !== null);
 
   return (
-    <div className="flex flex-col">
+    <div className="flex flex-1 flex-col">
       <Section className="border-t-0">
         <SectionHead className="pt-0 pb-0">
           <PushHeader
@@ -264,15 +272,15 @@ export function CoinDetail({
             rates={rates}
             plotClass="h-52 -mx-6"
           />
-          <div className="grid grid-cols-3 gap-2">
-            <ActionTile icon={ArrowUpRight} label="Send" onPress={openSend} />
+          <div className={`grid gap-2 ${hasBalance ? "grid-cols-3" : "grid-cols-2"}`}>
+            {hasBalance && <ActionTile icon={ArrowUpRight} label="Send" onPress={openSend} />}
             <ActionTile icon={ArrowDownLeft} label="Receive" onPress={goReceive} />
-            <ActionTile icon={Share} label="Share" onPress={() => setShareOpen(true)} />
+            <ActionTile icon={Link2} label="Copy link" onPress={() => void copyTokenLink()} />
           </div>
         </SectionHead>
       </Section>
 
-      <Section>
+      {hasBalance && <Section>
         <SectionTitle>Your Balance</SectionTitle>
         <SectionHead className="flex flex-col gap-3 pt-0">
 
@@ -314,14 +322,17 @@ export function CoinDetail({
             ))}
           </div>
         </SectionHead>
-      </Section>
+      </Section>}
 
-      <Section>
+      {(hasBalance || filled.length > 0 || contracts.length > 0) && <Section>
         <SectionTitle>Token details</SectionTitle>
         <div className="flex flex-col pb-2">
           {/* Native coins have no contract, so the row is absent — never a
               "No contract" placeholder. */}
-          {contract !== null && (
+          {!hasBalance && contracts.length > 0 && (
+            <DetailRow label="Contracts" value={<ContractCell contracts={contracts} chainLogos={chainLogos} />} />
+          )}
+          {hasBalance && contract !== null && (
             <DetailRow
               label="Contract address"
               value={
@@ -340,48 +351,67 @@ export function CoinDetail({
               }
             />
           )}
-          <DetailRow label="Token standard" value={contract === null ? "Native coin" : coin.key.startsWith("solana:") ? "SPL token" : "ERC-20"} />
-          <DetailRow label="Token decimals" value={coin.decimals} />
+          {hasBalance && <DetailRow label="Token standard" value={contract === null ? "Native coin" : coin.key.startsWith("solana:") ? "SPL token" : "ERC-20"} />}
+          {hasBalance && <DetailRow label="Token decimals" value={coin.decimals} />}
           {/* Market rows ride along: they describe the same token, and a second
               section only repeated the heading. */}
           {filled.map(([label, rowValue]) => (
             <DetailRow key={label} label={label} value={rowValue} />
           ))}
         </div>
-      </Section>
+      </Section>}
 
-      <Section>
-        <SectionTitle>
-          {historyLines.length > 0 ? (
-            <Pressable onPress={goHistory} accessibilityLabel="Show all history">
-              <span className="flex items-center gap-1">
-                History
-                <ChevronRight size={18} className="text-muted-foreground" />
-              </span>
-            </Pressable>
-          ) : (
-            "History"
+      {(historyBusy || historyError !== null || historyLines.length > 0) && (
+        <Section>
+          <SectionTitle>
+            {historyLines.length > 0 ? (
+              <Pressable onPress={goHistory} accessibilityLabel="Show all history">
+                <span className="flex items-center gap-1">
+                  History
+                  <ChevronRight size={18} className="text-muted-foreground" />
+                </span>
+              </Pressable>
+            ) : (
+              "History"
+            )}
+          </SectionTitle>
+          {historyError !== null && (
+            <p role="alert" className="px-6 pb-3 text-xs text-danger">{historyError}</p>
           )}
-        </SectionTitle>
-        {historyError !== null && (
-          <p role="alert" className="px-6 pb-3 text-xs text-danger">{historyError}</p>
-        )}
-        {historyBusy && historyLines.length === 0 ? (
-          <p role="status" className="px-6 pb-3 text-xs text-muted-foreground">Loading…</p>
-        ) : historyLines.length === 0 ? (
-          <p className="px-6 pb-3 text-xs text-muted-foreground">No trades or transfers for this token yet.</p>
-        ) : (
-          <div className="flex flex-col pb-2">
-            {historyLines.slice(0, 5).map((line) => (
-              <HistoryRow key={line.id} line={line} onOpen={setDetail} />
-            ))}
-          </div>
-        )}
-      </Section>
+          {historyBusy && historyLines.length === 0 ? (
+            <p role="status" className="px-6 pb-3 text-xs text-muted-foreground">Loading…</p>
+          ) : historyLines.length > 0 ? (
+            <div className="flex flex-col pb-2">
+              {historyLines.slice(0, 5).map((line) => (
+                <HistoryRow key={line.id} line={line} onOpen={setDetail} />
+              ))}
+            </div>
+          ) : null}
+        </Section>
+      )}
+
+      <div className="sticky bottom-0 z-20 mt-auto border-t border-line bg-background px-6 py-4">
+        <UIButton
+          title={`Buy ${coin.symbol.toUpperCase()}`}
+          variant="primary"
+          className="w-full"
+          onPress={() => setBuyOpen(true)}
+        />
+      </div>
+
+      <BuyDrawer
+        visible={buyOpen}
+        onClose={() => setBuyOpen(false)}
+        heldCoins={heldCoins}
+        outputMint={solanaMint ?? ""}
+        outputSymbol={coin.symbol.toUpperCase()}
+        outputName={coin.name}
+        outputDecimals={marketDetail?.decimals ?? coin.decimals}
+        outputImage={coin.image}
+        outputPriceUsd={coin.priceUsd ?? null}
+      />
 
       <HistoryDetail line={detail} coin={coin} onClose={() => setDetail(null)} />
-
-      <ShareCardModal visible={shareOpen} data={shareData} onClose={() => setShareOpen(false)} />
 
       <BottomSheet visible={pickOpen} title={`Send ${coin.name}`} onClose={() => setPickOpen(false)}>
         {sendCandidates.map(({ provider, token }) => {
@@ -426,289 +456,95 @@ export function CoinDetail({
   );
 }
 
-/** Everything the share card draws — plain values, so the canvas never reads React state. */
-type ShareCardData = {
-  name: string;
-  symbol: string;
-  image?: string;
-  /** Holding PnL percentage — the card's headline. */
-  pctText: string;
-  /** Per-token prices behind the PnL. */
-  entryText: string;
-  currentText: string;
-  /** Today's date, top right. */
-  dateLabel: string;
-  up: boolean | null;
-  /** Series already scaled to the holding's value; the card only needs its shape. */
-  points: HistoryPoint[];
-  /** Transfer times: incoming green, outgoing red. */
-  marks: { t: number; buy: boolean }[];
+
+/** CoinGecko platform id → registry chain row for its logo. */
+const NETWORK_CHAIN_REF: Record<string, { namespace: string; reference?: string }> = {
+  solana: { namespace: "solana" },
+  ethereum: { namespace: "eip155", reference: "1" },
+  "binance-smart-chain": { namespace: "eip155", reference: "56" },
+  base: { namespace: "eip155", reference: "8453" },
+  "arbitrum-one": { namespace: "eip155", reference: "42161" },
+  "optimistic-ethereum": { namespace: "eip155", reference: "10" },
+  "polygon-pos": { namespace: "eip155", reference: "137" },
+  avalanche: { namespace: "eip155", reference: "43114" },
+  monad: { namespace: "eip155", reference: "143" },
+  ink: { namespace: "eip155", reference: "57073" },
+  mantle: { namespace: "eip155", reference: "5000" },
+  cronos: { namespace: "eip155", reference: "25" },
+  plasma: { namespace: "eip155", reference: "9745" },
 };
 
-const CARD_W = 1080; // 4:5, Instagram portrait
-const CARD_H = 1350;
+const shortAddress = (address: string) => address.length > 14 ? `${address.slice(0, 6)}…${address.slice(-4)}` : address;
 
-// One decode per URL per session: the card drawer redraws on every open, and
-// refetching the token logo each time made the preview sit blank for a beat.
-const imageCache = new Map<string, Promise<HTMLImageElement | null>>();
-
-function loadImage(src: string | undefined): Promise<HTMLImageElement | null> {
-  if (!src) return Promise.resolve(null);
-  const cached = imageCache.get(src);
-  if (cached !== undefined) return cached;
-  const pending = new Promise<HTMLImageElement | null>((resolve) => {
-    const img = new Image();
-    // Remote token logos either come back CORS-clean or are dropped (a tainted
-    // canvas cannot produce the PNG); the monogram stands in.
-    img.crossOrigin = "anonymous";
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
-    img.src = src;
-  });
-  imageCache.set(src, pending);
-  return pending;
-}
-
-const drawSeq = new WeakMap<HTMLCanvasElement, number>();
-
-async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
-  const seq = (drawSeq.get(canvas) ?? 0) + 1;
-  drawSeq.set(canvas, seq);
-  await document.fonts.ready;
-  const [coinImg, brand] = await Promise.all([loadImage(d.image), loadImage("/logo/logo-text.svg")]);
-  if (drawSeq.get(canvas) !== seq) return;
-  // Paint off-screen and blit at the end: a redraw (data refresh, hot reload)
-  // must never blank the preview that is already on screen.
-  const out = document.createElement("canvas");
-  out.width = CARD_W;
-  out.height = CARD_H;
-  const ctx = out.getContext("2d");
-  if (ctx === null) return;
-
-  // Content padding inside the panel: 48px from its edge (x 36 -> 84). The
-  // footer uses the same PAD/RIGHT, so both stay on one column.
-  const PAD = 84;
-  const RIGHT = CARD_W - PAD;
-  const accent = d.up === null ? "#a0a0a0" : d.up ? "#87e08b" : "#ff5f57";
-
-  // Two containers: the outer frame is solid peridot green (no border — the
-  // fill is the frame), holding one dark content panel; the band under the
-  // panel is the frame's own green, taller than the side insets.
-  ctx.fillStyle = "#151515";
-  ctx.fillRect(0, 0, CARD_W, CARD_H);
-  ctx.beginPath();
-  ctx.roundRect(16, 16, CARD_W - 32, CARD_H - 32, 52);
-  ctx.fillStyle = "#87e08b";
-  ctx.fill();
-  // One inner container (the content panel) inside the frame: token, price and
-  // chart live there. The band under it is the frame's own fill — taller than
-  // the side insets, so the lockup and the address breathe inside the frame.
-  ctx.beginPath();
-  ctx.roundRect(36, 36, CARD_W - 72, 1186, 36);
-  ctx.fillStyle = "#151515";
-  ctx.fill();
-
-  // Token identity: logo (or monogram), name, symbol, range.
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(PAD + 48, 160, 48, 0, Math.PI * 2);
-  ctx.clip();
-  if (coinImg) {
-    ctx.drawImage(coinImg, PAD, 112, 96, 96);
-  } else {
-    ctx.fillStyle = "#3a3a3a";
-    ctx.fillRect(PAD, 112, 96, 96);
-    ctx.fillStyle = "#a0a0a0";
-    ctx.font = "700 44px Manrope, sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText(d.symbol.slice(0, 1).toUpperCase(), PAD + 48, 162);
+function ChainBadge({ network, logos }: { network: string; logos: Record<string, string> }) {
+  const [failed, setFailed] = useState(false);
+  const label = exploreNetworkLabel(network);
+  const src = logos[network];
+  if (src && !failed) {
+    return <img src={src} alt="" onError={() => setFailed(true)} className="h-5 w-5 shrink-0 rounded-full object-cover" />;
   }
-  ctx.restore();
-
-  ctx.textBaseline = "alphabetic";
-  ctx.textAlign = "left";
-  ctx.fillStyle = "#ededed";
-  ctx.font = "600 46px Manrope, sans-serif";
-  ctx.fillText(d.name, PAD + 124, 172);
-  ctx.fillStyle = "#a0a0a0";
-  ctx.font = "600 30px Manrope, sans-serif";
-  ctx.fillText(d.symbol, PAD + 124, 218);
-  // Today's date sits right at the top of the header, flush with the logo top.
-  ctx.textAlign = "right";
-  ctx.textBaseline = "top";
-  ctx.fillText(d.dateLabel, RIGHT, 112);
-  ctx.textBaseline = "alphabetic";
-
-  // Headline is the holding's PnL percentage, in the PnL's own colour. It sits
-  // centred between the header and the Entry/Current row, so the gap above and
-  // below it are the same measured box, not font guesses.
-  const HEADER_BOTTOM = 218;
-  const LABEL_BASELINE = 492;
-  const MAX_W = RIGHT - PAD;
-  ctx.textAlign = "left";
-  ctx.fillStyle = accent;
-  ctx.font = "700 132px Manrope, sans-serif";
-  const head = ctx.measureText(d.pctText);
-  ctx.font = "600 26px Manrope, sans-serif";
-  const lowerTop = LABEL_BASELINE - ctx.measureText("Entry").actualBoundingBoxAscent;
-  const gap = Math.max(0, (lowerTop - HEADER_BOTTOM - (head.actualBoundingBoxAscent + head.actualBoundingBoxDescent)) / 2);
-  ctx.font = "700 132px Manrope, sans-serif";
-  ctx.fillText(d.pctText, PAD, HEADER_BOTTOM + gap + head.actualBoundingBoxAscent);
-
-  // Entry and Current per-token prices, two columns under the PnL.
-  const HALF = MAX_W / 2;
-  for (const [label, text, x] of [
-    ["Entry", d.entryText, PAD],
-    ["Current", d.currentText, PAD + HALF],
-  ] as const) {
-    ctx.fillStyle = "#a0a0a0";
-    ctx.font = "600 26px Manrope, sans-serif";
-    ctx.fillText(label, x, LABEL_BASELINE);
-    ctx.fillStyle = "#ededed";
-    let s = 44;
-    do {
-      ctx.font = `600 ${s}px Manrope, sans-serif`;
-      s -= 4;
-    } while (s > 22 && ctx.measureText(text).width > HALF - 24);
-    ctx.fillText(text, x, 544);
-  }
-
-  // Chart: same series the screen shows, normalized into the plot box.
-  const PTS = d.points;
-  const TOP = 560;
-  const BOTTOM = 1170;
-  const HEADROOM = 40;
-  if (PTS.length < 2) {
-    ctx.beginPath();
-    ctx.moveTo(PAD, (TOP + BOTTOM) / 2);
-    ctx.lineTo(RIGHT, (TOP + BOTTOM) / 2);
-    ctx.strokeStyle = "#ffffff20";
-    ctx.setLineDash([12, 14]);
-    ctx.lineWidth = 3;
-    ctx.stroke();
-    ctx.setLineDash([]);
-  } else {
-    const values = PTS.map((p) => p.value);
-    const min = Math.min(...values);
-    const span = Math.max(...values) - min || 1;
-    const x = (i: number) => PAD + (i / (PTS.length - 1)) * (RIGHT - PAD);
-    const y = (v: number) => BOTTOM - ((v - min) / span) * (BOTTOM - TOP - HEADROOM);
-
-    ctx.beginPath();
-    PTS.forEach((p, i) => (i === 0 ? ctx.moveTo(x(i), y(p.value)) : ctx.lineTo(x(i), y(p.value))));
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = 6;
-    ctx.lineJoin = "round";
-    ctx.lineCap = "round";
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(x(PTS.length - 1), y(PTS[PTS.length - 1].value), 11, 0, Math.PI * 2);
-    ctx.fillStyle = accent;
-    ctx.fill();
-
-    // Trade markers sit on the line at their own time, so "bought here, sold
-    // there" reads against the chart. Outside the visible range → no dot.
-    const t0 = PTS[0].t;
-    const t1 = PTS[PTS.length - 1].t;
-    if (t1 > t0) {
-      for (const mk of d.marks) {
-        if (mk.t < t0 || mk.t > t1) continue;
-        const idx = ((mk.t - t0) / (t1 - t0)) * (PTS.length - 1);
-        const i0 = Math.min(Math.floor(idx), PTS.length - 1);
-        const i1 = Math.min(i0 + 1, PTS.length - 1);
-        const value = PTS[i0].value + (PTS[i1].value - PTS[i0].value) * (idx - i0);
-        ctx.beginPath();
-        ctx.arc(PAD + (idx / (PTS.length - 1)) * (RIGHT - PAD), y(value), 12, 0, Math.PI * 2);
-        ctx.fillStyle = mk.buy ? "#87e08b" : "#ff5f57";
-        ctx.fill();
-        ctx.strokeStyle = "#151515";
-        ctx.lineWidth = 4;
-        ctx.stroke();
-      }
-    }
-  }
-
-  // Footer on the frame's green fill: lockup left, address right, both in the
-  // app's ink and inset with the same content padding as everything in the
-  // panel above (PAD..RIGHT), so all content shares one column. The lockup SVG
-  // is a white wordmark, so it is flattened to a silhouette (brightness 0) to
-  // sit on the light frame.
-  const FOOT_Y = 1278;
-  const LOGO_H = 58;
-  const EDGE_L = PAD;
-  const EDGE_R = RIGHT;
-  ctx.fillStyle = "#151515";
-  if (brand && brand.height > 0) {
-    ctx.save();
-    ctx.filter = "brightness(0)";
-    ctx.drawImage(brand, EDGE_L, FOOT_Y - LOGO_H / 2, (brand.width / brand.height) * LOGO_H, LOGO_H);
-    ctx.restore();
-  } else {
-    ctx.font = "600 34px Manrope, sans-serif";
-    ctx.textAlign = "left";
-    ctx.textBaseline = "middle";
-    ctx.fillText("PeridotID", EDGE_L, FOOT_Y);
-  }
-  ctx.font = "600 28px Manrope, sans-serif";
-  ctx.textAlign = "right";
-  ctx.textBaseline = "middle";
-  ctx.fillText("https://peridot.id", EDGE_R, FOOT_Y);
-
-  canvas.width = CARD_W;
-  canvas.height = CARD_H;
-  canvas.getContext("2d")?.drawImage(out, 0, 0);
-}
-
-function ShareCardModal({
-  visible,
-  data,
-  onClose,
-}: {
-  visible: boolean;
-  data: ShareCardData;
-  onClose: () => void;
-}) {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const dataRef = useRef(data);
-  dataRef.current = data;
-  // The sheet's dialog mounts its body a render after `visible` flips on, so an
-  // effect keyed on `visible` ran while the canvas did not exist yet (the card
-  // stayed blank until some unrelated rerender). A callback ref draws the
-  // moment the node attaches — once per open, never on a passing rerender.
-  const attachCanvas = useCallback((node: HTMLCanvasElement | null) => {
-    canvasRef.current = node;
-    if (node !== null) void drawShareCard(node, dataRef.current);
-  }, []);
-  // Repaint while the sheet is open when the card's inputs change (price tick,
-  // switch coin, hot reload). The off-screen paint keeps the old card visible.
-  useEffect(() => {
-    if (visible && canvasRef.current !== null) void drawShareCard(canvasRef.current, data);
-  }, [visible, data]);
-
-  const download = () => {
-    const canvas = canvasRef.current;
-    if (canvas === null) return;
-    canvas.toBlob((blob) => {
-      if (blob === null) return;
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${data.symbol}-peridotid.png`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }, "image/png");
-  };
-
   return (
-    <BottomSheet visible={visible} title={`Share ${data.name}`} onClose={onClose}>
-      <canvas
-        ref={attachCanvas}
-        aria-label={`${data.name} share card`}
-        className="mx-auto h-auto w-full max-w-[320px] rounded-lg"
-      />
-      <UIButton title="Download PNG" variant="primary" onPress={download} />
-    </BottomSheet>
+    <span aria-hidden="true" className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-elevated font-sans text-xs text-muted-foreground">
+      {label.slice(0, 1).toUpperCase()}
+    </span>
   );
+}
+
+/** Contract row for an Explore-only token: primary chain inline, all chains in a popover. */
+function ContractCell({ contracts, chainLogos }: { contracts: NonNullable<ExploreDetail["contracts"]>; chainLogos: Record<string, string> }) {
+  const anchor = useRef<HTMLSpanElement>(null);
+  const [open, setOpen] = useState(false);
+  const { copy, isCopied } = useCopyAddress();
+  const primary = contracts[0];
+  if (!primary) return null;
+  return <>
+    <span ref={anchor} className="inline-flex">
+      <Pressable
+        onPress={() => setOpen((v) => !v)}
+        accessibilityLabel="Show contract addresses for all chains"
+        accessibilityState={{ expanded: open }}
+        className="rounded-md"
+      >
+        <span className="flex items-center gap-1 text-sm text-foreground">
+          <span>{exploreNetworkLabel(primary.network)}</span>
+          <span className="font-sans text-xs text-muted-foreground">{shortAddress(primary.address)}</span>
+          {contracts.length > 1 && <span className="font-sans text-xs text-muted-foreground">+{contracts.length - 1}</span>}
+          <ChevronDown size={14} className="text-muted-foreground" aria-hidden />
+        </span>
+      </Pressable>
+    </span>
+    <Popover
+      open={open}
+      onClose={() => { setOpen(false); anchor.current?.querySelector("button")?.focus(); }}
+      anchor={anchor}
+      label="Contract addresses"
+      role="region"
+      className="max-w-[min(24rem,calc(100vw-1rem))] gap-1 p-2 text-xs leading-5"
+    >
+      <span className="px-2 pt-2 font-sans text-sm font-semibold text-foreground">Contract addresses</span>
+      <div className="flex flex-col">
+        {contracts.map((item) => {
+          const key = `${item.network}:${item.address}`;
+          const copied = isCopied(key);
+          return (
+            <Pressable
+              key={key}
+              onPress={() => void copy(key, item.address)}
+              accessibilityLabel={`Copy ${exploreNetworkLabel(item.network)} contract address`}
+              className="w-full text-left"
+            >
+              <div className="flex w-full items-center gap-2 rounded-md px-2 py-2 hover:bg-hover">
+                <ChainBadge network={item.network} logos={chainLogos} />
+                <span className="shrink-0 font-sans text-xs text-foreground">{exploreNetworkLabel(item.network)}</span>
+                <span className="min-w-0 flex-1 select-text truncate text-right font-sans text-xs text-muted-foreground">{shortAddress(item.address)}</span>
+                {copied
+                  ? <Check size={14} className="shrink-0 text-success" aria-hidden />
+                  : <Copy size={14} className="shrink-0 text-muted-foreground" aria-hidden />}
+              </div>
+            </Pressable>
+          );
+        })}
+      </div>
+    </Popover>
+  </>;
 }

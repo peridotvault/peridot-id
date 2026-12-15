@@ -1,8 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { BottomSheet } from "../../../shared/components/ui/BottomSheet";
-import QRCode from "react-qr-code";
-import { theme } from "../../../shared/styles/theme";
 import { UIButton } from "../../../shared/components/ui/UIButton";
+import { AddressQr } from "../../../shared/components/ui/AddressQr";
 import { ActivationFee } from "./ActivationFee";
 import type { useActivationGate } from "../hooks/useActivationGate";
 import type { DepositTarget } from "../utils/depositTargets";
@@ -51,11 +50,7 @@ export function SolActivationModal({
         </div>
       }
     >
-      {target && (
-        <div className="flex flex-col mb-2 self-center bg-foreground p-3">
-          <QRCode value={target.qrValue} size={220} bgColor={theme.colors.foreground} fgColor={theme.colors.background} />
-        </div>
-      )}
+      {target && <AddressQr value={target.qrValue} />}
       <span className="select-text font-sans text-sm text-foreground">{target?.address}</span>
       {!gate.isActive && (
         <span className={gate.balanceSol < gate.requiredSol ? "font-sans text-xs text-danger" : "text-xs text-muted-foreground"}>

@@ -64,6 +64,8 @@ export function Chart({
   currency,
   rates,
   forecast,
+  forecastBand,
+  historyLabel = "Actual",
   plotClass = "h-32",
   series,
   formatValue,
@@ -74,6 +76,9 @@ export function Chart({
   rates: Rates | null;
   /** Projection points in USD, appended after the real series. */
   forecast?: { t: number; value: number }[] | null;
+  /** Pointwise P10–P90 of illustrative simulations; not a confidence interval. */
+  forecastBand?: { t: number; low: number; high: number }[];
+  historyLabel?: string;
   /** Plot box class (default matches the Home card). */
   plotClass?: string;
   /** Multi-line mode (Insight's good/bad case): one colour per line, no area,
@@ -98,7 +103,7 @@ export function Chart({
   }
   const timeline = lines ? (lines[0]?.points ?? []) : [...sampled, ...future];
   if (timeline.length < 2) return <div className={`${plotClass}`} aria-hidden />;
-  const values = lines ? lines.flatMap((l) => l.points.map((p) => p.value)) : timeline.map((p) => p.value);
+  const values = lines ? lines.flatMap((l) => l.points.map((p) => p.value)) : [...timeline.map((p) => p.value), ...(forecastBand ?? []).flatMap((p) => [p.low, p.high])];
   const min = Math.min(...values);
   const max = Math.max(...values);
   const span = max - min || 1;
@@ -119,6 +124,7 @@ export function Chart({
   const at = hover === null ? null : timeline[hover];
   const point = at === null ? null : { x: x(at.t), y: y(at.value) };
   const isForecast = hover !== null && hover >= sampled.length && future.length > 0;
+  const atBand = isForecast && at ? forecastBand?.find((p) => p.t === at.t) : undefined;
   const format = formatValue ?? ((v: number) => `${currency} ${tooltipValue(v, currency, rates)}`);
   return (
     <div
@@ -150,7 +156,7 @@ export function Chart({
         aria-label={
           lines
             ? `${lines.map((l) => l.label).join(" vs ")}, ${rangeKey}`
-            : `Value trend, ${rangeKey}${future.length ? ", with forecast" : ""}`
+            : `${historyLabel} value trend, ${rangeKey}${future.length ? ", with illustrative simulation" : ""}${forecastBand?.length ? " and pointwise P10–P90 range" : ""}`
         }
       >
         <defs>
@@ -191,6 +197,13 @@ export function Chart({
             strokeLinecap="round"
             vectorEffect="non-scaling-stroke"
             className="graph-fade"
+          />
+        )}
+        {!lines && future.length > 1 && !!forecastBand?.length && (
+          <path
+            d={forecastBand?.length ? `${path(forecastBand.map((p) => ({ t: p.t, value: p.high })))}L${[...forecastBand].reverse().map((p) => `${x(p.t).toFixed(2)},${y(p.low).toFixed(2)}`).join("L")}Z` : ""}
+            fill={FORECAST_COLOR}
+            fillOpacity={0.12}
           />
         )}
         {!lines && future.length > 1 && (
@@ -246,7 +259,7 @@ export function Chart({
         : point && (
             <span
               aria-hidden
-              className={`pointer-events-none absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full ${
+              className={`pointer-events-none absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-sm ${
                 isForecast ? "" : "bg-accent"
               }`}
               style={{ left: `${point.x}%`, top: `${point.y}%`, backgroundColor: isForecast ? FORECAST_COLOR : undefined }}
@@ -277,10 +290,11 @@ export function Chart({
                       className={isForecast ? "" : "text-muted-foreground"}
                       style={isForecast ? { color: FORECAST_COLOR } : undefined}
                     >
-                      {isForecast ? "Forecast" : "Actual"} ·{" "}
+                      {isForecast ? "Simulation" : historyLabel} ·{" "}
                     </span>
                   ) : null}
                   {format(at.value)}
+                  {atBand && <span className="block text-muted-foreground">P10–P90 · {format(atBand.low)} – {format(atBand.high)}</span>}
                 </span>
               )}
         </div>

@@ -1,12 +1,11 @@
 import { useState } from "react";
-import QRCode from "react-qr-code";
+import { AddressQr } from "../../../shared/components/ui/AddressQr";
 import { Pressable } from "../../../shared/components/ui/Pressable";
 import { IconButton } from "../../../shared/components/ui/IconButton";
 import { Copy, QrCode } from "../../../shared/components/icons";
 import type { DepositTarget } from "../utils/depositTargets";
 import { RowTile } from "../../../shared/components/ui/ListRow";
 import { BottomSheet } from "../../../shared/components/ui/BottomSheet";
-import { theme } from "../../../shared/styles/theme";
 
 // Address QR for a plain (non-Solana) deposit target, in the same drawer the
 // rest of the wallet opens. The Solana smart-account row routes its QR to
@@ -14,12 +13,8 @@ import { theme } from "../../../shared/styles/theme";
 function DepositQrModal({ target, onClose }: { target: DepositTarget | null; onClose: () => void }) {
   return (
     <BottomSheet visible={target !== null} title={target?.label ?? "Address"} onClose={onClose}>
-      {target && (
-        <div className="flex flex-col self-center bg-foreground p-3">
-          <QRCode value={target.qrValue} size={220} bgColor={theme.colors.foreground} fgColor={theme.colors.background} />
-        </div>
-      )}
-      <span className="w-full break-all text-center select-text font-sans text-xs text-muted-foreground">{target?.address}</span>
+      {target && <AddressQr value={target.qrValue} />}
+      <span className="w-full break-all text-center select-text font-sans text-sm text-foreground">{target?.address}</span>
     </BottomSheet>
   );
 }

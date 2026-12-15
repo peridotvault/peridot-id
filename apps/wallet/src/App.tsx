@@ -27,11 +27,10 @@ import { UIButton } from "./shared/components/ui/UIButton";
 import { TabBar, type TabKey } from "./shared/components/shell/TabBar";
 import { useThreeColumn } from "./shared/hooks/useThreeColumn";
 import { useWideLayout } from "./shared/hooks/useWideLayout";
-import type { WalletTransaction } from "@peridotvault/pid-types";
 import type { FiatItem, FiatLedgerItem } from "./shared/data/fiat";
 import { coinSlug, type Coin, type InsightSnapshot } from "./feat/chain/utils/coins";
 import { pages } from "./pages/route";
-import { coinPath, coinSlugOf, isTabRootScreen, pathOf, screenOf } from "./shared/app/routes";
+import { coinHistoryPath, coinPath, coinRouteOf, isTopLevelScreen, isTabRootScreen, pathOf, screenOf } from "./shared/app/routes";
 import { installInteractionSounds, installSoundUnlock, play, stopAllSounds } from "./shared/sfx/player";
 
 // The shell renders pages; the registry owns which page is which screen.
@@ -43,10 +42,12 @@ const {
   "coin-detail": CoinDetail,
   "coin-history": CoinHistory,
   insight: Insight,
+  "asset-classification": AssetClassification,
   tokens: AllTokens,
   money: Money,
-  activity: Activity,
-  "activity-detail": ActivityDetail,
+  explore: Explore,
+  stocks: Stocks,
+  etfs: Etfs,
   send: Send,
   receive: Receive,
   swap: Swap,
@@ -65,6 +66,23 @@ const {
   "ai-assistants": AiAssistants,
   embed: EmbedConnect,
 } = pages;
+
+/** A snapshot is ready only after Home's load has settled. Partial publishes
+ *  (seeded holdings / zero total while fetching) must NOT switch the deep link
+ *  away: unmounting Home would cancel the in-flight load it is waiting for. */
+function snapshotReady(s: InsightSnapshot | null): boolean {
+  return s !== null && (s.complete || s.settled === true);
+}
+
+/** Screens whose content comes from Home's published portfolio snapshot. */
+const SNAPSHOT_SCREENS: ReadonlySet<Screen> = new Set(["insight", "asset-classification", "tokens", "send", "swap"]);
+
+/** Tab root a pushed screen belongs to on a cold load or refresh. */
+function baseTabOf(screen: Screen): Screen {
+  if (screen === "asset-classification") return "insight";
+  if (screen === "fiat-transfer" || screen === "topup") return "money";
+  return "home";
+}
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>("login");
@@ -152,32 +170,52 @@ export default function App() {
   // (?popup=, ?redirect_uri=, ?pid_code=) that must survive untouched.
   const urlOwned = !popupRequest && !embedParams && !loginContext;
   const [deepLink] = useState(() => (urlOwned ? screenOf(window.location.pathname) : null));
-  // A shared /token/<slug> link: the coin needs Home's loaded balances, so the
-  // slug waits here until Home reports that coin exists, then the detail opens.
-  const [pendingCoinSlug, setPendingCoinSlug] = useState<string | null>(() =>
-    urlOwned ? coinSlugOf(window.location.pathname) : null,
+  // A shared /token/<slug> or /token/<slug>/history link: the coin needs Home's
+  // loaded balances, so the slug waits here until Home reports that coin exists.
+  const initialCoinRoute = useRef(urlOwned ? coinRouteOf(window.location.pathname) : null).current;
+  const [pendingCoinSlug, setPendingCoinSlug] = useState<string | null>(initialCoinRoute?.slug ?? null);
+  const [pendingCoinScreen, setPendingCoinScreen] = useState<"coin-detail" | "coin-history">(
+    initialCoinRoute?.screen ?? "coin-detail",
   );
+  // Home publishes the loaded portfolio for Insight (same values, no re-read).
+  // The last one survives reloads in the device cache, so Insight paints it
+  // instead of an empty screen while Home is not mounted.
+  const [insightSnapshot, setInsightSnapshot] = useState<InsightSnapshot | null>(() => {
+    const cached = peekCached<InsightSnapshot>("insight.snapshot");
+    return cached && snapshotReady(cached) && cached.total > 0 ? cached : null;
+  });
+  const publishSnapshot = useCallback((snapshot: InsightSnapshot) => {
+    // Never regress a ready snapshot back to a loading/partial Home publish:
+    // pages already opened from it would be stranded on a loader Home no
+    // longer feeds after it unmounts.
+    setInsightSnapshot((prev) => (prev && snapshotReady(prev) && !snapshotReady(snapshot) ? prev : snapshot));
+    // A half-loaded read (zero total while Home is still fetching) must not
+    // become the cached answer for the next visit.
+    if (snapshotReady(snapshot) && snapshot.total > 0) writeCached("insight.snapshot", snapshot);
+  }, []);
   const deepApplied = useRef(false);
   useEffect(() => {
     if (deepApplied.current || !deepLink || !session.authed) return;
-    // Insight reads Home's loaded portfolio, so a cold /insight link lands on
-    // Home instead of an empty tab.
-    if (deepLink === "insight") {
-      deepApplied.current = true;
-      return;
-    }
     // Wait for post-auth routing to land on Home (it runs async after authed);
     // burning the guard on the login screen would drop every deep link.
-    if (screen !== "home") return;
+    if (screen !== "home") {
+      // Already on the landing screen the link asks for (e.g. /setup): done.
+      if (deepLink === screen) deepApplied.current = true;
+      return;
+    }
+    // Screens fed by Home's snapshot wait for it instead of opening empty or
+    // replacing the tab with a loader that can never finish on a cold device.
+    if (SNAPSHOT_SCREENS.has(deepLink) && !snapshotReady(insightSnapshot)) return;
     deepApplied.current = true;
-    if (isTabRootScreen(deepLink)) {
+    if (isTopLevelScreen(deepLink)) {
       setScreen(deepLink);
       return;
     }
-    // Pushed screens (send, receive, settings, …) live in the overlay stack
-    // over a tab root: a cold load or refresh opens that overlay on Home.
+    // Pushed screens live in the overlay stack over their tab root: a cold load
+    // or refresh opens that overlay on the tab it belongs to.
+    setScreen(baseTabOf(deepLink));
     setStack([deepLink]);
-  }, [deepLink, session.authed, screen]);
+  }, [deepLink, insightSnapshot, session.authed, screen]);
   useEffect(() => {
     if (!urlOwned || session.bootstrapping) return;
     if (!session.authed) {
@@ -192,40 +230,36 @@ export default function App() {
   useEffect(() => {
     if (!urlOwned) return;
     const onPop = () => {
+      const coinRoute = coinRouteOf(window.location.pathname);
+      if (coinRoute) {
+        setPendingCoinSlug(coinRoute.slug);
+        setPendingCoinScreen(coinRoute.screen);
+        setStack([]);
+        setScreen("home");
+        return;
+      }
       const next = screenOf(window.location.pathname);
-      const slug = coinSlugOf(window.location.pathname);
-      if (!next && !slug) return;
-      setPendingCoinSlug(slug);
-      if (next && !isTabRootScreen(next)) {
+      if (!next) return;
+      setPendingCoinSlug(null);
+      if (!isTopLevelScreen(next)) {
         // Back onto a pushed path: re-open it as an overlay, same as a cold load.
         deepApplied.current = true;
-        setScreen("home");
+        const stored = window.history.state?.screen;
+        const base = isTabRootScreen(stored as Screen) ? (stored as Screen) : "home";
+        setScreen((current) => next === "asset-classification" && current === "insight" ? "insight" : base);
         setStack([next]);
         return;
       }
       setStack([]);
-      setScreen(next ?? "home");
+      setScreen(next);
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, [urlOwned]);
 
-  const [activityTx, setActivityTx] = useState<WalletTransaction | null>(null);
   const [fiatItem, setFiatItem] = useState<FiatItem | null>(null);
   const [ledgerItem, setLedgerItem] = useState<FiatLedgerItem | null>(null);
   const [coin, setCoin] = useState<Coin | null>(null);
-  // Home publishes the loaded portfolio for Insight (same values, no re-read).
-  // The last one survives reloads in the device cache, so Insight paints it
-  // instead of an empty screen while Home is not mounted.
-  const [insightSnapshot, setInsightSnapshot] = useState<InsightSnapshot | null>(() =>
-    peekCached<InsightSnapshot>("insight.snapshot"),
-  );
-  const publishSnapshot = useCallback((snapshot: InsightSnapshot) => {
-    setInsightSnapshot(snapshot);
-    // A half-loaded read (zero total while Home is still fetching) must not
-    // become the cached answer for the next visit.
-    if (snapshot.complete) writeCached("insight.snapshot", snapshot);
-  }, []);
 
   // Overlay stack: pushes render as opaque overlays over the sm content box
   // instead of replacing the tab root beneath (chrome stays visible). pop()
@@ -233,15 +267,27 @@ export default function App() {
   // base (epoch) so data is exactly as fresh as the old replace-navigation.
   const [stack, setStack] = useState<Screen[]>([]);
   const [epoch, setEpoch] = useState(0);
+  const [swapIntent, setSwapIntent] = useState<{ sell?: string; buy?: string } | null>(null);
   const push = useCallback((s: Screen) => setStack((prev) => [...prev, s]), []);
   const pop = useCallback(() => {
     setStack((prev) => prev.slice(0, -1));
     setEpoch((n) => n + 1);
   }, []);
+  // Swap can receive a pair from Insight's rebalance rows; Home/header opens
+  // the plain flow and clears any stale intent.
+  const openSwap = useCallback((intent?: { sell?: string; buy?: string }) => {
+    setSwapIntent(intent ?? null);
+    push("swap");
+  }, [push]);
   const goTab = useCallback((t: TabKey) => {
     setStack([]);
     setScreen(t);
-  }, []);
+    // A tab is a real destination: push its path so Back returns to the
+    // previous tab instead of leaving the app.
+    if (urlOwned && window.location.pathname !== pathOf(t)) {
+      window.history.pushState({ screen: t }, "", pathOf(t));
+    }
+  }, [urlOwned]);
   // Address bar: the tab root owns the path, but a pushed screen with an
   // address of its own writes it instead (receive → /receive, coin detail →
   // /token/<key>, /insight), so the page is linkable and Back closes it.
@@ -251,30 +297,44 @@ export default function App() {
     if (!urlOwned || session.bootstrapping || !session.authed) return;
     const top = stack[stack.length - 1];
     const isCoin = top === "coin-detail" && coin !== null;
-    const path = isCoin ? coinPath(coinSlug(coin.key)) : top ? pathOf(top) : pathOf(screen);
+    const isCoinHistory = top === "coin-history" && coin !== null;
+    const path = isCoin
+      ? coinPath(coinSlug(coin.key))
+      : isCoinHistory
+        ? coinHistoryPath(coinSlug(coin.key))
+        : top
+          ? pathOf(top)
+          : pathOf(screen);
     const ownEntry = path !== pathOf(screen);
     // A shared /token/<slug> link is still loading its balances: keep the
     // address until Home opens the coin (or the user leaves the tab).
+    const pendingCoinPath =
+      pendingCoinSlug === null
+        ? null
+        : pendingCoinScreen === "coin-history"
+          ? coinHistoryPath(pendingCoinSlug)
+          : coinPath(pendingCoinSlug);
     const stillLoadingLink =
-      !isCoin && top === undefined && screen === "home" && pendingCoinSlug !== null;
-    if (stillLoadingLink && window.location.pathname === coinPath(pendingCoinSlug)) return;
-    // A cold link to a pushed screen (/send, /receive, /settings): keep the
-    // address until the deep-link effect mounts the overlay (next render).
-    const pendingPushedLink =
+      !isCoin && !isCoinHistory && top === undefined && screen === "home" && pendingCoinSlug !== null;
+    if (stillLoadingLink && pendingCoinPath !== null && window.location.pathname === pendingCoinPath) return;
+    // A cold link to any other screen (top-level tab, pushed overlay, /insight
+    // while Home loads the first snapshot): keep the address until the
+    // deep-link effect lands on it or mounts the overlay.
+    const pendingDeepLink =
       deepLink !== null &&
-      !isTabRootScreen(deepLink) &&
+      deepLink !== "home" &&
       top === undefined &&
       screen === "home" &&
       window.location.pathname === pathOf(deepLink);
-    if (pendingPushedLink) return;
+    if (pendingDeepLink) return;
     if (window.location.pathname === path) return;
     if (ownEntry) window.history.pushState({ screen }, "", path);
     else window.history.replaceState({ screen }, "", path);
-  }, [coin, pendingCoinSlug, screen, session.authed, session.bootstrapping, stack, urlOwned]);
+  }, [coin, pendingCoinScreen, pendingCoinSlug, screen, session.authed, session.bootstrapping, stack, urlOwned]);
 
   // Persistent shell chrome (top bar + tab bar/sidebar) mounts on tab roots
   // only — pushes render chromeless, as before.
-  const isTabRoot = screen === "home" || screen === "money" || screen === "activity" || screen === "insight" || screen === "profile";
+  const isTabRoot = screen === "home" || screen === "money" || screen === "explore" || screen === "insight" || screen === "profile";
   const three = useThreeColumn();
   // Same breakpoint as the tab bar: past it the sidebar carries the brand and
   // the profile, so the phone header is gone rather than stacked on top.
@@ -299,14 +359,6 @@ export default function App() {
     push("passkey");
   }, [push]);
 
-  const openActivityDetail = useCallback(
-    (tx: WalletTransaction) => {
-      setActivityTx(tx);
-      push("activity-detail");
-    },
-    [push],
-  );
-
   const openFiatDetail = useCallback(
     (item: FiatItem) => {
       setFiatItem(item);
@@ -316,11 +368,13 @@ export default function App() {
   );
 
   const openCoin = useCallback(
-    (item: Coin) => {
+    (item: Coin, target: "coin-detail" | "coin-history" = "coin-detail") => {
       setCoin(item);
-      push("coin-detail");
+      setStack((prev) =>
+        target === "coin-history" ? [...prev, "coin-detail", "coin-history"] : [...prev, "coin-detail"],
+      );
     },
-    [push],
+    [],
   );
 
   const openLedgerDetail = useCallback(
@@ -338,12 +392,25 @@ export default function App() {
     switch (top) {
       case "send":
         return <Send onDone={pop} snapshot={insightSnapshot} />;
+      case "stocks":
+        return <Stocks onDone={pop} onOpenCoin={openCoin} />;
+      case "etfs":
+        return <Etfs onDone={pop} onOpenCoin={openCoin} />;
       case "fiat-transfer":
         return <FiatTransfer onDone={pop} />;
       case "receive":
         return <Receive onDone={pop} />;
       case "swap":
-        return <Swap onDone={pop} />;
+        return (
+          <Swap
+            onDone={() => { setSwapIntent(null); pop(); }}
+            snapshot={insightSnapshot}
+            initialSellSymbol={swapIntent?.sell}
+            initialBuySymbol={swapIntent?.buy}
+          />
+        );
+      case "asset-classification":
+        return <AssetClassification onDone={pop} snapshot={insightSnapshot} />;
       case "tokens":
         return <AllTokens onDone={pop} snapshot={insightSnapshot} onOpenCoin={openCoin} />;
       case "topup":
@@ -375,14 +442,6 @@ export default function App() {
         return <AppConnections onDone={pop} />;
       case "ai-assistants":
         return <AiAssistants onDone={pop} />;
-      case "activity-detail":
-        // ANT-341 FR4: null payload never strands a bare overlay — fallback
-        // with a working Close that pops the stack.
-        return activityTx ? (
-          <ActivityDetail tx={activityTx} onDone={pop} />
-        ) : (
-          <NullOverlayFallback label="Activity detail" onClose={pop} />
-        );
       case "coin-detail":
         // Same rule as every detail push: a missing payload never strands a
         // bare overlay — fallback with a working Close that pops the stack.
@@ -393,6 +452,7 @@ export default function App() {
             goSend={() => push("send")}
             goReceive={() => push("receive")}
             goHistory={() => push("coin-history")}
+            heldCoins={insightSnapshot?.coins ?? []}
           />
         ) : (
           <NullOverlayFallback label="Coin detail" onClose={pop} />
@@ -543,7 +603,7 @@ export default function App() {
                 <Home
                   goSend={() => push("send")}
                   goReceive={() => push("receive")}
-                  goSwap={() => push("swap")}
+                  goSwap={() => openSwap()}
                   goInsight={() => goTab("insight")}
                   goTokens={() => push("tokens")}
                   onSnapshot={publishSnapshot}
@@ -551,6 +611,7 @@ export default function App() {
                   goAddProvider={() => push("connected")}
                   onOpenCoin={openCoin}
                   pendingCoinSlug={pendingCoinSlug}
+                  pendingCoinScreen={pendingCoinScreen}
                   onCoinOpened={() => setPendingCoinSlug(null)}
                 />
               )}
@@ -562,17 +623,21 @@ export default function App() {
                   onSelectLedger={openLedgerDetail}
                 />
               )}
-              {screen === "activity" && (
-                <Activity onSelect={openActivityDetail} onSelectFiat={openFiatDetail} onSelectLedger={openLedgerDetail} />
-              )}
+              {screen === "explore" && <Explore onOpenCoin={openCoin} onOpenStocks={() => push("stocks")} onOpenEtfs={() => push("etfs")} />}
               {screen === "insight" && (
-                <Insight snapshot={insightSnapshot} onGoHome={() => goTab("home")} />
+                <Insight
+                  snapshot={insightSnapshot}
+                  onGoHome={() => goTab("home")}
+                  onOpenClassification={() => push("asset-classification")}
+                  onSwap={openSwap}
+                />
               )}
               {screen === "profile" && (
                 <Profile
                   onLogout={logout}
                   goEditProfile={() => push("edit-profile")}
                   goSettings={() => push("settings")}
+                  goInsight={() => goTab("insight")}
                   onSwitched={switchDone}
                   onAddAccount={() => setScreen("login")}
                 />

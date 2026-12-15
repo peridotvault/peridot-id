@@ -15,7 +15,8 @@
     "db:studio": "prisma studio",
     "db:seed": "ts-node prisma/seed.ts",
     "db:mirror-logos": "ts-node prisma/mirror-logos.ts",
-    "proof:fiat": "ts-node tests/integration/fiat-live-proof.ts"
+    "proof:fiat": "ts-node tests/integration/fiat-live-proof.ts",
+    "db:seed:classification": "ts-node prisma/seed-asset-classification.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1156.0",

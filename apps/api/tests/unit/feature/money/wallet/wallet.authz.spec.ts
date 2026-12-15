@@ -14,6 +14,7 @@ import { SponsoredWithdrawService } from "../../../../../src/modules/money/servi
 import { RotateService } from "../../../../../src/modules/money/services/wallet/rotate.service";
 import { WalletController } from "../../../../../src/modules/money/api/wallet/wallet.controller";
 import { WalletService } from "../../../../../src/modules/money/services/wallet/wallet.service";
+import { SwapService } from "../../../../../src/modules/money/services/wallet/swap.service";
 import { RelayerIdempotencyService } from "../../../../../src/modules/money/services/relayer/relayer-idempotency.service";
 import { CircuitBreakerService } from "../../../../../src/modules/money/services/relayer/circuit-breaker.service";
 import { RevocationMonitor } from "../../../../../src/shared/revocation-monitor.service";
@@ -112,6 +113,7 @@ describe("Wallet authorization & abuse cases (routes)", () => {
         WalletService,
         SponsoredWithdrawService,
         { provide: RotateService, useValue: {} },
+        { provide: SwapService, useValue: {} },
         { provide: RelayerIdempotencyService, useValue: mockIdempotency() },
         { provide: CircuitBreakerService, useValue: mockBreaker() },
         { provide: RevocationMonitor, useValue: mockRevocations() },

@@ -107,7 +107,7 @@ export class MarketHistoryQuery {
    * A CoinGecko coin id, or the onchain asset that charts a held token:
    * `solana:<mint>` (SPL) or `eip155:<chain>:<contract>` (ERC-20).
    */
-  @Matches(/^(coin:(sol|usdc|eth|bnb|mon)|solana:[1-9A-HJ-NP-Za-km-z]{32,44}|eip155:(1|56|8453|42161):0x[0-9a-fA-F]{40})$/)
+  @Matches(/^(coin:(sol|usdc|eth|bnb|mon)|solana:[1-9A-HJ-NP-Za-km-z]{32,44}|eip155:(1|56|8453|42161):0x[0-9a-fA-F]{40}|[a-z0-9][a-z0-9._-]{0,119})$/)
   asset!: string;
   @Type(() => Number) @IsInt() @Min(1) @Max(365)
   days = 1;
@@ -122,4 +122,20 @@ export interface MarketQuote {
 export interface MarketHistory {
   asset: string; prices: [number, number][]; source: string;
   observedAt: number; stale: boolean; resolution: number;
+}
+
+
+export class ExploreQuery {
+  @IsOptional() @IsIn(['all', 'stocks', 'etfs', 'xstocks'])
+  scope: 'all' | 'stocks' | 'etfs' | 'xstocks' = 'all';
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(1000)
+  page = 1;
+  @IsOptional() @IsIn(['market_cap_desc', 'volume_desc', 'trending', 'losers'])
+  order: 'market_cap_desc' | 'volume_desc' | 'trending' | 'losers' = 'market_cap_desc';
+  @IsOptional() @IsString() @Matches(/^[^\x00-\x1f]{0,64}(?![\s\S])/)
+  q = '';
+}
+export class ExploreAssetParams {
+  @Matches(/^[a-z0-9][a-z0-9._-]{0,119}$/)
+  id!: string;
 }

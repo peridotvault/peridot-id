@@ -12,7 +12,7 @@ import { fmtDay, fmtDayTime } from "../../../shared/data/format";
 import { openExternalUrl } from "../../../shared/app/openExternal";
 
 /**
- * One History row, on the wallet's one list row (same shape as Activity):
+ * One History row, on the wallet's one list row (same shape as CoinRows):
  * direction tile + the drawer's own headline + day, signed amount on the right.
  * The row and the drawer say the same thing ("BNB → 0x55d3…7955", "To 0x5bab…").
  */

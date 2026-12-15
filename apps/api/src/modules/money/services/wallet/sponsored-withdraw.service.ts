@@ -1923,4 +1923,189 @@ export class SponsoredWithdrawService {
       ...(feePolicyWarning ? { feePolicyWarning } : {}),
     };
   }
+
+  private async decodeExecuteBatch(
+    chainAddress: string,
+    calls: { target: string; metas: { address: string; writable: boolean; signer: boolean }[]; data: string }[],
+    selection?: SolanaSelection,
+  ): Promise<{ target: PublicKey; metas: { address: PublicKey; writable: boolean; signer: boolean }[]; data: Uint8Array }[]> {
+    if (calls.length === 0 || calls.length > 8) throw new BadRequestException("Batch must contain 1..8 calls");
+    const { PublicKey, b64urlToBytes } = this.pidSolana;
+    const programId = new PublicKey(await this.chains.solanaProgramId(selection)).toBase58();
+    let totalMetas = 0;
+    let totalData = 0;
+    let delegates = false;
+    const decoded = calls.map((call) => {
+      const target = this.pubkeyOr400(PublicKey, call.target, "Target");
+      if (target.toBase58() === programId) throw new BadRequestException("Target cannot be the smart-account program");
+      if (call.metas.length === 0 || call.metas.length > 64) throw new BadRequestException("Execute metas must number 1..64");
+      totalMetas += call.metas.length;
+      if (totalMetas > 128) throw new BadRequestException("Batch metas exceed 128");
+      const data = b64urlToBytes(call.data) as unknown as Uint8Array;
+      totalData += data.length;
+      if (totalData > 10_240) throw new BadRequestException("Batch data exceeds 10_240 bytes");
+      const metas = call.metas.map((m) => ({ address: this.pubkeyOr400(PublicKey, m.address, "Execute meta"), writable: m.writable, signer: m.signer }));
+      if (metas.some((m) => m.signer && m.address.toBase58() === chainAddress)) delegates = true;
+      return { target, metas, data };
+    });
+    if (!delegates) throw new BadRequestException("Execute batch must delegate the smart account as a signer");
+    return decoded;
+  }
+
+  async quoteExecuteBatch(
+    pid: string,
+    calls: { target: string; metas: { address: string; writable: boolean; signer: boolean }[]; data: string }[],
+    selection?: SolanaSelection,
+  ): Promise<WithdrawQuote> {
+    const adapter = await this.adapter(selection);
+    const { chain } = await this.resolveSmart(pid);
+    if (!(await this.isActivated(adapter, chain.address))) {
+      throw new BadRequestException("Account must be active before batch execution");
+    }
+    const decoded = await this.decodeExecuteBatch(chain.address, calls, selection);
+    const leg = await this.solanaFeeLeg(selection);
+    const chainTime = await adapter.chainTime();
+    const solChain = await this.chains.solanaChain(selection).catch(() => undefined);
+    const chainEcho = solChain ? { chain: { namespace: "solana" as const, reference: solChain.reference } } : {};
+    const networkFee = await adapter.estimateExecuteBatchFee(decoded);
+    return {
+      ...this.quoteEnvelope(networkFee, leg, chainTime, adapter.treasuryAddress().toBase58()),
+      activation: this.noActivation(),
+      ...chainEcho,
+    };
+  }
+
+  async executeBatch(
+    pid: string,
+    dto: {
+      calls: { target: string; metas: { address: string; writable: boolean; signer: boolean }[]; data: string }[];
+      nonce: string;
+      expiry: number;
+      feePolicyVersion: number;
+      quotedNetworkFeeLamports: string;
+      maxTotalFeeLamports: string;
+      assertion: { id: string; signature: string; authenticatorData: string; clientDataJSON: string };
+    },
+    selection?: SolanaSelection,
+  ): Promise<SponsoredWithdrawResult> {
+    const adapter = await this.adapter(selection);
+    const { chain } = await this.resolveSmart(pid);
+    if (!(await this.isActivated(adapter, chain.address))) {
+      throw new BadRequestException("Account must be active before batch execution");
+    }
+    const decoded = await this.decodeExecuteBatch(chain.address, dto.calls, selection);
+    await this.breaker.requireClosed(BROADCAST_CHAIN_SOLANA, "execute");
+    const authority = await this.prisma.authority.findFirst({
+      where: { pid, credentialId: dto.assertion.id, status: "active" },
+    });
+    if (!authority) return this.reject(pid, "execute-batch", dto.nonce, "unauthorized", new BadRequestException("Unknown or inactive passkey"));
+    const feePolicyWarning = await this.gateSubmitVersion(pid, "execute-batch", dto.nonce, dto.feePolicyVersion);
+    const version = dto.feePolicyVersion;
+    const leg = await this.solanaFeeLeg(selection, version);
+    const chainNonce = BigInt(await adapter.getNonce(pid, await this.derivationAuthority(pid)));
+    if (BigInt(dto.nonce) !== chainNonce) {
+      return this.reject(pid, "execute-batch", dto.nonce, "stale-nonce", new ConflictException("Authorization is stale — please try again (a newer nonce is active)"));
+    }
+    const chainTime = await adapter.chainTime();
+    if (dto.expiry <= chainTime) return this.reject(pid, "execute-batch", dto.nonce, "expired", new BadRequestException("Authorization expired — please try again"));
+    if (dto.expiry - chainTime > MAX_TTL_SECS) return this.reject(pid, "execute-batch", dto.nonce, "expired", new BadRequestException("Authorization lifetime exceeds 600 seconds — re-quote and try again"));
+    const quoted = BigInt(dto.quotedNetworkFeeLamports);
+    const networkFee = await adapter.estimateExecuteBatchFee(decoded);
+    if (exceedsDriftBound(networkFee, quoted)) {
+      await this.driftRejected(pid, "execute-batch", quoted, networkFee);
+      return this.reject(pid, "execute-batch", dto.nonce, "drift", new ConflictException("Network fee moved — re-quote and try again"));
+    }
+    const protocolFee = protocolFeeOf(networkFee, leg.bps);
+    const totalFee = networkFee + protocolFee;
+    const maxTotalFee = this.amountOr400(dto.maxTotalFeeLamports, "Max total fee");
+    if (exceedsMaxTotalFee(totalFee, maxTotalFee)) {
+      await this.security.log(pid, "execute.max_total_exceeded", { totalFee: totalFee.toString(), maxTotalFee: maxTotalFee.toString(), networkFee: networkFee.toString(), protocolFee: protocolFee.toString(), feePolicyVersion: version });
+      throw new ConflictException("Total fee exceeds your authorized maximum — re-quote and try again");
+    }
+    const smartSol = BigInt(await adapter.getBalanceOf(chain.address));
+    if (smartSol < totalFee) {
+      return this.reject(pid, "execute-batch", dto.nonce, "insufficient-funds", new BadRequestException(`Insufficient SOL for fee — need ${totalFee} lamports, have ${smartSol}`));
+    }
+    const relayerBal = await adapter.getBalanceOf(this.relayer().publicKey.toBase58());
+    const feeForTx = await adapter.estimateExecuteBatchFee(decoded).catch(() => 5000n);
+    if (BigInt(relayerBal) < feeForTx) {
+      await this.security.log(pid, "execute.relayer_unfunded", {});
+      throw new ServiceUnavailableException("Peridot's fee service is briefly unavailable. No SOL was deducted from your wallet — please try again in a moment.");
+    }
+    const authorityCompressed = coseToCompressedSecp256r1(Buffer.from(authority.publicKey)) as unknown as Uint8Array<ArrayBufferLike>;
+    const { b64urlToBytes } = this.pidSolana;
+    const assertion: PasskeyAssertion = {
+      credentialId: dto.assertion.id,
+      signature: b64urlToBytes(dto.assertion.signature) as unknown as Uint8Array<ArrayBufferLike>,
+      authenticatorData: b64urlToBytes(dto.assertion.authenticatorData) as unknown as Uint8Array<ArrayBufferLike>,
+      clientDataJSON: b64urlToBytes(dto.assertion.clientDataJSON) as unknown as Uint8Array<ArrayBufferLike>,
+    };
+    const slotHash = this.intentHash("execute-batch", dto.assertion.signature, [
+      JSON.stringify(dto.calls),
+      dto.nonce,
+      dto.expiry,
+      version,
+    ]);
+    const claim = await this.idempotency.claimSlot(pid, dto.nonce, BROADCAST_CHAIN_SOLANA, slotHash, "execute-batch");
+    if (claim.decision === "duplicate" && claim.signature) {
+      return { signature: claim.signature, networkFeeLamports: networkFee.toString(), protocolFeeLamports: protocolFee.toString(), status: "confirmed" };
+    }
+    if (claim.decision === "duplicate") {
+      const resolved = await this.resolveDuplicateSlot(pid, adapter, chain.address, "execute-batch", dto.nonce, chainNonce, networkFee, protocolFee);
+      if (resolved) return resolved;
+    }
+    const out = await this.idempotency.broadcastWithResolveThenAct({
+      pid,
+      nonce: dto.nonce,
+      chain: BROADCAST_CHAIN_SOLANA,
+      entryPoint: "execute-batch",
+      broadcast: async () =>
+        adapter
+          .sponsoredExecuteBatchV4(
+            pid,
+            authorityCompressed,
+            decoded,
+            version,
+            networkFee,
+            maxTotalFee,
+            chainNonce,
+            dto.expiry,
+            assertion,
+            this.relayer(),
+            undefined,
+            await this.derivationAuthority(pid),
+          )
+          .then((sig) => ({ signature: sig, result: null })),
+      resolveState: () => this.resolveSvmState(adapter, pid, chain.address, chainNonce),
+    });
+    const signature = out.signature;
+    if (!signature) {
+      await this.security.log(pid, RelayerH1Events.resolveLanded, { entryPoint: "execute-batch", chain: BROADCAST_CHAIN_SOLANA, nonce: dto.nonce, unattributed: true });
+      throw new ServiceUnavailableException("The transaction landed but its receipt is unreadable — support has been alerted, please check state before retrying");
+    }
+    const confirmation = await adapter.waitForConfirmation(signature, 8, 1000);
+    if (confirmation === "failed") {
+      await this.idempotency.recordOutcome(pid, dto.nonce, BROADCAST_CHAIN_SOLANA, "execute-batch", "failed", signature);
+      await this.security.log(pid, "execute.confirm_failed", { entryPoint: "execute-batch", chain: BROADCAST_CHAIN_SOLANA, signature });
+    }
+    const status = confirmation === "confirmed" ? "confirmed" : "pending";
+    await this.security.log(pid, "execute.submitted", {
+      signature,
+      networkFee: networkFee.toString(),
+      protocolFee: protocolFee.toString(),
+      feePolicyVersion: version,
+      callCount: decoded.length,
+      ...(feePolicyWarning ? { feePolicyWarning } : {}),
+    });
+    if (status === "confirmed") {
+      await this.security.log(pid, RelayerH1Events.resolveLanded, { chain: "solana", entryPoint: "execute-batch", nonce: dto.nonce, signature });
+    }
+    await this.reconcile(pid, adapter, signature, networkFee, protocolFee, leg, "execute-batch").catch((err) =>
+      this.logger.warn(`execute-batch reconcile failed for ${signature}: ${(err as Error).message}`),
+    );
+    if (status === "confirmed") {
+      await this.idempotency.recordOutcome(pid, dto.nonce, BROADCAST_CHAIN_SOLANA, "execute-batch", "confirmed", signature);
+    }
+    return { signature, networkFeeLamports: networkFee.toString(), protocolFeeLamports: protocolFee.toString(), status, ...(feePolicyWarning ? { feePolicyWarning } : {}) };
+  }
 }

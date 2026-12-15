@@ -1,0 +1,891 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-15",
+  "classes": [
+    {
+      "key": "cash",
+      "label": "Cash",
+      "risk": 1,
+      "annualReturn": 0,
+      "volatility": 0,
+      "note": "Nominal cash is a zero-yield baseline, not a historical investment distribution. Inflation, FX and custody risks are outside this baseline.",
+      "sources": [],
+      "horizons": []
+    },
+    {
+      "key": "stable",
+      "label": "Reserve-backed stablecoins",
+      "risk": 3,
+      "annualReturn": 0,
+      "volatility": 0,
+      "note": "Holding a stablecoin does not generate yield. Depegging and redemption losses can still occur. A 0% yield assumption is not a zero-loss return distribution; no 1–10Y loss probabilities are calibrated here.",
+      "sources": [
+        {
+          "title": "BIS · Will the real stablecoin please stand up? (2023)",
+          "url": "https://www.bis.org/publications/paper-141-will-real-stablecoin-please-stand-up"
+        }
+      ],
+      "horizons": []
+    },
+    {
+      "key": "gold",
+      "label": "Gold",
+      "risk": 4,
+      "annualReturn": 0.11704629629629627,
+      "volatility": 0.27314599159034497,
+      "note": "Gold can lose value over a year and over a decade. Entry price and holding period matter. These are historical USD spot-gold outcomes, excluding custody costs and token issuer failures.",
+      "sources": [
+        {
+          "title": "NYU Stern · Historical asset returns",
+          "url": "https://pages.stern.nyu.edu/~adamodar/New_Home_Page/datafile/histretSP.html"
+        },
+        {
+          "title": "Erb & Harvey · The Golden Dilemma (2013)",
+          "url": "https://doi.org/10.3386/w18706"
+        }
+      ],
+      "horizons": [
+        {
+          "years": 1,
+          "count": 54,
+          "losses": 19,
+          "median": 0.05840000000000001,
+          "low": -0.16338,
+          "high": 0.35483000000000003,
+          "worstValue": -0.32600000000000007,
+          "worstStart": "1981",
+          "worstEnd": "1981",
+          "bestValue": 1.2655000000000003,
+          "bestStart": "1979",
+          "bestEnd": "1979"
+        },
+        {
+          "years": 3,
+          "count": 52,
+          "losses": 18,
+          "median": 0.19725798820000018,
+          "low": -0.2331049268703999,
+          "high": 0.9036821160511997,
+          "worstValue": -0.363000807148,
+          "worstStart": "2013",
+          "worstEnd": "2015",
+          "bestValue": 3.27553608912,
+          "bestStart": "1972",
+          "bestEnd": "1974"
+        },
+        {
+          "years": 5,
+          "count": 50,
+          "losses": 15,
+          "median": 0.33887900160196427,
+          "low": -0.26609221544652517,
+          "high": 1.7404376533286725,
+          "worstValue": -0.44592973089556476,
+          "worstStart": "1981",
+          "worstEnd": "1985",
+          "bestValue": 3.20515356521651,
+          "bestStart": "1976",
+          "bestEnd": "1980"
+        },
+        {
+          "years": 10,
+          "count": 45,
+          "losses": 10,
+          "median": 0.5482325313231993,
+          "low": -0.27417006219091844,
+          "high": 3.5132965103910876,
+          "worstValue": -0.4005735390961369,
+          "worstStart": "1988",
+          "worstEnd": "1997",
+          "bestValue": 8.112765063540119,
+          "bestStart": "1972",
+          "bestEnd": "1981"
+        }
+      ]
+    },
+    {
+      "key": "equityLarge",
+      "label": "Large-cap stocks",
+      "risk": 5,
+      "annualReturn": 0.12482592592592597,
+      "volatility": 0.17043376202998195,
+      "note": "US S&P 500 total-return proxy with dividends; not every stock or ETF tracks this benchmark. An index distribution is not the return distribution of an individual company. Bankruptcy can wipe out a shareholder even if the market later recovers. Leveraged/inverse funds need a separate daily-reset model and are excluded from the simulation.",
+      "sources": [
+        {
+          "title": "NYU Stern · Historical asset returns",
+          "url": "https://pages.stern.nyu.edu/~adamodar/New_Home_Page/datafile/histretSP.html"
+        },
+        {
+          "title": "Bessembinder · Do stocks outperform Treasury bills?",
+          "url": "https://wpcarey.asu.edu/department-finance/faculty-research/do-stocks-outperform-treasury-bills"
+        },
+        {
+          "title": "SEC · Corporate bankruptcy",
+          "url": "https://www.sec.gov/files/investor/pubs/bankrupt.htm"
+        },
+        {
+          "title": "SEC/FINRA · Leveraged and inverse ETFs",
+          "url": "https://www.sec.gov/files/investor/pubs/leveragedetfs-alert.htm"
+        }
+      ],
+      "horizons": [
+        {
+          "years": 1,
+          "count": 54,
+          "losses": 11,
+          "median": 0.16215000000000002,
+          "low": -0.11004000000000003,
+          "high": 0.31407999999999997,
+          "worstValue": -0.36549999999999994,
+          "worstStart": "2008",
+          "worstEnd": "2008",
+          "bestValue": 0.3720000000000001,
+          "bestStart": "1995",
+          "bestEnd": "1995"
+        },
+        {
+          "years": 3,
+          "count": 52,
+          "losses": 8,
+          "median": 0.46876085780300014,
+          "low": -0.11363469655599988,
+          "high": 0.735244549636,
+          "worstValue": -0.37427700083500004,
+          "worstStart": "2000",
+          "worstEnd": "2002",
+          "bestValue": 1.2402987375999999,
+          "bestStart": "1995",
+          "bestEnd": "1997"
+        },
+        {
+          "years": 5,
+          "count": 50,
+          "losses": 5,
+          "median": 0.9540964819736578,
+          "low": 0.0006188490755224593,
+          "high": 1.3284696648289325,
+          "worstValue": -0.1105606365901981,
+          "worstStart": "2000",
+          "worstEnd": "2004",
+          "bestValue": 2.4758285544615464,
+          "bestStart": "1995",
+          "bestEnd": "1999"
+        },
+        {
+          "years": 10,
+          "count": 45,
+          "losses": 2,
+          "median": 2.387418071256272,
+          "low": 0.8128383507209997,
+          "high": 3.942925191700814,
+          "worstValue": -0.12785346845413825,
+          "worstStart": "1999",
+          "worstEnd": "2008",
+          "bestValue": 4.716392635656691,
+          "bestStart": "1989",
+          "bestEnd": "1998"
+        }
+      ]
+    },
+    {
+      "key": "equityMid",
+      "label": "Mid-cap stocks",
+      "risk": 6,
+      "annualReturn": 0.11100753893846704,
+      "volatility": 0.17815021023012131,
+      "note": "S&P MidCap 400 ETF (IJH) monthly adjusted close, 2000-06 to 2026-11, as a US mid-cap total-return proxy. An index fund is not the return distribution of one company; US mid-cap is not every market definition. Nominal USD, before tax and custody.",
+      "sources": [
+        {
+          "title": "Yahoo Finance · IJH (S&P MidCap 400 ETF) monthly adjusted close",
+          "url": "https://finance.yahoo.com/quote/IJH/history/"
+        },
+        {
+          "title": "Bessembinder · Do stocks outperform Treasury bills?",
+          "url": "https://wpcarey.asu.edu/department-finance/faculty-research/do-stocks-outperform-treasury-bills"
+        }
+      ],
+      "horizons": [
+        {
+          "years": 1,
+          "count": 306,
+          "losses": 79,
+          "median": 0.11622918268425864,
+          "low": -0.08751150133045438,
+          "high": 0.32026640469702705,
+          "worstValue": -0.4175163464188191,
+          "worstStart": "2008-02",
+          "worstEnd": "2009-02",
+          "bestValue": 0.8345102609808495,
+          "bestStart": "2020-03",
+          "bestEnd": "2021-03"
+        },
+        {
+          "years": 3,
+          "count": 282,
+          "losses": 29,
+          "median": 0.35672370595013425,
+          "low": -0.000426932864297142,
+          "high": 0.6661953109686475,
+          "worstValue": -0.39579543682760776,
+          "worstStart": "2006-02",
+          "worstEnd": "2009-02",
+          "bestValue": 1.2534801370550372,
+          "bestStart": "2009-02",
+          "bestEnd": "2012-02"
+        },
+        {
+          "years": 5,
+          "count": 258,
+          "losses": 5,
+          "median": 0.5787286508420137,
+          "low": 0.18569254188612705,
+          "high": 1.0718800949964404,
+          "worstValue": -0.20571858026167467,
+          "worstStart": "2004-02",
+          "worstEnd": "2009-02",
+          "bestValue": 2.264390062076183,
+          "bestStart": "2009-02",
+          "bestEnd": "2014-02"
+        },
+        {
+          "years": 10,
+          "count": 198,
+          "losses": 0,
+          "median": 1.6065275353887918,
+          "low": 1.0828000130743778,
+          "high": 2.288324900496858,
+          "worstValue": 0.4868491400106929,
+          "worstStart": "2000-08",
+          "worstEnd": "2010-08",
+          "bestValue": 3.886972603328889,
+          "bestStart": "2009-02",
+          "bestEnd": "2019-02"
+        }
+      ]
+    },
+    {
+      "key": "equitySmall",
+      "label": "Small / micro-cap stocks",
+      "risk": 7,
+      "annualReturn": 0.13581481481481486,
+      "volatility": 0.26106928409358093,
+      "note": "US bottom-decile equity portfolio proxy; not a global small-cap forecast. An index distribution is not the return distribution of an individual company. Bankruptcy can wipe out a shareholder even if the market later recovers. Leveraged/inverse funds need a separate daily-reset model and are excluded from the simulation.",
+      "sources": [
+        {
+          "title": "NYU Stern · Historical asset returns",
+          "url": "https://pages.stern.nyu.edu/~adamodar/New_Home_Page/datafile/histretSP.html"
+        },
+        {
+          "title": "Bessembinder · Do stocks outperform Treasury bills?",
+          "url": "https://wpcarey.asu.edu/department-finance/faculty-research/do-stocks-outperform-treasury-bills"
+        },
+        {
+          "title": "SEC · Corporate bankruptcy",
+          "url": "https://www.sec.gov/files/investor/pubs/bankrupt.htm"
+        },
+        {
+          "title": "SEC/FINRA · Leveraged and inverse ETFs",
+          "url": "https://www.sec.gov/files/investor/pubs/leveragedetfs-alert.htm"
+        }
+      ],
+      "horizons": [
+        {
+          "years": 1,
+          "count": 54,
+          "losses": 16,
+          "median": 0.16774999999999995,
+          "low": -0.15697,
+          "high": 0.4482500000000002,
+          "worstValue": -0.4468,
+          "worstStart": "2008",
+          "worstEnd": "2008",
+          "bestValue": 0.9123000000000001,
+          "bestStart": "2003",
+          "bestEnd": "2003"
+        },
+        {
+          "years": 3,
+          "count": 52,
+          "losses": 7,
+          "median": 0.35962346150500013,
+          "low": -0.08616229354300016,
+          "high": 1.3250067648308004,
+          "worstValue": -0.5519122047999998,
+          "worstStart": "1972",
+          "worstEnd": "1974",
+          "bestValue": 2.0919955840639997,
+          "bestStart": "1975",
+          "bestEnd": "1977"
+        },
+        {
+          "years": 5,
+          "count": 50,
+          "losses": 4,
+          "median": 0.7190114195237589,
+          "low": 0.05971406823488459,
+          "high": 2.0578240013263986,
+          "worstValue": -0.27529433579324325,
+          "worstStart": "2004",
+          "worstEnd": "2008",
+          "bestValue": 4.646733467150396,
+          "bestStart": "1975",
+          "bestEnd": "1979"
+        },
+        {
+          "years": 10,
+          "count": 45,
+          "losses": 0,
+          "median": 1.7093999143766876,
+          "low": 0.721174378591649,
+          "high": 4.29608158600662,
+          "worstValue": 0.38504616169885386,
+          "worstStart": "1981",
+          "worstEnd": "1990",
+          "bestValue": 10.218581551668313,
+          "bestStart": "1975",
+          "bestEnd": "1984"
+        }
+      ]
+    },
+    {
+      "key": "etf",
+      "label": "Broad equity ETFs",
+      "risk": 4,
+      "annualReturn": 0.12482592592592597,
+      "volatility": 0.17043376202998195,
+      "note": "US S&P 500 total-return proxy with dividends; not every stock or ETF tracks this benchmark. An index distribution is not the return distribution of an individual company. Bankruptcy can wipe out a shareholder even if the market later recovers. Leveraged/inverse funds need a separate daily-reset model and are excluded from the simulation.",
+      "sources": [
+        {
+          "title": "NYU Stern · Historical asset returns",
+          "url": "https://pages.stern.nyu.edu/~adamodar/New_Home_Page/datafile/histretSP.html"
+        },
+        {
+          "title": "Bessembinder · Do stocks outperform Treasury bills?",
+          "url": "https://wpcarey.asu.edu/department-finance/faculty-research/do-stocks-outperform-treasury-bills"
+        },
+        {
+          "title": "SEC · Corporate bankruptcy",
+          "url": "https://www.sec.gov/files/investor/pubs/bankrupt.htm"
+        },
+        {
+          "title": "SEC/FINRA · Leveraged and inverse ETFs",
+          "url": "https://www.sec.gov/files/investor/pubs/leveragedetfs-alert.htm"
+        }
+      ],
+      "horizons": [
+        {
+          "years": 1,
+          "count": 54,
+          "losses": 11,
+          "median": 0.16215000000000002,
+          "low": -0.11004000000000003,
+          "high": 0.31407999999999997,
+          "worstValue": -0.36549999999999994,
+          "worstStart": "2008",
+          "worstEnd": "2008",
+          "bestValue": 0.3720000000000001,
+          "bestStart": "1995",
+          "bestEnd": "1995"
+        },
+        {
+          "years": 3,
+          "count": 52,
+          "losses": 8,
+          "median": 0.46876085780300014,
+          "low": -0.11363469655599988,
+          "high": 0.735244549636,
+          "worstValue": -0.37427700083500004,
+          "worstStart": "2000",
+          "worstEnd": "2002",
+          "bestValue": 1.2402987375999999,
+          "bestStart": "1995",
+          "bestEnd": "1997"
+        },
+        {
+          "years": 5,
+          "count": 50,
+          "losses": 5,
+          "median": 0.9540964819736578,
+          "low": 0.0006188490755224593,
+          "high": 1.3284696648289325,
+          "worstValue": -0.1105606365901981,
+          "worstStart": "2000",
+          "worstEnd": "2004",
+          "bestValue": 2.4758285544615464,
+          "bestStart": "1995",
+          "bestEnd": "1999"
+        },
+        {
+          "years": 10,
+          "count": 45,
+          "losses": 2,
+          "median": 2.387418071256272,
+          "low": 0.8128383507209997,
+          "high": 3.942925191700814,
+          "worstValue": -0.12785346845413825,
+          "worstStart": "1999",
+          "worstEnd": "2008",
+          "bestValue": 4.716392635656691,
+          "bestStart": "1989",
+          "bestEnd": "1998"
+        }
+      ]
+    },
+    {
+      "key": "cryptoEtf",
+      "label": "Crypto index ETFs",
+      "risk": 8,
+      "annualReturn": 1.7047738043936214,
+      "volatility": 0.951332268972637,
+      "note": "Uses the same equal-weight major-crypto basket as a proxy for a top-20 crypto index fund: an ETF-style basket of crypto exposures, not an equity ETF. The CMC20 token itself has only about one year of history, so its older class windows are proxied by the basket; no delisting-adjusted index dataset is available.",
+      "sources": [
+        {
+          "title": "Yahoo Finance · major crypto monthly histories (26 assets)",
+          "url": "https://finance.yahoo.com/markets/crypto/all/"
+        },
+        {
+          "title": "Ammann, Liebi, Burdorf & Stöckl · Survivorship and Delisting Bias",
+          "url": "https://www.sebastianstoeckl.com/publications/wp2022_liebi_survivorship/"
+        }
+      ],
+      "horizons": [
+        {
+          "years": 1,
+          "count": 134,
+          "losses": 42,
+          "median": 0.6181841557596033,
+          "low": -0.5035784256338754,
+          "high": 12.62458110504231,
+          "worstValue": -0.745473930460331,
+          "worstStart": "2021-12",
+          "worstEnd": "2022-12",
+          "bestValue": 70.84426245006858,
+          "bestStart": "2016-12",
+          "bestEnd": "2017-12"
+        },
+        {
+          "years": 3,
+          "count": 110,
+          "losses": 6,
+          "median": 8.551954915569056,
+          "low": 0.1766875413727006,
+          "high": 63.349031724509096,
+          "worstValue": -0.5460036736987098,
+          "worstStart": "2021-10",
+          "worstEnd": "2024-10",
+          "bestValue": 290.5404799522572,
+          "bestStart": "2015-04",
+          "bestEnd": "2018-04"
+        },
+        {
+          "years": 5,
+          "count": 86,
+          "losses": 9,
+          "median": 25.631970068741673,
+          "low": 0.22681263298991627,
+          "high": 790.4963611995786,
+          "worstValue": -0.6600261943213324,
+          "worstStart": "2021-11",
+          "worstEnd": "2026-11",
+          "bestValue": 1555.7313396761222,
+          "bestStart": "2016-10",
+          "bestEnd": "2021-10"
+        },
+        {
+          "years": 10,
+          "count": 26,
+          "losses": 0,
+          "median": 1214.3543721224605,
+          "low": 563.1518525651925,
+          "high": 3146.4427456003523,
+          "worstValue": 408.501403726064,
+          "worstStart": "2016-11",
+          "worstEnd": "2026-11",
+          "bestValue": 3559.69727851705,
+          "bestStart": "2015-01",
+          "bestEnd": "2025-01"
+        }
+      ]
+    },
+    {
+      "key": "leveraged",
+      "label": "Leveraged / inverse ETFs",
+      "risk": 10,
+      "annualReturn": null,
+      "volatility": null,
+      "note": "Equal-weight, monthly-rebalanced basket of TQQQ, SQQQ, UPRO and SPXU monthly adjusted closes since 2010-03. Daily-reset leveraged and inverse funds are path dependent; long and inverse funds are both included, and pooling them is illustrative category evidence, not a buy-and-hold forecast.",
+      "sources": [
+        {
+          "title": "SEC/FINRA · Leveraged and inverse ETFs",
+          "url": "https://www.sec.gov/files/investor/pubs/leveragedetfs-alert.htm"
+        },
+        {
+          "title": "Yahoo Finance · TQQQ / SQQQ / UPRO / SPXU monthly adjusted close",
+          "url": "https://finance.yahoo.com/quote/TQQQ/history/"
+        }
+      ],
+      "horizons": [
+        {
+          "years": 1,
+          "count": 189,
+          "losses": 152,
+          "median": -0.03368423106566887,
+          "low": -0.12290529450554363,
+          "high": 0.027244376935610416,
+          "worstValue": -0.29211460552144675,
+          "worstStart": "2019-06",
+          "worstEnd": "2020-06",
+          "bestValue": 0.0750702733306352,
+          "bestStart": "2022-11",
+          "bestEnd": "2023-11"
+        },
+        {
+          "years": 3,
+          "count": 165,
+          "losses": 160,
+          "median": -0.09552695843486514,
+          "low": -0.30080080740750775,
+          "high": -0.027370147767705327,
+          "worstValue": -0.36567403138008314,
+          "worstStart": "2019-06",
+          "worstEnd": "2022-06",
+          "bestValue": 0.017507570898866343,
+          "bestStart": "2022-03",
+          "bestEnd": "2025-03"
+        },
+        {
+          "years": 5,
+          "count": 141,
+          "losses": 141,
+          "median": -0.22991932235356816,
+          "low": -0.3440650482017702,
+          "high": -0.11579108456835574,
+          "worstValue": -0.3778706354851893,
+          "worstStart": "2017-11",
+          "worstEnd": "2022-11",
+          "bestValue": -0.04770017727652098,
+          "bestStart": "2021-05",
+          "bestEnd": "2026-05"
+        },
+        {
+          "years": 10,
+          "count": 81,
+          "losses": 81,
+          "median": -0.42762956287198284,
+          "low": -0.4875050000000001,
+          "high": -0.3831485629292033,
+          "worstValue": -0.504019640545456,
+          "worstStart": "2010-10",
+          "worstEnd": "2020-10",
+          "bestValue": -0.36882517695226236,
+          "bestStart": "2016-05",
+          "bestEnd": "2026-05"
+        }
+      ]
+    },
+    {
+      "key": "cryptoLarge",
+      "label": "Large-cap crypto",
+      "risk": 8,
+      "annualReturn": 1.7047738043936214,
+      "volatility": 0.951332268972637,
+      "note": "Equal-weight, monthly-rebalanced basket of 26 major crypto assets (Yahoo Finance monthly closes, 2014-10 to 2026-11; constituents enter as data starts). Includes faded assets such as EOS, XLM, LTC, BCH and ETC, but excludes coins without data and all delisted tokens. Limited proxy, not a forecast or failure probability.",
+      "sources": [
+        {
+          "title": "Yahoo Finance · major crypto monthly histories (26 assets)",
+          "url": "https://finance.yahoo.com/markets/crypto/all/"
+        },
+        {
+          "title": "Ammann, Liebi, Burdorf & Stöckl · Survivorship and Delisting Bias",
+          "url": "https://www.sebastianstoeckl.com/publications/wp2022_liebi_survivorship/"
+        }
+      ],
+      "horizons": [
+        {
+          "years": 1,
+          "count": 134,
+          "losses": 42,
+          "median": 0.6181841557596033,
+          "low": -0.5035784256338754,
+          "high": 12.62458110504231,
+          "worstValue": -0.745473930460331,
+          "worstStart": "2021-12",
+          "worstEnd": "2022-12",
+          "bestValue": 70.84426245006858,
+          "bestStart": "2016-12",
+          "bestEnd": "2017-12"
+        },
+        {
+          "years": 3,
+          "count": 110,
+          "losses": 6,
+          "median": 8.551954915569056,
+          "low": 0.1766875413727006,
+          "high": 63.349031724509096,
+          "worstValue": -0.5460036736987098,
+          "worstStart": "2021-10",
+          "worstEnd": "2024-10",
+          "bestValue": 290.5404799522572,
+          "bestStart": "2015-04",
+          "bestEnd": "2018-04"
+        },
+        {
+          "years": 5,
+          "count": 86,
+          "losses": 9,
+          "median": 25.631970068741673,
+          "low": 0.22681263298991627,
+          "high": 790.4963611995786,
+          "worstValue": -0.6600261943213324,
+          "worstStart": "2021-11",
+          "worstEnd": "2026-11",
+          "bestValue": 1555.7313396761222,
+          "bestStart": "2016-10",
+          "bestEnd": "2021-10"
+        },
+        {
+          "years": 10,
+          "count": 26,
+          "losses": 0,
+          "median": 1214.3543721224605,
+          "low": 563.1518525651925,
+          "high": 3146.4427456003523,
+          "worstValue": 408.501403726064,
+          "worstStart": "2016-11",
+          "worstEnd": "2026-11",
+          "bestValue": 3559.69727851705,
+          "bestStart": "2015-01",
+          "bestEnd": "2025-01"
+        }
+      ]
+    },
+    {
+      "key": "cryptoMid",
+      "label": "Mid-cap crypto",
+      "risk": 9,
+      "annualReturn": 1.352317281119,
+      "volatility": 1.230441322484,
+      "note": "Pooled individual-coin monthly holding-period windows for a current cap-band sample (CoinGecko Pro daily history, 2013-2026), with curated faded/failed coins included. Coins whose history stops or with no provider data are not delisting-completed; this is a limited evidence view, not a forecast or failure probability. Higher tiers show wider short-horizon dispersion and heavier long-horizon losses.",
+      "sources": [
+        {
+          "title": "CoinGecko Pro · monthly coin history (cap-tier baskets)",
+          "url": "https://www.coingecko.com/en/api"
+        },
+        {
+          "title": "Ammann, Liebi, Burdorf & Stöckl · Survivorship and Delisting Bias",
+          "url": "https://www.sebastianstoeckl.com/publications/wp2022_liebi_survivorship/"
+        }
+      ],
+      "horizons": [
+        {
+          "years": 1,
+          "count": 2616,
+          "losses": 1341,
+          "median": -0.0278103579,
+          "low": -0.7174130159,
+          "high": 3.6604566754,
+          "worstValue": -0.9442774804,
+          "worstStart": "2017-12",
+          "worstEnd": "2018-12",
+          "bestValue": 858712.5329013651,
+          "bestStart": "2020-10",
+          "bestEnd": "2021-10"
+        },
+        {
+          "years": 3,
+          "count": 1732,
+          "losses": 689,
+          "median": 0.4446562006,
+          "low": -0.7224417193,
+          "high": 17.6790824152,
+          "worstValue": -0.9604861227,
+          "worstStart": "2021-04",
+          "worstEnd": "2024-04",
+          "bestValue": 135278.4633276097,
+          "bestStart": "2020-12",
+          "bestEnd": "2023-12"
+        },
+        {
+          "years": 5,
+          "count": 996,
+          "losses": 318,
+          "median": 1.4309604941,
+          "low": -0.8262712416,
+          "high": 49.2176813268,
+          "worstValue": -0.9945655024,
+          "worstStart": "2021-03",
+          "worstEnd": "2026-03",
+          "bestValue": 136308.0635830655,
+          "bestStart": "2020-11",
+          "bestEnd": "2025-11"
+        },
+        {
+          "years": 10,
+          "count": 144,
+          "losses": 0,
+          "median": 91.6912400989,
+          "low": 9.8073249853,
+          "high": 916.0451647358,
+          "worstValue": 0.8070356681,
+          "worstStart": "2013-11",
+          "worstEnd": "2023-11",
+          "bestValue": 2392.8547009979,
+          "bestStart": "2015-01",
+          "bestEnd": "2025-01"
+        }
+      ]
+    },
+    {
+      "key": "cryptoSmall",
+      "label": "Small-cap crypto",
+      "risk": 10,
+      "annualReturn": 1.254602494276,
+      "volatility": 1.311530188381,
+      "note": "Pooled individual-coin monthly holding-period windows for a current cap-band sample (CoinGecko Pro daily history, 2013-2026), with curated faded/failed coins included. Coins whose history stops or with no provider data are not delisting-completed; this is a limited evidence view, not a forecast or failure probability. Higher tiers show wider short-horizon dispersion and heavier long-horizon losses.",
+      "sources": [
+        {
+          "title": "CoinGecko Pro · monthly coin history (cap-tier baskets)",
+          "url": "https://www.coingecko.com/en/api"
+        },
+        {
+          "title": "Ammann, Liebi, Burdorf & Stöckl · Survivorship and Delisting Bias",
+          "url": "https://www.sebastianstoeckl.com/publications/wp2022_liebi_survivorship/"
+        }
+      ],
+      "horizons": [
+        {
+          "years": 1,
+          "count": 2983,
+          "losses": 1779,
+          "median": -0.2055988836,
+          "low": -0.7455872312,
+          "high": 4.0067919968,
+          "worstValue": -0.9987777696,
+          "worstStart": "2018-04",
+          "worstEnd": "2019-04",
+          "bestValue": 2565.4826647743,
+          "bestStart": "2020-11",
+          "bestEnd": "2021-11"
+        },
+        {
+          "years": 3,
+          "count": 2022,
+          "losses": 1200,
+          "median": -0.3091795899,
+          "low": -0.8457951029,
+          "high": 10.2978203938,
+          "worstValue": -0.9796904425,
+          "worstStart": "2016-10",
+          "worstEnd": "2019-10",
+          "bestValue": 551.883090532,
+          "bestStart": "2014-12",
+          "bestEnd": "2017-12"
+        },
+        {
+          "years": 5,
+          "count": 1247,
+          "losses": 693,
+          "median": -0.2305126155,
+          "low": -0.9412941796,
+          "high": 17.8842061406,
+          "worstValue": -0.9991321532,
+          "worstStart": "2021-03",
+          "worstEnd": "2026-03",
+          "bestValue": 564.9984651232,
+          "bestStart": "2019-09",
+          "bestEnd": "2024-09"
+        },
+        {
+          "years": 10,
+          "count": 77,
+          "losses": 13,
+          "median": 6.8007329483,
+          "low": -0.5544182151,
+          "high": 36.3636027787,
+          "worstValue": -0.9841304598,
+          "worstStart": "2016-07",
+          "worstEnd": "2026-07",
+          "bestValue": 94.1814593378,
+          "bestStart": "2015-08",
+          "bestEnd": "2025-08"
+        }
+      ]
+    },
+    {
+      "key": "cryptoMicro",
+      "label": "Micro-cap crypto",
+      "risk": 10,
+      "annualReturn": 5.489854459717,
+      "volatility": 2.01956952563,
+      "note": "Pooled individual-coin monthly holding-period windows for a current cap-band sample (CoinGecko Pro daily history, 2013-2026), with curated faded/failed coins included. Coins whose history stops or with no provider data are not delisting-completed; this is a limited evidence view, not a forecast or failure probability. Higher tiers show wider short-horizon dispersion and heavier long-horizon losses.",
+      "sources": [
+        {
+          "title": "CoinGecko Pro · monthly coin history (cap-tier baskets)",
+          "url": "https://www.coingecko.com/en/api"
+        },
+        {
+          "title": "Ammann, Liebi, Burdorf & Stöckl · Survivorship and Delisting Bias",
+          "url": "https://www.sebastianstoeckl.com/publications/wp2022_liebi_survivorship/"
+        }
+      ],
+      "horizons": [
+        {
+          "years": 1,
+          "count": 4246,
+          "losses": 2556,
+          "median": -0.2625935094,
+          "low": -0.834435052,
+          "high": 5.3373353315,
+          "worstValue": -0.9999988439,
+          "worstStart": "2022-03",
+          "worstEnd": "2023-03",
+          "bestValue": 4783.0557904154,
+          "bestStart": "2019-10",
+          "bestEnd": "2021-03"
+        },
+        {
+          "years": 3,
+          "count": 3224,
+          "losses": 2035,
+          "median": -0.4542866426,
+          "low": -0.9354819828,
+          "high": 20.3876131914,
+          "worstValue": -0.9999994259,
+          "worstStart": "2022-03",
+          "worstEnd": "2025-03",
+          "bestValue": 12444.8302666103,
+          "bestStart": "2019-10",
+          "bestEnd": "2023-03"
+        },
+        {
+          "years": 5,
+          "count": 2323,
+          "losses": 1446,
+          "median": -0.5208113684,
+          "low": -0.9761628866,
+          "high": 24.7522936667,
+          "worstValue": -0.9999991239,
+          "worstStart": "2021-11",
+          "worstEnd": "2026-11",
+          "bestValue": 2446.7114242185,
+          "bestStart": "2016-04",
+          "bestEnd": "2021-04"
+        },
+        {
+          "years": 10,
+          "count": 641,
+          "losses": 306,
+          "median": 0.0940439142,
+          "low": -0.9602263429,
+          "high": 18.7324317488,
+          "worstValue": -0.9993259973,
+          "worstStart": "2013-11",
+          "worstEnd": "2023-11",
+          "bestValue": 283.7771527832,
+          "bestStart": "2014-11",
+          "bestEnd": "2024-11"
+        }
+      ]
+    }
+  ]
+}

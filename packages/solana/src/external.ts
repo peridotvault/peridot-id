@@ -1,7 +1,8 @@
 // Plain SOL/SPL transfers for an EXTERNAL (injected) wallet. Phantom signs and
 // broadcasts; this module only builds the transaction, because web3.js may live
 // behind this package (web3.js layering rule) and the wallet app may not.
-import { Connection, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
+import { Connection, PublicKey, SystemProgram, Transaction, TransactionInstruction } from "@solana/web3.js";
+import { b64urlToBytes } from "@peridotvault/pid-core";
 import {
   createAssociatedTokenAccountIdempotentInstruction,
   createTransferInstruction,
@@ -11,6 +12,13 @@ import {
 /** Opaque handle: callers forward `transaction` to the provider untouched. */
 export interface PreparedExternalTransfer {
   transaction: object;
+}
+
+/** One program call from a server-built swap quote (base64url instruction data). */
+export interface ExternalSwapCall {
+  target: string;
+  metas: { address: string; writable: boolean; signer: boolean }[];
+  data: string;
 }
 
 /**
@@ -38,6 +46,37 @@ export async function buildExternalTransfer(input: {
     // Idempotent: an existing destination account is left alone.
     transaction.add(createAssociatedTokenAccountIdempotentInstruction(from, destination, to, mint));
     transaction.add(createTransferInstruction(source, destination, from, input.amount));
+  }
+  return { transaction };
+}
+
+/**
+ * Assemble a server-quoted Solana swap (Jupiter build calls) into one
+ * transaction signed by an external wallet (`feePayer`). No fee payment is
+ * added here — the wallet adds its own when it signs.
+ */
+export async function buildExternalSwap(input: {
+  rpcUrl: string;
+  feePayer: string;
+  calls: ExternalSwapCall[];
+}): Promise<PreparedExternalTransfer> {
+  const { blockhash } = await new Connection(input.rpcUrl, "confirmed").getLatestBlockhash();
+  const transaction = new Transaction({
+    feePayer: new PublicKey(input.feePayer),
+    recentBlockhash: blockhash,
+  });
+  for (const call of input.calls) {
+    transaction.add(
+      new TransactionInstruction({
+        programId: new PublicKey(call.target),
+        keys: call.metas.map((m) => ({
+          pubkey: new PublicKey(m.address),
+          isSigner: m.signer,
+          isWritable: m.writable,
+        })),
+        data: Buffer.from(b64urlToBytes(call.data)) as Buffer,
+      }),
+    );
   }
   return { transaction };
 }

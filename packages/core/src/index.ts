@@ -22,6 +22,7 @@ export {
   buildCloseSessionPayload,
   buildExecutePayloadV3,
   buildExecutePayloadV4,
+  buildExecuteBatchPayloadV4,
   buildRegisterSessionPayload,
   buildRevokeSessionPayload,
   buildSessionPayload,
@@ -29,6 +30,11 @@ export {
   buildWithdrawTokenPayloadV4,
   CHAIN_MIN_LAMPORTS_V2,
   executeCallHash,
+  executeBatchCallHash,
+  serializeExecuteBatch,
+  IX_BATCH,
+  MAX_BATCH_CALLS,
+  MAX_BATCH_METAS,
   EXECUTE_FLAG,
   FEE_POLICY_V2,
   IX_VAULT,
@@ -113,7 +119,7 @@ export {
   u64le,
 } from "./bytes.js";
 export type { Bytes } from "./bytes.js";
-export type { ExecuteMeta, SessionMeta } from "./hash.js";
+export type { ExecuteMeta, SessionMeta, ExecuteBatchCall } from "./hash.js";
 export {
   assertCeremonyOrigin,
   authenticatePasskey,

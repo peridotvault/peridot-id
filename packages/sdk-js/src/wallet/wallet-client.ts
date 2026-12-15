@@ -1,7 +1,7 @@
 // Peridot wallet client (task 009) — the PRD_v5 §9 surface over the Solana adapter.
 
 import { PublicKey } from "@peridotvault/pid-core";
-import { b64url, b64urlToBytes, buildActivatePayload, buildActivatePayloadV2, buildActivatePayloadV3, buildActivatePayloadV4, buildExecutePayloadV4, buildUpdateAuthorityPayloadV2, buildUpdateAuthorityPayloadV3, buildWithdrawPayload, buildWithdrawPayloadV2, buildWithdrawSolPayloadV4, buildWithdrawTokenPayload, buildWithdrawTokenPayloadV2, buildWithdrawTokenPayloadV4, executeCallHash, pidToSeed32, SolanaAdapter, SolanaRpc } from "@peridotvault/pid-solana";
+import { b64url, b64urlToBytes, buildActivatePayload, buildActivatePayloadV2, buildActivatePayloadV3, buildActivatePayloadV4, buildExecuteBatchPayloadV4, buildExecutePayloadV4, executeBatchCallHash, buildUpdateAuthorityPayloadV2, buildUpdateAuthorityPayloadV3, buildWithdrawPayload, buildWithdrawPayloadV2, buildWithdrawSolPayloadV4, buildWithdrawTokenPayload, buildWithdrawTokenPayloadV2, buildWithdrawTokenPayloadV4, executeCallHash, pidToSeed32, SolanaAdapter, SolanaRpc } from "@peridotvault/pid-solana";
 import type { NftItem, ParsedTx, PasskeySigner, TokenBalance, TokenInfo, TransactionStatus } from "@peridotvault/pid-solana";
 import type { ApiError, Authority, Chain, ChainAccount, LinkedWallet, RegistryToken, WalletTransaction } from "@peridotvault/pid-types";
 import { FeePayerManager, type SecretStore } from "@peridotvault/pid-core";
@@ -49,6 +49,18 @@ export interface ExecuteInput {
   target: string; // target program (never the smart-account program)
   metas: ExecuteMetaInput[]; // bound CPI accounts, in order (PDA as signer required)
   data: string; // base64url inner instruction data (≤ 10_240 bytes)
+}
+
+export interface ExecuteBatchCallInput {
+  target: string;
+  metas: ExecuteMetaInput[];
+  data: string;
+}
+
+export interface ExecuteBatchInput {
+  calls: ExecuteBatchCallInput[];
+  /** Server-issued swap quote to bind this batch against. */
+  quoteId?: string;
 }
 
 interface ApiLike {
@@ -686,6 +698,77 @@ export class PeridotWallet {
         return attempt(freshNonce, quote);
       }
       // Network fee moved beyond the drift bound — re-quote once and sign fresh intent.
+      if (/moved — re-quote|re-quote/i.test(e.message)) {
+        const fresh = await getQuote();
+        if (opts?.onQuote && !(await opts.onQuote(fresh))) throw new FeeApprovalDeniedError();
+        const freshNonce = await adapter.getNonce(pid);
+        return attempt(freshNonce, fresh);
+      }
+      throw e;
+    }
+  }
+
+  /**
+   * Relayer-sponsored batch execute (V4 domain, disc 36): several CPI calls
+   * under one passkey assertion.
+   */
+  async executeBatch(input: ExecuteBatchInput, opts?: { expectedPid?: string; onQuote?: FeeApprovalHandler }): Promise<SponsoredSubmitResult> {
+    if (!this.passkeySigner) throw new Error("executeBatch requires an inline passkey signer");
+    const pid = await this.pid();
+    const accountId = pidToSeed32(pid);
+    const adapter = await this.solana();
+    const calls = input.calls.map((call) => ({
+      target: new PublicKey(call.target),
+      metas: call.metas.map((m) => ({ address: new PublicKey(m.address), writable: m.writable, signer: m.signer })),
+      data: b64urlToBytes(call.data),
+    }));
+
+    const getQuote = async () => {
+      const quoteRes = await this.api.post<FeeQuoteView & FeeQuoteV2>("/v1/wallet/execute-batch/quote", { calls: input.calls });
+      if (!quoteRes.ok || "statusCode" in quoteRes.data) throw new Error("Failed to get a fee quote");
+      const quote = quoteRes.data as FeeQuoteView & FeeQuoteV2;
+      assertChainEcho(quote.chain, await this.selectedSolanaReference());
+      return normalizeFeeQuote(quote);
+    };
+
+    const attempt = async (n: bigint, quote: NormalizedFeeQuote): Promise<SponsoredSubmitResult> => {
+      const expiry = Math.floor(quote.chainTime) + 300;
+      const callHash = await executeBatchCallHash(calls);
+      const p = await buildExecuteBatchPayloadV4(accountId, n, expiry, quote.feePolicyVersion, BigInt(quote.maxTotalFee), callHash);
+      const a = await this.signer().sign(p, {});
+      const res = await this.api.post<SponsoredSubmitResult>("/v1/wallet/execute-batch", {
+        calls: input.calls,
+        ...(input.quoteId ? { quoteId: input.quoteId } : {}),
+        nonce: n.toString(),
+        expiry,
+        feePolicyVersion: quote.feePolicyVersion,
+        quotedNetworkFeeLamports: quote.networkFee,
+        maxTotalFeeLamports: quote.maxTotalFee,
+        assertion: {
+          id: a.credentialId,
+          signature: b64url(a.signature),
+          authenticatorData: b64url(a.authenticatorData),
+          clientDataJSON: b64url(a.clientDataJSON),
+        },
+      });
+      if (!res.ok || "statusCode" in res.data) {
+        const msg = (res.data as { message?: string | string[] }).message ?? "Execute failed";
+        throw new Error(Array.isArray(msg) ? msg.join(" ") : msg);
+      }
+      return res.data as SponsoredSubmitResult;
+    };
+
+    const nonce = await adapter.getNonce(pid);
+    const quote = await getQuote();
+    if (opts?.onQuote && !(await opts.onQuote(quote))) throw new FeeApprovalDeniedError();
+    try {
+      return await attempt(nonce, quote);
+    } catch (e) {
+      if (!(e instanceof Error)) throw e;
+      if (/stale|newer nonce/i.test(e.message)) {
+        const freshNonce = await adapter.getNonce(pid);
+        return attempt(freshNonce, quote);
+      }
       if (/moved — re-quote|re-quote/i.test(e.message)) {
         const fresh = await getQuote();
         if (opts?.onQuote && !(await opts.onQuote(fresh))) throw new FeeApprovalDeniedError();

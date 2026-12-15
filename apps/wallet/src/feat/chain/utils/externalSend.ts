@@ -1,7 +1,7 @@
 // External-wallet sends. Keys never leave the extension: the wallet app builds
 // the transfer (pid-solana) or the calldata, the injected provider signs and
 // broadcasts. A request the user rejects arrives as the provider's own error.
-import { buildExternalTransfer } from "@peridotvault/pid-solana";
+import { buildExternalSwap, buildExternalTransfer, type ExternalSwapCall } from "@peridotvault/pid-solana";
 
 interface InjectedSolana {
   connect(opts?: { onlyIfTrusted?: boolean }): Promise<{ publicKey?: { toString(): string } }>;
@@ -90,6 +90,36 @@ export async function sendWithPhantom(input: {
     .signAndSendTransaction(transaction)
     .catch((e: unknown) => {
       throw new Error(message(e, "Phantom refused the transfer."));
+    });
+  return base58(signature);
+}
+
+/** Phantom: sign + send a server-quoted swap transaction from the linked account. */
+export async function swapWithPhantom(input: {
+  rpcUrl: string;
+  from: string;
+  calls: ExternalSwapCall[];
+}): Promise<string> {
+  const provider = solanaProvider();
+  if (!provider) throw new Error("Phantom isn't installed in this browser.");
+  const connected = await provider
+    .connect()
+    .then((res) => res?.publicKey?.toString() ?? null)
+    .catch((e: unknown) => {
+      throw new Error(message(e, "Phantom refused the connection."));
+    });
+  if (connected && connected !== input.from) {
+    throw new Error(`Phantom is on ${connected.slice(0, 4)}… — switch it to the linked account.`);
+  }
+  const { transaction } = await buildExternalSwap({
+    rpcUrl: input.rpcUrl,
+    feePayer: input.from,
+    calls: input.calls,
+  });
+  const { signature } = await provider
+    .signAndSendTransaction(transaction)
+    .catch((e: unknown) => {
+      throw new Error(message(e, "Phantom refused the swap."));
     });
   return base58(signature);
 }

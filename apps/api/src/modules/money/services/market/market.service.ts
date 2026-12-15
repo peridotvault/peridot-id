@@ -1,4 +1,6 @@
-import { Inject, Injectable, ServiceUnavailableException } from "@nestjs/common";
+import type { ExploreQuery } from '../../schemas/market/market.dto';
+import type { ExplorePage, ExploreDetail } from '../../../../integrations/market/explore-provider';
+import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from "@nestjs/common";
 import { TRANSFER_PROVIDER, type TransferProvider } from "../../../../integrations/chain/onchain-transfers-provider";
 import { TOKEN_PROVIDER, type TokenProvider } from "../../../../integrations/chain/token-provider";
 import { MARKET_PROVIDER, type MarketProvider } from "../../../../integrations/market/market-provider";
@@ -19,6 +21,41 @@ export class MarketService {
     @Inject(TRANSFER_PROVIDER) private readonly transfers: TransferProvider,
     @Inject(TOKEN_PROVIDER) private readonly tokens: TokenProvider,
   ) {}
+  private async catalogRead<T extends { fetchedAt: number; stale: boolean }>(key: string, ttl: number, load: () => Promise<T>): Promise<T> {
+    const hit = await this.read(key);
+    if (hit && Date.now() - hit.at < ttl) return hit.value as T;
+    try {
+      return await this.refresh(key, async () => {
+        const value = await load();
+        await this.repo.put(key, value, Date.now());
+        this.remember(key, value, Date.now());
+        return value;
+      });
+    } catch (error) {
+      if (hit && Date.now() - hit.at < 86_400_000) return { ...hit.value as T, stale: true };
+      throw error;
+    }
+  }
+  async explore(query: ExploreQuery): Promise<ExplorePage> {
+    const q = query.q.trim().toLowerCase();
+    if (q && query.scope !== 'all') throw new BadRequestException('Search uses the All category');
+    if (!this.provider.explore) throw new ServiceUnavailableException('Explore is unavailable');
+    return this.catalogRead(`explore:v1:${query.scope}:${query.order}:${query.page}:${q}`, 300_000,
+      () => this.provider.explore!(query.scope, query.page, query.order, q));
+  }
+  async exploreAsset(id: string): Promise<ExploreDetail> {
+    if (!this.provider.exploreDetail) throw new ServiceUnavailableException('Asset metadata unavailable');
+    return this.catalogRead(`explore-detail:v1:${id}`, 3_600_000, () => this.provider.exploreDetail!(id));
+  }
+  /** Top Solana tokens (CoinGecko markets + SPL mints) for the swap picker. */
+  async swapTokens(): Promise<{ items: { id: string; mint: string; symbol: string; name: string; image: string | null }[]; fetchedAt: number; stale: boolean }> {
+    if (!this.provider.solanaTokens) throw new ServiceUnavailableException('Token list unavailable');
+    return this.catalogRead('swap-tokens:v1', 300_000, async () => ({
+      items: await this.provider.solanaTokens!(),
+      fetchedAt: Date.now(),
+      stale: false,
+    }));
+  }
   private remember(key: string, value: unknown, at: number) {
     if (this.memory.size >= 1000) this.memory.delete(this.memory.keys().next().value!);
     this.memory.set(key, { at, value });

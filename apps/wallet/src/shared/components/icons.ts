@@ -2,7 +2,6 @@
 // ~30 icons the wallet uses instead of the whole library.
 // Add new icons here, never from "lucide-react" root in feature files.
 export {
-  Activity,
   ArrowDownLeft,
   ArrowDownUp,
   ArrowLeft,
@@ -13,10 +12,12 @@ export {
   Bot,
   Cat,
   ChartLine,
+  Compass,
   Check,
   ChevronDown,
   ChevronRight,
   CircleAlert,
+  CircleHelp,
   CircleCheck,
   CircleX,
   Coins,

@@ -42,6 +42,41 @@ async function download(url: string): Promise<UploadFile> {
   }
 }
 
+const CG_COIN_IDS: Record<string, string> = {
+  SOL: "solana",
+  WSOL: "wrapped-solana",
+  USDC: "usd-coin",
+  USDT: "tether",
+};
+
+async function coingeckoImage(title: string): Promise<string> {
+  const key = (process.env.COINGECKO_DEMO_API_KEY ?? "").trim();
+  const headers: Record<string, string> = { accept: "application/json", ...(key ? { "x-cg-demo-api-key": key } : {}) };
+  const id = CG_COIN_IDS[title.toUpperCase()];
+  if (id) {
+    const res = await fetch(
+      `https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=${encodeURIComponent(id)}`,
+      { signal: AbortSignal.timeout(15_000), headers },
+    );
+    if (res.ok) {
+      const rows = (await res.json()) as { image?: string }[];
+      if (Array.isArray(rows) && typeof rows[0]?.image === "string" && rows[0].image) return rows[0].image;
+    }
+  }
+  const res = await fetch(
+    `https://api.coingecko.com/api/v3/search?query=${encodeURIComponent(title)}`,
+    { signal: AbortSignal.timeout(15_000), headers },
+  );
+  if (!res.ok) throw new Error(`CoinGecko search HTTP ${res.status}`);
+  const body = (await res.json()) as { coins?: { item?: { symbol?: string; large?: string; thumb?: string } }[] };
+  const match = (body.coins ?? [])
+    .map((c) => c.item)
+    .find((item) => item?.symbol?.toUpperCase() === title.toUpperCase());
+  const image = match?.large ?? match?.thumb;
+  if (!image) throw new Error(`${title}: no CoinGecko image found`);
+  return image;
+}
+
 async function main() {
   const base = (process.env.API_URL ?? "").trim();
   if (!base && !dryRun) throw new Error("API_URL is required: it is stored as the chain logoUrl");
@@ -74,7 +109,32 @@ async function main() {
     console.log(`token ${mark.symbol} -> ${await storage.putTokenLogo(mark.symbol, file)}`);
   }
 
-  console.log(`\n${chains.length} chain logo(s) + ${NATIVE_MARKS.length} native mark(s) ${dryRun ? "listed" : "mirrored"}`);
+  // Registry token logos: mirror CoinGecko images into Wasabi whenever the DB
+  // points at a key that is missing from the bucket (or has no logo yet).
+  const tokens = await prisma.token.findMany({
+    orderBy: { symbol: "asc" },
+    select: { id: true, symbol: true, logoKey: true },
+  });
+  let tokenMirrored = 0;
+  for (const token of tokens) {
+    if (!dryRun && token.logoKey) {
+      const exists = await storage.getLogo(token.logoKey).then(() => true).catch(() => false);
+      if (exists) continue;
+    }
+    if (dryRun) {
+      console.log(`token ${token.symbol} (${token.logoKey ?? "no logo"}) <- CoinGecko`);
+      continue;
+    }
+    const url = await coingeckoImage(token.symbol);
+    const key = await storage.putTokenLogo(token.symbol, await download(url));
+    await prisma.token.update({ where: { id: token.id }, data: { logoKey: key } });
+    tokenMirrored++;
+    console.log(`token ${token.symbol} -> ${key}`);
+  }
+
+  console.log(
+    `\n${chains.length} chain logo(s) + ${NATIVE_MARKS.length} native mark(s) + ${tokenMirrored} registry token logo(s) ${dryRun ? "listed" : "mirrored"}`,
+  );
 }
 
 main()

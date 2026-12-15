@@ -59,7 +59,7 @@ src/
   App.tsx             # shell/composer — wires pages registry + providers + TabBar
   pages/
     route.tsx         # root registry: one entry per screen (imports ./<domain>/<Page>)
-    <domain>/         # auth|home|chain|fiat|activity|identity|embed — page files
+    <domain>/         # auth|home|chain|fiat|explore|identity|embed — page files
                       # plus that group's route.tsx (registry for the group).
                       # Flat: no deeper subfolders. Route-private helpers live
                       # in-file. Never screen→screen imports.
@@ -133,9 +133,7 @@ src/
    File names: camelCase `.ts` (components PascalCase, hooks `useX`);
    single-word lowercase allowed (`fiat.ts`, `sso.ts`); never kebab-case.
 
-## Page → domain map (no `Page` suffix — the folder says it; `pages/activity`
-composes `feat/chain` + `feat/fiat` — the merge is the page's job, there is
-no `feat/activity`)
+## Page → domain map (no `Page` suffix — the folder says it)
 
 - `auth`: Login, Provisioning, Approve
 - `home`: Home (dashboard aggregate; all route-private code in-file) and
@@ -143,7 +141,6 @@ no `feat/activity`)
 - `chain`: Send, Receive, Swap, Activation
 - `fiat`: Money (tab root: IDR balance, actions, ledger feed), Topup,
   FiatTransfer, FiatDetail, FiatLedgerDetail
-- `activity`: Activity, ActivityDetail
 - `identity`: Profile, EditProfile, ConnectedAccounts, Passkey,
   Sessions, AppConnections, AiAssistants (MCP connections), Settings
 - `embed`: EmbedConnect (iframe entry, shell-routed — not in tab nav)
@@ -523,3 +520,11 @@ style-free and dependency-free — never ui-sdk.
 The reset that keeps ui-sdk's default skin off our parts lives in
 `shared/styles/base.css` (`@layer components`); adding a new ui-sdk part whose
 default size/border/background would leak means adding it there.
+
+## Insight research maintenance
+
+When Insight research, benchmarks, risk bands or classification methodology
+change, update `docs/research/cross-asset-risk-classification-and-scoring.md` in
+the same task, including dated primary sources, implementation status and limits.
+Supporting research notes do not replace the canonical paper update. Keep the
+internal 1–10 presets distinct from regulatory scales and validated ratings.

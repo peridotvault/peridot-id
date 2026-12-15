@@ -14,6 +14,7 @@ export function Popover({
   label,
   className = "",
   align = "right",
+  role = "menu",
   children,
 }: {
   open: boolean;
@@ -25,6 +26,7 @@ export function Popover({
   className?: string;
   /** Which edge of the anchor the panel lines up with. */
   align?: "right" | "left";
+  role?: "menu" | "region";
   children: ReactNode;
 }) {
   const [pos, setPos] = useState<CSSProperties | null>(null);
@@ -84,7 +86,7 @@ export function Popover({
         className={`fixed inset-0 z-40 cursor-default ${open ? "scrim-in" : "scrim-out"}`}
       />
       <div
-        role="menu"
+        role={role}
         aria-label={label}
         style={pos}
         className={`z-50 flex w-72 flex-col gap-1 rounded-lg border border-line bg-surface p-1 shadow-lg ${open ? "menu-in" : "menu-out"} ${className}`}

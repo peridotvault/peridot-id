@@ -17,6 +17,7 @@ export {
   buildCloseSessionPayload,
   buildExecutePayloadV3,
   buildExecutePayloadV4,
+  buildExecuteBatchPayloadV4,
   buildRegisterSessionPayload,
   buildRevokeSessionPayload,
   buildSessionPayload,
@@ -46,6 +47,9 @@ export {
   DOMAIN_V2,
   DOMAIN_V3,
   executeCallHash,
+  executeBatchCallHash,
+  serializeExecuteBatch,
+  IX_BATCH,
   EXECUTE_FLAG,
   INSTRUCTIONS_SYSVAR,
   IX,
@@ -90,7 +94,7 @@ export {
   u64le,
 } from "@peridotvault/pid-core";
 export type { Bytes } from "@peridotvault/pid-core";
-export type { ExecuteMeta, SessionMeta } from "@peridotvault/pid-core";
+export type { ExecuteMeta, SessionMeta, ExecuteBatchCall } from "@peridotvault/pid-core";
 export {
   buildActivateInstruction,
   buildActivateInstructionV2,
@@ -107,6 +111,8 @@ export {
   buildExecuteInstructionV3,
   buildExecuteInstructionV4,
   buildExecuteInstructionV5,
+  buildExecuteInstructionBatch,
+  deriveAssociatedTokenAddress,
   buildInitializeInstruction,
   buildInitializeInstructionV2,
   buildInitTreasuryInstruction,
@@ -136,8 +142,8 @@ export type { ChainRpc, NftItem, ParsedTx, TokenBalance, TokenInfo } from "./rpc
 export { getNftsOf, parseMetadataString, parseMetadataUri } from "./rpc.js";
 export { SolanaAdapter } from "./adapter.js";
 export type { TransactionStatus } from "./adapter.js";
-export { buildExternalTransfer } from "./external.js";
-export type { PreparedExternalTransfer } from "./external.js";
+export { buildExternalTransfer, buildExternalSwap } from "./external.js";
+export type { ExternalSwapCall, PreparedExternalTransfer } from "./external.js";
 export type { PasskeyAssertion, PasskeySigner } from "@peridotvault/pid-core";
 export { Keypair, PublicKey } from "@solana/web3.js";
 export type { Keypair as SolanaKeypair } from "@solana/web3.js";

@@ -2,32 +2,13 @@ import { type ReactNode } from "react";
 import { ListRow } from "../../../shared/components/ui/ListRow";
 import { Pressable } from "../../../shared/components/ui/Pressable";
 import { Section, SectionTitle } from "../../../shared/components/ui/Section";
-import { SkeletonBlock } from "../../../shared/components/ui/Skeleton";
+import { SkeletonRow } from "../../../shared/components/ui/Skeleton";
 import { ChevronRight } from "../../../shared/components/icons";
 import type { NftItem } from "@peridotvault/pid-solana";
 import type { Coin } from "../utils/coins";
 import { formatAmount, type Currency, type Rates } from "../../../shared/data/currency";
 import { priceInCurrency } from "../../../shared/data/market";
 import { CoinIcon } from "./CoinHoldings";
-
-/** Loading row: same height and columns as the real one, so nothing jumps. */
-function SkeletonRow({ logo }: { logo?: boolean }) {
-  return (
-    <div aria-hidden className="flex items-center gap-3 px-6 py-3">
-      {logo && <SkeletonBlock className="h-9 w-9 shrink-0 rounded-full" />}
-      <div className="flex min-w-0 flex-1 flex-col gap-2">
-        <SkeletonBlock className="h-4 w-2/5" />
-        <SkeletonBlock className="h-3 w-1/4" />
-      </div>
-      {logo && (
-        <div className="flex shrink-0 flex-col items-end gap-2">
-          <SkeletonBlock className="h-4 w-16" />
-          <SkeletonBlock className="h-3 w-10" />
-        </div>
-      )}
-    </div>
-  );
-}
 
 // Home assets: Tokens and NFTs are two Sections, so the one rail that
 // separates them is the Section top border — rows inside a Section carry no

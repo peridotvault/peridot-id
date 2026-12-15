@@ -10,16 +10,18 @@ const PATH: Record<Screen, string> = {
   home: "/",
   "coin-detail": "/",
   "coin-history": "/",
-  tokens: "/",
+  tokens: "/tokens",
   insight: "/insight",
+  "asset-classification": "/insight/classification",
   money: "/money",
   provisioning: "/setup",
   send: "/send",
   receive: "/receive",
   swap: "/swap",
   topup: "/topup",
-  activity: "/activity",
-  "activity-detail": "/activity",
+  explore: "/explore",
+  stocks: "/stocks",
+  etfs: "/etfs",
   "fiat-detail": "/money",
   "fiat-ledger-detail": "/money",
   "fiat-transfer": "/money/send",
@@ -38,6 +40,7 @@ const PATH: Record<Screen, string> = {
 // order would decide the winner). Unknown paths return null, never a guess.
 const SCREEN_BY_PATH: Record<string, Screen> = {
   "/": "home",
+  "/tokens": "tokens",
   "/money": "money",
   "/consent": "consent",
   "/setup": "provisioning",
@@ -45,8 +48,11 @@ const SCREEN_BY_PATH: Record<string, Screen> = {
   "/receive": "receive",
   "/swap": "swap",
   "/topup": "topup",
-  "/activity": "activity",
+  "/explore": "explore",
+  "/stocks": "stocks",
+  "/etfs": "etfs",
   "/insight": "insight",
+  "/insight/classification": "asset-classification",
   "/rupiah": "money",
   "/money/send": "fiat-transfer",
   "/passkeys": "passkey",
@@ -64,20 +70,42 @@ const SCREEN_BY_PATH: Record<string, Screen> = {
 // link is shareable and reads as the token, not its source. The shell parses it
 // back on load and on Back.
 const COIN_PATH = "/token/";
+const COIN_HISTORY_SUFFIX = "/history";
 
 /** Address of a coin detail screen. */
 export function coinPath(slug: string): string {
   return COIN_PATH + encodeURIComponent(slug);
 }
 
-/** Coin slug of a /token/<slug> address, or null when the path is not one. */
-export function coinSlugOf(pathname: string): string | null {
+/** Address of a coin's full history screen. */
+export function coinHistoryPath(slug: string): string {
+  return coinPath(slug) + COIN_HISTORY_SUFFIX;
+}
+
+export interface CoinRoute {
+  slug: string;
+  screen: "coin-detail" | "coin-history";
+}
+
+/** Coin route of /token/<slug> or /token/<slug>/history, or null. */
+export function coinRouteOf(pathname: string): CoinRoute | null {
   if (!pathname.startsWith(COIN_PATH)) return null;
+  const rest = pathname.slice(COIN_PATH.length).replace(/\/+$/, "");
+  const history = rest.endsWith(COIN_HISTORY_SUFFIX);
+  const raw = history ? rest.slice(0, -COIN_HISTORY_SUFFIX.length) : rest;
+  if (!raw || raw.includes("/")) return null;
   try {
-    return decodeURIComponent(pathname.slice(COIN_PATH.length).replace(/\/+$/, "")).toLowerCase() || null;
+    const slug = decodeURIComponent(raw).toLowerCase();
+    if (!slug) return null;
+    return { slug, screen: history ? "coin-history" : "coin-detail" };
   } catch {
     return null; // malformed escape: treat as no coin, never throw
   }
+}
+
+/** Coin slug of a /token/<slug> address, or null when the path is not one. */
+export function coinSlugOf(pathname: string): string | null {
+  return coinRouteOf(pathname)?.slug ?? null;
 }
 
 /** URL for a screen (shared paths collapse to the same address). */
@@ -92,9 +120,18 @@ export function screenOf(pathname: string): Screen | null {
 
 // Screens that render as the base page. Everything else is pushed as an
 // overlay on top of one, so a cold link to it opens that overlay.
-const TAB_ROOTS: ReadonlySet<Screen> = new Set(["home", "money", "activity", "insight", "profile"]);
+const TAB_ROOTS: ReadonlySet<Screen> = new Set(["home", "money", "explore", "insight", "profile"]);
 
 /** True when the screen is a base page rather than a pushed overlay. */
 export function isTabRootScreen(screen: Screen): boolean {
   return TAB_ROOTS.has(screen);
+}
+
+// Non-overlay screens: tab roots plus the full-bleed auth/setup pages. A cold
+// link to any of these sets the base screen; everything else opens as an overlay.
+const TOP_LEVEL: ReadonlySet<Screen> = new Set([...TAB_ROOTS, "login", "consent", "provisioning"]);
+
+/** True when a cold link should render the screen itself, not an overlay. */
+export function isTopLevelScreen(screen: Screen): boolean {
+  return TOP_LEVEL.has(screen);
 }

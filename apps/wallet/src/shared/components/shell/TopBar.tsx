@@ -2,7 +2,7 @@ import { BrandTop } from "./BrandTop";
 import { ProviderSelect } from "./ProviderSelect";
 import { useWideLayout } from "../../hooks/useWideLayout";
 
-// Phone header, owned by each parent page (Home, Money, Activity, Insight,
+// Phone header, owned by each parent page (Home, Money, Explore, Insight,
 // Profile): asset source picker on the left where the page has one, brand on the
 // right. Past 768 it renders nothing — the sidebar already carries the brand.
 // Pushed screens never use it; they share PushHeader's boilerplate.

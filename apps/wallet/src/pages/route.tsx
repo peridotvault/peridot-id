@@ -2,7 +2,7 @@
 // the route table). Each page group registers its own screens; the root only
 // aggregates immediate child groups — the one place the shell imports pages.
 import { aboutPages } from "./about/route";
-import { activityPages } from "./activity/route";
+import { explorePages } from "./explore/route";
 import { authPages } from "./auth/route";
 import { chainPages } from "./chain/route";
 import { embedPages } from "./embed/route";
@@ -12,7 +12,7 @@ import { identityPages } from "./identity/route";
 
 export const pages = {
   ...aboutPages,
-  ...activityPages,
+  ...explorePages,
   ...authPages,
   ...chainPages,
   ...embedPages,

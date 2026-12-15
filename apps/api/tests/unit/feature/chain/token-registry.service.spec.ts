@@ -44,6 +44,16 @@ describe("TokenRegistryService", () => {
     expect(await broken.visibleTokens()).toEqual([]);
   });
 
+  it("collapses the same mint deployed on multiple cluster rows", async () => {
+    const { service } = setup([
+      row({ id: "dep-devnet", mint: "MintSame", chain: { namespace: "solana", reference: "devnet", isActive: true } }),
+      row({ id: "dep-testnet", mint: "MintSame", token: { symbol: "Same", name: "Same", logoKey: null }, chain: { namespace: "solana", reference: "testnet", isActive: true } }),
+    ]);
+    const tokens = await service.visibleTokens("solana");
+    expect(tokens).toHaveLength(1);
+    expect(tokens[0].mint).toBe("MintSame");
+  });
+
   it("nulls logoUrl when the API origin is unconfigured", async () => {
     const prisma = { tokenDeployment: { findMany: jest.fn(async () => [row()]) } };
     const service = new TokenRegistryService(prisma as never, { get: () => "" } as never);

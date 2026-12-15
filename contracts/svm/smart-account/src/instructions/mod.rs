@@ -11,6 +11,7 @@ pub mod close_finalize;
 pub mod close_request;
 pub mod close_session;
 pub mod execute;
+pub mod execute_batch;
 /// V5 cluster-bound sibling of `execute` (ANT-868 B4 proving slice):
 /// identical layout, V5 domain + program/cluster binding. Additive-only.
 pub mod execute_v5;
@@ -78,6 +79,9 @@ pub enum Instruction {
     CloseRequest = 33,
     CloseCancel = 34,
     CloseFinalize = 35,
+    /// Generic batch CPI execution (V4 fee-capped domain): several calls under
+    /// one passkey assertion and one nonce burn/fee settlement.
+    ExecuteBatch = 36,
 }
 
 impl TryFrom<u8> for Instruction {
@@ -109,6 +113,7 @@ impl TryFrom<u8> for Instruction {
             33 => Ok(Self::CloseRequest),
             34 => Ok(Self::CloseCancel),
             35 => Ok(Self::CloseFinalize),
+            36 => Ok(Self::ExecuteBatch),
             _ => Err(ProgramError::InvalidInstructionData),
         }
     }

@@ -78,7 +78,7 @@ export function FiatTransfer({ onDone }: { onDone: () => void }) {
         setResult(
           res.status === "posted"
             ? `Sent ${fmtIdr(res.amountIdr)} to ${pid}.`
-            : "Transfer submitted — check Activity for its status.",
+            : "Transfer submitted — check Money activity for its status.",
         );
         return;
       }
@@ -104,7 +104,7 @@ export function FiatTransfer({ onDone }: { onDone: () => void }) {
       if (res.status === "posted") {
         setResult(`Sent ${fmtIdr(res.amountIdr)} to ${inquiry.beneficiaryPid}.`);
       } else {
-        setResult("Transfer submitted — check Activity for its status.");
+        setResult("Transfer submitted — check Money activity for its status.");
       }
       setInquiry(null);
     } catch (e) {

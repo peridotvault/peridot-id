@@ -64,6 +64,8 @@ test("untrusted market query is bounded and cannot select a host or unbounded hi
   expect((await validate(plainToInstance(MarketQuotesQuery, { assets: "coin:sol,coin:eth" }))).length).toBe(0);
   for (const q of [{ assets: "https://internal" }, { assets: Array(31).fill("coin:sol") }]) expect((await validate(plainToInstance(MarketQuotesQuery, q))).length).toBeGreaterThan(0);
   expect((await validate(plainToInstance(MarketHistoryQuery, { asset: "coin:sol", days: 366 }))).length).toBeGreaterThan(0);
+  expect((await validate(plainToInstance(MarketHistoryQuery, { asset: "bitcoin", days: 7 }))).length).toBe(0);
+  expect((await validate(plainToInstance(MarketHistoryQuery, { asset: "../secret", days: 1 }))).length).toBeGreaterThan(0);
 });
 test("provider rejects bad prices rather than coercing null to zero", async () => {
   const original = global.fetch;
@@ -345,4 +347,20 @@ test("fiat cursor is scoped to the caller and does not trigger journal replay", 
   expect(await new FiatActivityRepository(db as any).page("alice@pid", 50, "someone-elses-row")).toEqual({ rows: [], nextCursor: null });
   expect(db.fiatLedgerEntry.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "someone-elses-row", pid: "alice@pid" } }));
   expect(db.fiatLedgerEntry.findMany).not.toHaveBeenCalled();
+});
+
+test("an Explore-only CoinGecko id charts through the coin market_chart path", async () => {
+  const original = global.fetch;
+  const now = Date.now();
+  const seen: string[] = [];
+  global.fetch = jest.fn(async (url: string) => {
+    seen.push(String(url));
+    return { ok: true, status: 200, json: async () => ({ prices: [[now - 3_600_000, 10], [now - 1_800_000, 12], [now, 14]] }) };
+  }) as any;
+  try {
+    const provider = new CoinGeckoProvider({ get: () => undefined } as any);
+    const points = await provider.history("nvidia-xstock", now - 86_400_000, now);
+    expect(seen[0]).toContain("/coins/nvidia-xstock/market_chart/range");
+    expect(points.map(([, price]) => price)).toEqual([10, 12, 14]);
+  } finally { global.fetch = original; }
 });

@@ -39,6 +39,8 @@ import {
   type InsightSnapshot,
 } from "../../feat/chain/utils/coins";
 import { ensureChainRows } from "../../feat/chain/utils/chainRows";
+import { exploreDetail } from "../../shared/data/explore";
+import { exploreCoinFromDetail } from "../../feat/explore/utils/coin";
 import { walletBrandIcon, walletBrandLabel } from "../../shared/data/walletBrand";
 import { AssetSection } from "../../feat/chain/components/AssetSection";
 import { getAssetSource, subscribeAssetSource } from "../../shared/data/assetSource";
@@ -167,10 +169,11 @@ interface HomeProps {
   /** "+ Add Provider" in the source picker (desktop mount; the phone header
    *  carries the same picker). */
   goAddProvider: () => void;
-  /** Opens the coin detail screen (wallets, allocations, balances). */
-  onOpenCoin: (coin: Coin) => void;
+  /** Opens the coin detail (or full history) screen. */
+  onOpenCoin: (coin: Coin, screen?: "coin-detail" | "coin-history") => void;
   /** Coin slug from a shared /token/<slug> link, cleared once opened. */
   pendingCoinSlug: string | null;
+  pendingCoinScreen: "coin-detail" | "coin-history";
   onCoinOpened: () => void;
 }
 
@@ -185,6 +188,7 @@ export function Home({
   goAddProvider,
   onOpenCoin,
   pendingCoinSlug,
+  pendingCoinScreen,
   onCoinOpened,
 }: HomeProps) {
   const { peridot } = usePeridot();
@@ -205,13 +209,24 @@ export function Home({
   const topCoins = useMemo(() => largestCoins(coins, 5), [coins]);
   // A shared /token/<slug> link opens its coin as soon as the balances that
   // prove it exists are loaded; the slug is cleared so Back does not reopen it.
+  const attemptedSlug = useRef<string | null>(null);
   useEffect(() => {
     if (!pendingCoinSlug) return;
     const hit = coins.find((c) => coinSlug(c.key) === pendingCoinSlug);
-    if (!hit) return;
-    onCoinOpened();
-    onOpenCoin(hit);
-  }, [coins, onCoinOpened, onOpenCoin, pendingCoinSlug]);
+    if (hit) {
+      onCoinOpened();
+      onOpenCoin(hit, pendingCoinScreen);
+      return;
+    }
+    if (attemptedSlug.current === pendingCoinSlug) return;
+    attemptedSlug.current = pendingCoinSlug;
+    exploreDetail(pendingCoinSlug)
+      .then((detail) => {
+        onCoinOpened();
+        onOpenCoin(exploreCoinFromDetail(detail), pendingCoinScreen);
+      })
+      .catch(() => { onCoinOpened(); });
+  }, [coins, onCoinOpened, onOpenCoin, pendingCoinScreen, pendingCoinSlug]);
   const totalValue = calcTotal({
     holdings,
     balanceIdr: d.balanceIdr,
@@ -240,8 +255,8 @@ export function Home({
   // Insight reads this snapshot instead of re-fetching: same coins, same
   // total, same rates — the two screens can never disagree.
   useEffect(() => {
-    onSnapshot({ coins, total: totalValue, currency: d.currency, rates: d.rates, complete: d.complete, loading: d.busy });
-  }, [coins, d.complete, d.busy, d.currency, d.rates, onSnapshot, totalValue]);
+    onSnapshot({ coins, total: totalValue, currency: d.currency, rates: d.rates, complete: d.complete, settled: d.settled, loading: d.busy });
+  }, [coins, d.complete, d.settled, d.busy, d.currency, d.rates, onSnapshot, totalValue]);
 
   return (
     <div className="flex flex-col">
@@ -345,6 +360,7 @@ function useHomeData(peridot: PeridotClient) {
   const recoveries = useRef(0);
   const [reloadEpoch, setReloadEpoch] = useState(0);
   const [complete, setComplete] = useState(false);
+  const [settled, setSettled] = useState(false);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [pid, setPid] = useState<string | null>(null);
   // Seed from this network's last cached read so a reload/switch paints the
@@ -380,6 +396,7 @@ function useHomeData(peridot: PeridotClient) {
     const startIdentity = cachedIdentity();
     const source = getAssetSource();
     setComplete(false);
+    setSettled(false);
     setBusy(true);
     setError(null);
     setEmptySelection(false);
@@ -618,7 +635,10 @@ function useHomeData(peridot: PeridotClient) {
       }
       setError(String(e));
     } finally {
-      if (active()) setBusy(false);
+      if (active()) {
+        setBusy(false);
+        setSettled(true);
+      }
     }
   }, [peridot]);
 
@@ -661,8 +681,14 @@ function useHomeData(peridot: PeridotClient) {
     });
   }, [load]);
 
+  const selectionSnap = useRef(JSON.stringify(getSelection()));
   useEffect(() => {
     return subscribeSelectedChains(() => {
+      // The store also emits for chain-list refresh and notices; only an actual
+      // selection change should clear the cache and restart the load.
+      const next = JSON.stringify(getSelection());
+      if (next === selectionSnap.current) return;
+      selectionSnap.current = next;
       clearApiCache();
       load().then(endNetworkTransition, endNetworkTransition);
     });
@@ -679,6 +705,7 @@ function useHomeData(peridot: PeridotClient) {
   const st = activation?.status;
   return {
     complete,
+    settled,
     profile,
     pid,
     balanceIdr,

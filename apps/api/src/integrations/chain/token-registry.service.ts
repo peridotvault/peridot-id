@@ -81,8 +81,15 @@ export class TokenRegistryService {
         return [];
       }
     }
-    return this.cache.tokens.filter(
-      (t) => (!namespace || t.chainNamespace === namespace) && (!reference || t.chainReference === reference),
-    );
+    const seen = new Set<string>();
+    return this.cache.tokens.filter((t) => {
+      if ((namespace && t.chainNamespace !== namespace) || (reference && t.chainReference !== reference)) return false;
+      // The same mint can be deployed on several Solana cluster rows (devnet/
+      // testnet/mainnet); the wallet list is keyed by mint, never per cluster.
+      const key = `${t.chainNamespace}:${t.mint}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
   }
 }

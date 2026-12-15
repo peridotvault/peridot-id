@@ -48,7 +48,7 @@ export function evmReferenceToFeeChain(reference: string): FeeChain | "unknown" 
 }
 
 /** Sponsored entry points covered per (chain × entryPoint). */
-export const SPONSORED_ENTRY_POINTS = ["withdraw", "execute", "rotate", "activate"] as const;
+export const SPONSORED_ENTRY_POINTS = ["withdraw", "execute", "execute-batch", "rotate", "activate"] as const;
 export type SponsoredEntryPoint = (typeof SPONSORED_ENTRY_POINTS)[number];
 
 /** Typed intent-rejection causes (H1.ii) — closed set, exactly as the alerts match. */

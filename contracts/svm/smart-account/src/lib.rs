@@ -117,6 +117,7 @@ pub fn process_instruction(
             Instruction::CloseRequest => instructions::close_request::process(program_id, accounts, &instruction_data),
             Instruction::CloseCancel => instructions::close_cancel::process(program_id, accounts, &instruction_data),
             Instruction::CloseFinalize => instructions::close_finalize::process(program_id, accounts, &instruction_data),
+            Instruction::ExecuteBatch => instructions::execute_batch::process(program_id, accounts, &instruction_data),
         }
 }
 
@@ -149,6 +150,16 @@ mod ant16_ordering_tests {
         assert_effect_before_interaction(
             "execute.rs",
             include_str!("instructions/execute.rs"),
+            "increment_nonce()",
+            "invoke_signed_with_slice",
+        );
+    }
+
+    #[test]
+    fn execute_batch_burns_nonce_before_cpi() {
+        assert_effect_before_interaction(
+            "execute_batch.rs",
+            include_str!("instructions/execute_batch.rs"),
             "increment_nonce()",
             "invoke_signed_with_slice",
         );

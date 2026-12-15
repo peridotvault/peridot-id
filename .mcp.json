@@ -1,0 +1,27 @@
+{
+  "mcpServers": {
+    "shadcn": {
+      "command": "npx",
+      "args": [
+        "shadcn@latest",
+        "mcp"
+      ]
+    },
+    "postgres": {
+      "type": "stdio",
+      "command": "sh",
+      "args": [
+        "-c",
+        "DB=$(grep -m1 '^DATABASE_URL=' \"${CLAUDE_PROJECT_DIR:-.}/apps/api/.env\" | cut -d= -f2-); exec npx -y @modelcontextprotocol/server-postgres \"$DB\""
+      ]
+    },
+    "peridot-id": {
+      "type": "http",
+      "url": "https://mcp.peridot.id/mcp"
+    },
+    "coingecko-docs": {
+      "type": "http",
+      "url": "https://docs.coingecko.com/mcp"
+    }
+  }
+}

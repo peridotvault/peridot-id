@@ -488,3 +488,19 @@ textarea::placeholder {
     }
   }
 }
+
+@layer components {
+  [data-slot="segmented-control"] {
+    border: 0;
+    padding: 0;
+    background: none;
+  }
+  [data-slot="segmented-control-item"] {
+    height: auto;
+    min-height: 0;
+    flex: 0 0 auto;
+    border: 0;
+    background: none;
+    font: inherit;
+  }
+}

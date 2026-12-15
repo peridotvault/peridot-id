@@ -120,7 +120,11 @@ export const OP_V4 = {
   withdrawToken: 12,
   execute: 13,
   activate: 14,
+  executeBatch: 36,
 } as const;
+
+/** V4 batch execute discriminator (matches execute_batch.rs). */
+export const IX_BATCH = { execute: 36 } as const;
 
 /** Fee-policy v2 (ANT-747 pure 50%): accepted for pre-change signed intents;
  * percentage leg 5000 bps, floor leg REMOVED — v2 settles the pure percentage
@@ -501,6 +505,51 @@ export async function executeCallHash(
   data: Uint8Array,
 ): Promise<Uint8Array> {
   return hashSha256(serializeExecuteCall(target, metas, data));
+}
+
+export interface ExecuteBatchCall {
+  target: PublicKey;
+  metas: ExecuteMeta[];
+  data: Uint8Array;
+}
+
+export const MAX_BATCH_CALLS = 8;
+export const MAX_BATCH_METAS = 128;
+
+/** Canonical batch call bytes: `call_count u8 ‖ each serializeExecuteCall`. */
+export function serializeExecuteBatch(calls: ExecuteBatchCall[]): Uint8Array {
+  if (calls.length === 0 || calls.length > MAX_BATCH_CALLS) throw new Error(`invalid batch call count (${calls.length})`);
+  let metas = 0;
+  let data = 0;
+  const parts: (Uint8Array | number[])[] = [[calls.length & 0xff]];
+  for (const call of calls) {
+    metas += call.metas.length;
+    data += call.data.length;
+    parts.push(serializeExecuteCall(call.target, call.metas, call.data));
+  }
+  if (metas > MAX_BATCH_METAS) throw new Error(`too many batch metas (${metas})`);
+  if (data > MAX_EXECUTE_DATA) throw new Error(`batch data too large (${data})`);
+  return concat(...parts);
+}
+
+/** `call_hash` for a batch execute: `sha256` over the canonical batch bytes. */
+export async function executeBatchCallHash(calls: ExecuteBatchCall[]): Promise<Uint8Array> {
+  return hashSha256(serializeExecuteBatch(calls));
+}
+
+/** V4 batch EXECUTE payload: op-tag 36 ‖ account ‖ nonce ‖ expiry ‖ policy ‖ max_total_fee ‖ batch_call_hash. */
+export async function buildExecuteBatchPayloadV4(
+  accountId32: Uint8Array,
+  nonce: bigint,
+  expiry: number,
+  feePolicyVersion: number,
+  maxTotalFee: bigint,
+  callHash32: Uint8Array,
+): Promise<Uint8Array> {
+  if (callHash32.length !== 32) throw new Error("callHash32 must be 32 bytes");
+  return buildAuthorizationPayloadV4(OP_V4.executeBatch, [
+    accountId32, u64le(nonce), i64le(expiry), u16le(feePolicyVersion), u64le(maxTotalFee), callHash32,
+  ]);
 }
 
 /** V3 EXECUTE payload: op-tag ‖ account ‖ nonce ‖ expiry ‖ policy ‖ call_hash (no amounts). */

@@ -1,0 +1,40 @@
+# Swap / Buy (Solana)
+
+Phase 1 covers crypto SPL tokens bought from the token detail screen using the
+user's Solana smart account. Tokenized stocks, ETFs and xStocks stay without a
+Buy action until compliance review.
+
+## Revenue
+
+- Integrator fee: `PID_SWAP_FEE_BPS` (default `50` = 0.5%, clamped 0–100),
+  embedded in Jupiter Swap V2 `/build` via `platformFeeBps` + treasury ATA
+  `feeAccount`. Fee is shown separately in the quote (amount + mint) and lands
+  on-chain in the same swap transaction.
+- Fee treasury owner: the existing SVM relayer wallet (`RELAYER_SVM_SECRET_KEY`);
+  its ATA per fee mint is created lazily. `JUPITER_API_KEY` is server-side only.
+  Swap is always enabled — there is no env feature flag to turn it off.
+- No spread or trade-surplus capture; relayer/network fees stay under the
+  existing signed fee-policy flow.
+
+## Flow
+
+1. `POST /v1/wallet/swap/quote` (authenticated) resolves the caller's active
+   smart account (or, when `owner` is a linked Solana wallet credential of the
+   identity, uses that external wallet as `taker`), asks Jupiter
+   `/swap/v2/build` with the fee params, validates program allowlist/mints/
+   signer delegation, and returns normalized quote calls with a 30-second
+   `quoteId` (only smart-account quotes are stored for relay binding).
+2. Wallet `BuyDrawer` shows pay-token choices from smart-account balances,
+   received amount, fee, min received, price impact and route. The `/swap`
+   screen picks the source provider (smart account or linked Phantom wallet).
+3. Confirm signs one `execute_batch` (discriminator 36, V4 fee-capped domain)
+   covering setup + swap + cleanup atomically; `POST /v1/wallet/execute-batch`
+   validates `quoteId` against the stored call hash before relaying. For an
+   external wallet, `pid-solana`'s `buildExternalSwap` assembles the quoted
+   calls into one transaction and Phantom signs+broadcasts it directly.
+
+## Program note
+
+`execute_batch` is a new additive instruction (disc 36). Mainnet go-live still
+requires deploying/auditing the Solana smart-account program and seeding the
+`solana-mainnet` program contract.

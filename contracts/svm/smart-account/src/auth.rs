@@ -100,6 +100,10 @@ pub const OP_EXECUTE_V5: u8 = 21;
 /// carries no signature, so it has no op-tag.
 pub const OP_CLOSE_REQUEST: u8 = 33;
 pub const OP_CLOSE_CANCEL: u8 = 34;
+/// Batch generic CPI execution (discriminator 36, V4 fee-capped domain).
+/// Op-tag equals the discriminant; binds the hash of all calls under one
+/// passkey assertion.
+pub const OP_EXECUTE_BATCH: u8 = 36;
 
 /// Maximum authorization lifetime in seconds, enforced on-chain alongside expiry.
 /// Bounds cross-cluster replay: the same PDA exists on every cluster by design,

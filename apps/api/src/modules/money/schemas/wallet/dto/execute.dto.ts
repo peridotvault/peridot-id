@@ -152,3 +152,88 @@ export class ExecuteQuoteDto {
   @Matches(BASE64URL_RE, { message: "Data must be base64url" })
   data!: string;
 }
+
+export class ExecuteBatchCallDto {
+  @Matches(SOLANA_PUBKEY_RE, { message: "Target is invalid" })
+  target!: string;
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(64)
+  @ValidateNested({ each: true })
+  @Type(() => ExecuteMetaDto)
+  metas!: ExecuteMetaDto[];
+
+  @IsString()
+  @MaxLength(13_660)
+  @Matches(BASE64URL_RE, { message: "Data must be base64url" })
+  data!: string;
+}
+
+export class ExecuteBatchQuoteDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(8)
+  @ValidateNested({ each: true })
+  @Type(() => ExecuteBatchCallDto)
+  calls!: ExecuteBatchCallDto[];
+}
+
+export class SponsoredExecuteBatchDto {
+  @IsOptional()
+  @IsString()
+  quoteId?: string;
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(8)
+  @ValidateNested({ each: true })
+  @Type(() => ExecuteBatchCallDto)
+  calls!: ExecuteBatchCallDto[];
+
+  @Matches(/^\d+$/, { message: "Nonce must be an integer" })
+  nonce!: string;
+
+  @IsInt()
+  @Min(0)
+  @Max(4102444800)
+  expiry!: number;
+
+  @Matches(/^\d+$/, { message: "Quoted network fee must be an integer" })
+  quotedNetworkFeeLamports!: string;
+
+  @Matches(/^\d+$/, { message: "Max total fee must be an integer" })
+  maxTotalFeeLamports!: string;
+
+  @IsInt()
+  @Min(1)
+  @Max(65535)
+  feePolicyVersion!: number;
+
+  @IsObject()
+  @ValidateNested()
+  @Type(() => AssertionDto)
+  assertion!: AssertionDto;
+}
+
+export class SwapQuoteDto {
+  @Matches(SOLANA_PUBKEY_RE, { message: "Input mint is invalid" })
+  inputMint!: string;
+
+  @Matches(SOLANA_PUBKEY_RE, { message: "Output mint is invalid" })
+  outputMint!: string;
+
+  @Matches(/^\d{1,24}$/, { message: "Amount must be base units" })
+  amount!: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(500)
+  slippageBps?: number;
+
+  /** Linked Solana wallet address when quoting for an external wallet (Phantom). */
+  @IsOptional()
+  @Matches(SOLANA_PUBKEY_RE, { message: "Owner address is invalid" })
+  owner?: string;
+}

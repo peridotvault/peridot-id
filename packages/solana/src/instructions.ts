@@ -18,9 +18,9 @@ import {
   getAssociatedTokenAddress,
   TOKEN_PROGRAM_ID,
 } from "@solana/spl-token";
-import { concat, u16le, u64le, i64le, fromAscii, serializeExecuteCall, serializeSessionMetas } from "@peridotvault/pid-core";
-import type { Bytes, ExecuteMeta, SessionMeta } from "@peridotvault/pid-core";
-import { IX, IX_CLOSE, IX_SESSION, IX_V4, IX_V5, IX_VAULT, TREASURY_SEED, CONFIG_SEED, INSTRUCTIONS_SYSVAR, PID_PROGRAM_ID, SECP256R1_PRECOMPILE, MAX_PROTECTED } from "@peridotvault/pid-core";
+import { concat, u16le, u64le, i64le, fromAscii, serializeExecuteCall, serializeExecuteBatch, serializeSessionMetas } from "@peridotvault/pid-core";
+import type { Bytes, ExecuteBatchCall, ExecuteMeta, SessionMeta } from "@peridotvault/pid-core";
+import { IX, IX_BATCH, IX_CLOSE, IX_SESSION, IX_V4, IX_V5, IX_VAULT, TREASURY_SEED, CONFIG_SEED, INSTRUCTIONS_SYSVAR, PID_PROGRAM_ID, SECP256R1_PRECOMPILE, MAX_PROTECTED } from "@peridotvault/pid-core";
 
 /**
  * Build the passkey-signed `initialize(account_id, authority, clientDataJSON)` instruction (disc 0).
@@ -30,6 +30,11 @@ import { IX, IX_CLOSE, IX_SESSION, IX_V4, IX_V5, IX_VAULT, TREASURY_SEED, CONFIG
  * the sole production creation path. Production builds reject this
  * instruction with `InitializeDeprecated`. Kept for testnet/devnet only.
  */
+/** Derive an associated token account for an owner (off-curve PDA allowed). */
+export async function deriveAssociatedTokenAddress(owner: PublicKey, mint: PublicKey, allowOwnerOffCurve = true): Promise<PublicKey> {
+  return getAssociatedTokenAddress(mint, owner, allowOwnerOffCurve);
+}
+
 export function buildInitializeInstruction(
   accountId32: Uint8Array,
   authorityCompressed: Uint8Array,
@@ -476,6 +481,57 @@ export function buildActivateInstructionV4(
  * account coverage, fail-fast here and on-chain). Layout MUST match
  * `execute_v4.rs` byte-for-byte.
  */
+/** Sponsored V4 `execute_batch` (disc 36): the exact byte layout of execute_batch.rs. */
+export function buildExecuteInstructionBatch(
+  smartAccount: PublicKey,
+  treasury: PublicKey,
+  relayer: PublicKey,
+  nonce: bigint,
+  calls: ExecuteBatchCall[],
+  feePolicyVersion: number,
+  networkFeeLamports: bigint,
+  maxTotalFeeLamports: bigint,
+  expiry: number,
+  clientDataJSON: Uint8Array,
+  programId: PublicKey = PID_PROGRAM_ID,
+): TransactionInstruction {
+  const smartStr = smartAccount.toBase58();
+  const relayerStr = relayer.toBase58();
+  for (const call of calls) {
+    if (call.target.equals(programId)) throw new Error("execute target cannot be the smart-account program");
+    for (const m of call.metas) {
+      if (m.signer && m.address.toBase58() !== smartStr && m.address.toBase58() !== relayerStr) {
+        throw new Error(`execute signer meta must be the PDA or relayer: ${m.address.toBase58()}`);
+      }
+    }
+  }
+  const batch = serializeExecuteBatch(calls);
+  assertCanonicalTreasury(treasury, programId);
+  const seen = new Set<string>();
+  const remaining: { pubkey: PublicKey; isSigner: boolean; isWritable: boolean }[] = [];
+  const add = (pubkey: PublicKey, isWritable: boolean, isSigner = false) => {
+    const key = pubkey.toBase58();
+    if (key === smartStr || seen.has(key)) return;
+    seen.add(key);
+    remaining.push({ pubkey, isSigner, isWritable });
+  };
+  for (const call of calls) {
+    add(call.target, false);
+    for (const m of call.metas) add(m.address, m.writable, m.signer && m.address.toBase58() === relayerStr);
+  }
+  return new TransactionInstruction({
+    keys: [
+      { pubkey: smartAccount, isSigner: false, isWritable: true },
+      { pubkey: relayer, isSigner: true, isWritable: true },
+      { pubkey: treasury, isSigner: false, isWritable: true },
+      { pubkey: INSTRUCTIONS_SYSVAR, isSigner: false, isWritable: false },
+      ...remaining,
+    ],
+    programId,
+    data: concat([IX_BATCH.execute], u64le(nonce), batch, i64le(expiry), u16le(feePolicyVersion), u64le(networkFeeLamports), u64le(maxTotalFeeLamports), u16le(clientDataJSON.length), clientDataJSON) as unknown as Buffer,
+  });
+}
+
 export function buildExecuteInstructionV4(
   smartAccount: PublicKey,
   treasury: PublicKey,

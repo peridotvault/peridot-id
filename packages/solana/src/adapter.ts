@@ -31,6 +31,7 @@ import {
   buildDepositTokenInstruction,
   buildExecuteInstructionV3,
   buildExecuteInstructionV4,
+  buildExecuteInstructionBatch,
   buildInitializeInstruction,
   buildInitializeInstructionV2,
   buildSecp256r1Instruction,
@@ -424,6 +425,81 @@ export class SolanaAdapter {
       this.programId,
     );
     return this.submitRelayedPasskeyTx(programIx, authorityCompressed, assertion, relayer);
+  }
+
+  /** Sponsored V4 batch execute (disc 36): several calls under one assertion. */
+  async sponsoredExecuteBatchV4(
+    pid: string,
+    authorityCompressed: Uint8Array,
+    calls: { target: PublicKey; metas: { address: PublicKey; writable: boolean; signer: boolean }[]; data: Uint8Array }[],
+    feePolicyVersion: number,
+    networkFeeLamports: bigint,
+    maxTotalFeeLamports: bigint,
+    nonce: bigint,
+    expiry: number,
+    assertion: PasskeyAssertion,
+    relayer: Keypair,
+    treasury: PublicKey | undefined,
+    derivationAuthority?: Uint8Array,
+  ): Promise<string> {
+    const claimAuthority = derivationAuthority ?? authorityCompressed;
+    const smartAccount = this.getAddress(pid, claimAuthority);
+    const vault = this.resolveTreasury(treasury);
+    const programIx = buildExecuteInstructionBatch(
+      smartAccount,
+      vault,
+      relayer.publicKey,
+      nonce,
+      calls,
+      feePolicyVersion,
+      networkFeeLamports,
+      maxTotalFeeLamports,
+      expiry,
+      assertion.clientDataJSON,
+      this.programId,
+    );
+    return this.submitRelayedPasskeyTx(programIx, authorityCompressed, assertion, relayer);
+  }
+
+  async estimateExecuteBatchFee(
+    calls: { target: PublicKey; metas: { address: PublicKey; writable: boolean; signer: boolean }[]; data: Uint8Array }[],
+  ): Promise<bigint> {
+    const conn = this.rpc.connection;
+    const smartAccount = this.getAddress("dummy");
+    const dummy = Keypair.generate().publicKey;
+    const secpIx = buildSecp256r1Instruction(
+      new Uint8Array(33).fill(2),
+      new Uint8Array(64),
+      new Uint8Array([0x7b, 0x7d]),
+    );
+    const programIx = buildExecuteInstructionBatch(
+      smartAccount,
+      this.treasuryAddress(),
+      dummy,
+      0n,
+      calls.map((call) => ({
+        target: call.target,
+        metas: call.metas.map((m) => ({
+          address: m.address,
+          writable: m.writable,
+          signer: m.signer && m.address.toBase58() !== smartAccount.toBase58(),
+        })),
+        data: call.data,
+      })),
+      1,
+      0n,
+      0n,
+      0,
+      new Uint8Array([0x7b, 0x7d]),
+      this.programId,
+    );
+    const rawTx = new Transaction();
+    rawTx.add(programIx, secpIx);
+    rawTx.feePayer = dummy;
+    rawTx.recentBlockhash = await this.rpc.getLatestBlockhash();
+    const msg = rawTx.compileMessage();
+    const fee = await conn.getFeeForMessage(msg, "confirmed");
+    return BigInt(fee.value ?? 0);
   }
 
   /**

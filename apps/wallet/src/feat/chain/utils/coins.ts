@@ -75,6 +75,9 @@ export interface InsightSnapshot {
   /** False while Home is still loading: a zero total then is unfinished data,
    *  not an empty portfolio, so the snapshot is not cached. */
   complete: boolean;
+  /** True once Home's first load attempt has finished, even if an optional
+   *  read failed (complete stays false). Pages can open on this snapshot. */
+  settled?: boolean;
   /** Home is fetching right now (a cached snapshot paints, then refreshes). */
   loading?: boolean;
 }
@@ -113,6 +116,8 @@ export function historyId(coinKey: string): string | null {
 export function historyAsset(coin: Coin): string | null {
   const native = historyId(coin.key);
   if (native !== null) return native;
+  // Explore-only assets (not held in the wallet) key on their CoinGecko id.
+  if (coin.key.startsWith("explore:")) return coin.key.slice("explore:".length);
   if (coin.key.startsWith("solana:")) return coin.key;
   // An ERC-20 row merges the same contract across chains; the first leg's chain
   // charts it (a token held on two chains charts from the first one).

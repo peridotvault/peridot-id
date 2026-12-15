@@ -1,6 +1,7 @@
+import { EXPLORE_CATEGORIES, exploreAsset, exploreDetail, primaryChain, safeHttps, xstockMetadata, type ExploreOrder, type ExploreScope, type ExplorePage, type ExploreDetail, type ExploreAsset } from './explore-provider';
 import { Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { newestActiveWindow, PRO_HOST, WINDOW_STEP_MS, type MarketProvider, type ProviderQuote, type ProviderTrade, type ProviderTradePage } from "./market-provider";
+import { newestActiveWindow, PRO_HOST, WINDOW_STEP_MS, type MarketProvider, type ProviderQuote, type SolanaMarketToken, type ProviderTrade, type ProviderTradePage } from "./market-provider";
 
 const COINS: Record<string, string> = { "coin:sol": "solana", "coin:usdc": "usd-coin", "coin:eth": "ethereum", "coin:bnb": "binancecoin", "coin:mon": "monad" };
 /**
@@ -67,6 +68,155 @@ export class CoinGeckoProvider implements MarketProvider {
       const next = this.waiters.shift();
       if (next) next(); else this.active--;
     }
+  }
+  private marketJson(path: string): Promise<any> {
+    const key = this.config.get<string>('COINGECKO_PRO_API_KEY');
+    return key ? this.json(`${PRO_HOST}/${path}`, false, { 'x-cg-pro-api-key': key })
+      : this.json(`https://api.coingecko.com/api/v3/${path}`);
+  }
+  private searches = new Map<string, { at: number; ids: string[] }>();
+  private chainsCache: { at: number; map: Map<string, string>; solana: Map<string, string> } | null = null;
+  private chainsInflight: Promise<{ map: Map<string, string>; solana: Map<string, string> }> | null = null;
+  private chainsFailedAt = 0;
+
+  /** CoinGecko coin id -> primary chain label + Solana mint; cached, never fatal. */
+  private coinList(): Promise<{ map: Map<string, string>; solana: Map<string, string> }> {
+    if (this.chainsCache && Date.now() - this.chainsCache.at < 6 * 3_600_000) return Promise.resolve(this.chainsCache);
+    if (this.chainsInflight) return this.chainsInflight;
+    if (Date.now() - this.chainsFailedAt < 60_000) {
+      return Promise.resolve(this.chainsCache ?? { map: new Map(), solana: new Map() });
+    }
+    this.chainsInflight = this.loadChains().finally(() => { this.chainsInflight = null; });
+    return this.chainsInflight;
+  }
+
+  private coinChains(): Promise<Map<string, string>> {
+    return this.coinList().then((c) => c.map);
+  }
+
+  private async loadChains(): Promise<{ map: Map<string, string>; solana: Map<string, string> }> {
+    try {
+      const list = await this.marketJson('coins/list?include_platform=true');
+      if (!Array.isArray(list)) throw new Error('Invalid coin list');
+      const map = new Map<string, string>();
+      const solana = new Map<string, string>();
+      for (const row of list) {
+        if (typeof row?.id !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,119}$/.test(row.id)) continue;
+        const chain = primaryChain(row);
+        if (chain) map.set(row.id, chain);
+        const mint = row?.platforms?.solana;
+        if (typeof mint === 'string' && MINT.test(mint)) solana.set(row.id, mint);
+      }
+      this.chainsCache = { at: Date.now(), map, solana };
+      return this.chainsCache;
+    } catch {
+      this.chainsFailedAt = Date.now();
+      return this.chainsCache ?? { map: new Map(), solana: new Map() };
+    }
+  }
+
+  /** Top Solana tokens by market cap, each with its SPL mint (CoinGecko list + markets). */
+  async solanaTokens(): Promise<SolanaMarketToken[]> {
+    const params = new URLSearchParams({
+      vs_currency: 'usd',
+      order: 'market_cap_desc',
+      per_page: '100',
+      page: '1',
+      sparkline: 'false',
+    });
+    const raw = await this.marketJson(`coins/markets?${params}`);
+    if (!Array.isArray(raw)) throw new Error('Invalid market page');
+    const { solana } = await this.coinList();
+    const items: SolanaMarketToken[] = [];
+    for (const row of raw) {
+      if (typeof row?.id !== 'string') continue;
+      const mint = solana.get(row.id);
+      if (!mint || typeof row.symbol !== 'string' || typeof row.name !== 'string') continue;
+      items.push({
+        id: row.id,
+        mint,
+        symbol: row.symbol.slice(0, 30),
+        name: row.name.slice(0, 200),
+        image: safeHttps(row.image),
+      });
+    }
+    return items;
+  }
+
+  private assetsOf(raw: any[], chains: Map<string, string>): ExploreAsset[] {
+    const items: ExploreAsset[] = [];
+    for (const row of raw) {
+      const asset = exploreAsset(row, typeof row?.id === 'string' ? chains.get(row.id) ?? null : null);
+      if (asset) items.push(asset);
+    }
+    return items;
+  }
+
+  private async trending(): Promise<ExplorePage> {
+    const response = await this.marketJson('search/trending');
+    const ids = (Array.isArray(response?.coins) ? response.coins : [])
+      .map((c: any) => c?.item?.id)
+      .filter((id: unknown) => typeof id === 'string' && /^[a-z0-9][a-z0-9._-]{0,119}$/.test(id))
+      .slice(0, 15);
+    if (!ids.length) return { items: [], page: 1, hasMore: false, fetchedAt: Date.now(), stale: false };
+    const params = new URLSearchParams({ vs_currency: 'usd', ids: ids.join(','), per_page: String(ids.length), sparkline: 'true', price_change_percentage: '24h,7d' });
+    const raw = await this.marketJson(`coins/markets?${params}`);
+    if (!Array.isArray(raw)) throw new Error('Invalid trending page');
+    const byId = new Map(raw.map((row: any) => [row.id, row]));
+    const ordered: any[] = [];
+    for (const id of ids) if (byId.has(id)) ordered.push(byId.get(id));
+    return { items: this.assetsOf(ordered, await this.coinChains()), page: 1, hasMore: false, fetchedAt: Date.now(), stale: false };
+  }
+
+  private async losers(): Promise<ExplorePage> {
+    const params = new URLSearchParams({ vs_currency: 'usd', order: 'market_cap_desc', per_page: '250', page: '1', sparkline: 'true', price_change_percentage: '24h,7d' });
+    const raw = await this.marketJson(`coins/markets?${params}`);
+    if (!Array.isArray(raw)) throw new Error('Invalid market page');
+    const change = (row: any) => number(row.price_change_percentage_24h_in_currency ?? row.price_change_percentage_24h);
+    const ranked = [...raw].sort((a, b) => {
+      const x = change(a); const y = change(b);
+      if (x === undefined) return y === undefined ? 0 : 1;
+      if (y === undefined) return -1;
+      return x - y || String(a.id).localeCompare(String(b.id));
+    }).slice(0, 5);
+    return { items: this.assetsOf(ranked, await this.coinChains()), page: 1, hasMore: false, fetchedAt: Date.now(), stale: false };
+  }
+
+  async explore(scope: ExploreScope, page: number, order: ExploreOrder, query: string): Promise<ExplorePage> {
+    if (!query && order === 'trending') return this.trending();
+    if (!query && order === 'losers') return this.losers();
+    const cgOrder = order === 'volume_desc' ? 'volume_desc' : 'market_cap_desc';
+    const params = new URLSearchParams({ vs_currency: 'usd', order: cgOrder, per_page: '50', page: String(page), sparkline: 'true', price_change_percentage: '24h,7d' });
+    if (scope !== 'all') params.set('category', EXPLORE_CATEGORIES[scope]);
+    if (query) {
+      let search = this.searches.get(query);
+      if (!search || Date.now() - search.at > 300_000) {
+        const response = await this.marketJson(`search?query=${encodeURIComponent(query)}`);
+        if (!Array.isArray(response.coins)) throw new Error('Invalid search');
+        search = { at: Date.now(), ids: response.coins.map((c: any) => c.id).filter((id: unknown) => typeof id === 'string' && /^[a-z0-9][a-z0-9._-]{0,119}$/.test(id)).slice(0, 250) };
+        if (this.searches.size >= 50) this.searches.delete(this.searches.keys().next().value!);
+        this.searches.set(query, search);
+      }
+      if (!search.ids.length) return { items: [], page, hasMore: false, fetchedAt: Date.now(), stale: false };
+      params.set('ids', search.ids.join(','));
+    }
+    const raw = await this.marketJson(`coins/markets?${params}`);
+    if (!Array.isArray(raw)) throw new Error('Invalid market page');
+    return { items: this.assetsOf(raw, await this.coinChains()), page, hasMore: raw.length === 50, fetchedAt: Date.now(), stale: false };
+  }
+  async exploreDetail(id: string): Promise<ExploreDetail> {
+    const raw = await this.marketJson(`coins/${encodeURIComponent(id)}?localization=false&tickers=false&market_data=true&community_data=false&developer_data=false&sparkline=false`);
+    const detail = exploreDetail(raw, id);
+    if (detail.isXstock) {
+      const symbol = detail.symbol.replace(/x$/i, '').toUpperCase() + 'x';
+      if (/^[A-Z0-9.-]{1,20}x$/.test(symbol)) {
+        try {
+          const response = await fetch(`https://api.xstocks.fi/api/v2/public/assets/${encodeURIComponent(symbol)}`, { signal: AbortSignal.timeout(5000) });
+          if (response.ok) detail.issuer = xstockMetadata(await response.json(), detail);
+        } catch { /* Keep CoinGecko metadata available when the issuer is offline. */ }
+      }
+    }
+    return detail;
   }
   async quotes(assets: string[]): Promise<ProviderQuote[]> {
     const result: ProviderQuote[] = [];
@@ -171,8 +321,9 @@ export class CoinGeckoProvider implements MarketProvider {
     return { rows: Array.isArray(json?.data) ? json.data : [], cursor: typeof next === "string" && next ? next : null };
   }
   async history(asset: string, from: number, to: number): Promise<[number, number][]> {
-    if (!COINS[asset]) return this.onchainHistory(asset, from, to);
-    const json = await this.json(`https://api.coingecko.com/api/v3/coins/${COINS[asset]}/market_chart/range?vs_currency=usd&from=${Math.floor(from / 1000)}&to=${Math.floor(to / 1000)}`);
+    const coinId = COINS[asset] ?? (/^[a-z0-9][a-z0-9._-]{0,119}$/.test(asset) ? asset : null);
+    if (!coinId) return this.onchainHistory(asset, from, to);
+    const json = await this.marketJson(`coins/${encodeURIComponent(coinId)}/market_chart/range?vs_currency=usd&from=${Math.floor(from / 1000)}&to=${Math.floor(to / 1000)}`);
     if (!Array.isArray(json?.prices)) throw new Error("Invalid price history");
     const points = json.prices.filter((p: unknown): p is [number, number] => Array.isArray(p) && p.length === 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]) && p[1] > 0 && p[0] >= from && p[0] <= to);
     if (!points.length) throw new Error("Empty price history");

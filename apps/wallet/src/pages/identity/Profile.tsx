@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Pressable } from "../../shared/components/ui/Pressable";
 import { Section, SectionHead } from "../../shared/components/ui/Section";
-import { ChevronRight, RefreshCw, Settings } from "../../shared/components/icons";
+import { ChartLine, ChevronRight, RefreshCw, Settings } from "../../shared/components/icons";
 import type { AccountView, Profile as ProfileData } from "@peridotvault/pid-types";
 import { usePeridot } from "../../shared/app/AppContext";
 import { AccountSwitcherModal } from "../../shared/components/shell/AccountSwitcherModal";
@@ -12,6 +12,7 @@ export function Profile({
   onLogout,
   goEditProfile,
   goSettings,
+  goInsight,
   onSwitched,
   onAddAccount,
 }: {
@@ -19,6 +20,8 @@ export function Profile({
   onLogout: () => void;
   goEditProfile: () => void;
   goSettings: () => void;
+  /** Portfolio risk/profile lives on Insight; Profile offers the entry point. */
+  goInsight: () => void;
   /** Account switch completed — the app re-bootstraps onto the new identity. */
   onSwitched: () => void;
   /** Start signing in another identity without leaving the current one. */
@@ -122,6 +125,17 @@ export function Profile({
               <Settings size={18} className="text-foreground" />
             </RowTile>
             <span className="flex-1 font-sans text-base font-medium text-foreground">Settings</span>
+            <ChevronRight size={16} className="text-muted-foreground" />
+          </ListRow>
+
+          <ListRow onPress={goInsight}>
+            <RowTile>
+              <ChartLine size={18} className="text-foreground" />
+            </RowTile>
+            <span className="flex-1 flex-col">
+              <span className="font-sans text-base font-medium text-foreground">Portfolio risk</span>
+              <span className="text-xs text-muted-foreground">Profile, allocation and rebalance</span>
+            </span>
             <ChevronRight size={16} className="text-muted-foreground" />
           </ListRow>
         </div>

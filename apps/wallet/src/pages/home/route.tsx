@@ -1,3 +1,4 @@
+import { AssetClassification } from "./AssetClassification";
 import { AllTokens } from "./AllTokens";
 import { CoinDetail } from "./CoinDetail";
 import { CoinHistory } from "./CoinHistory";
@@ -9,5 +10,6 @@ export const homePages = {
   "coin-detail": CoinDetail,
   "coin-history": CoinHistory,
   insight: Insight,
+  "asset-classification": AssetClassification,
   tokens: AllTokens,
 };

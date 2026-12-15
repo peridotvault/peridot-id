@@ -2,19 +2,25 @@
 // Run: `node --test test/` from apps/wallet.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { coinPath, coinSlugOf, pathOf, screenOf } from "../src/shared/app/routes.ts";
+import { coinHistoryPath, coinPath, coinRouteOf, coinSlugOf, isTopLevelScreen, pathOf, screenOf } from "../src/shared/app/routes.ts";
 
 const SCREENS = [
   "home",
+  "explore",
+  "stocks",
+  "etfs",
+  "tokens",
+  "insight",
+  "asset-classification",
   "money",
   "send",
   "receive",
   "swap",
   "topup",
-  "activity",
   "fiat-transfer",
   "passkey",
   "chains",
+  "settings",
   "profile",
   "edit-profile",
   "sessions",
@@ -37,11 +43,9 @@ describe("screen ↔ URL", () => {
 
   it("sends detail screens to their list on a cold load", () => {
     // The URL cannot carry the item, so the address is the list.
-    assert.equal(pathOf("activity-detail"), pathOf("activity"));
     assert.equal(pathOf("fiat-detail"), pathOf("money"));
     assert.equal(pathOf("fiat-ledger-detail"), pathOf("money"));
     assert.equal(screenOf(pathOf("settings")), "settings");
-    assert.equal(screenOf(pathOf("activity-detail")), "activity");
   });
 
   it("carries the coin slug in a shareable /token/<slug> link", () => {
@@ -55,8 +59,26 @@ describe("screen ↔ URL", () => {
     assert.equal(coinSlugOf("/money"), null);
   });
 
+  it("carries the coin history screen in /token/<slug>/history", () => {
+    assert.equal(coinHistoryPath("ethereum"), "/token/ethereum/history");
+    assert.deepEqual(coinRouteOf("/token/ethereum"), { slug: "ethereum", screen: "coin-detail" });
+    assert.deepEqual(coinRouteOf("/token/SOL/history/"), { slug: "sol", screen: "coin-history" });
+    assert.equal(coinRouteOf("/token/ethereum/other"), null);
+    assert.equal(coinRouteOf("/token//history"), null);
+  });
+
+  it("marks tab roots, consent and setup as top-level screens", () => {
+    for (const screen of ["home", "money", "explore", "insight", "profile", "consent", "provisioning"]) {
+      assert.equal(isTopLevelScreen(screen), true, screen);
+    }
+    for (const screen of ["send", "stocks", "etfs", "settings", "tokens", "asset-classification", "coin-detail", "coin-history"]) {
+      assert.equal(isTopLevelScreen(screen), false, screen);
+    }
+  });
+
   it("ignores trailing slashes and unknown paths", () => {
     assert.equal(screenOf("/settings/"), "settings");
+    assert.equal(screenOf("/activity"), null, "the global Activity screen is gone");
     assert.equal(screenOf("/nope"), null);
     assert.equal(screenOf(""), "home");
   });

@@ -34,6 +34,8 @@ export const theme = {
     destructive: "#ff5f57",
     destructiveForeground: "#151515",
     success: "#87e08b",
+    riskModerate: "#e8c04d",
+    riskHigh: "#f5a65b",
   },
   spacing: 16,
   // Radius lives in tokens.css (`--radius-sm|md|lg|xl` = 6/8/10/14), the
