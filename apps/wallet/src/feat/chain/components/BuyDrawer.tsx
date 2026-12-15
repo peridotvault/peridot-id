@@ -274,7 +274,12 @@ export function BuyDrawer({
     const timer = setTimeout(() => {
       requestSwapQuote(peridot, { inputMint: pay.mint, outputMint: outMint, amount: quoteBase, slippageBps: 100, ...(owner ? { owner } : {}) })
         .then((q) => { if (current === gen.current) { setQuote(q); setQuoting(false); } })
-        .catch((e) => { if (current === gen.current) { setError(e instanceof Error ? e.message : "Swap quote unavailable"); setQuoting(false); } });
+        .catch((e) => {
+          if (current !== gen.current) return;
+          const message = e instanceof Error ? e.message : "Swap quote unavailable";
+          setError(/no swap route/i.test(message) ? "Maaf, token ini belum bisa di-trade." : message);
+          setQuoting(false);
+        });
     }, 350);
     return () => clearTimeout(timer);
   }, [visible, pay?.mint, pay?.raw, payBase, outMint, owner, peridot]);

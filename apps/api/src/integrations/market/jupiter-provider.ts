@@ -123,7 +123,7 @@ export class JupiterProvider {
       // Keep routed instructions under the smart-account execute caps
       // (64 metas per instruction, 8 calls): Jupiter falls back to a simpler
       // route instead of returning a 71-account multi-hop instruction.
-      maxAccounts: "60",
+      maxAccounts: "40",
     });
     if (request.platformFeeBps > 0 && request.feeAccount) {
       params.set("feeAccount", request.feeAccount);
