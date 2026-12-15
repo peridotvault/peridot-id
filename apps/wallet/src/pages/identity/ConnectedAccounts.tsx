@@ -1,9 +1,9 @@
 import { confirm } from "@ui-sdk/react/alert-dialog";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Pressable } from "../../shared/components/ui/Pressable";
 import { ListRow, RowTile } from "../../shared/components/ui/ListRow";
 import { Section, SectionHead } from "../../shared/components/ui/Section";
-import { Link2 } from "../../shared/components/icons";
+import { Link2, Wallet } from "../../shared/components/icons";
 import type { IdentityCredential } from "@peridotvault/pid-types";
 import { detectWallets, discoverWallets, type WalletConnector } from "@peridotvault/pid-sdk-js";
 import { UIButton } from "../../shared/components/ui/UIButton";
@@ -12,26 +12,38 @@ import { cachedRead, invalidate } from "../../shared/data/apiCache";
 import { PushHeader } from "../../shared/components/ui/PushHeader";
 import { walletBrandIcon, walletBrandLabel } from "../../shared/data/walletBrand";
 
-// Brand mark for a credential's row: Google/MetaMask/Phantom ship in the API
-// icon catalogue, anything else keeps the link glyph.
-function CredentialTile({ providerCode }: { providerCode: string | null | undefined }) {
+// Brand mark: Google/MetaMask/Phantom ship in the API icon catalogue. Unknown
+// or failed icons fall back to the caller's glyph.
+function BrandIcon({
+  providerCode,
+  size = 20,
+  fallback,
+}: {
+  providerCode: string | null | undefined;
+  size?: number;
+  fallback: ReactNode;
+}) {
   const [failed, setFailed] = useState(false);
   const icon = walletBrandIcon(providerCode);
+  if (!icon || failed) return <>{fallback}</>;
+  return (
+    <img
+      src={icon}
+      alt=""
+      width={size}
+      height={size}
+      loading="lazy"
+      onError={() => setFailed(true)}
+      className="shrink-0 rounded-full object-contain"
+      style={{ width: size, height: size }}
+    />
+  );
+}
+
+function CredentialTile({ providerCode }: { providerCode: string | null | undefined }) {
   return (
     <RowTile>
-      {icon && !failed ? (
-        <img
-          src={icon}
-          alt=""
-          width={20}
-          height={20}
-          loading="lazy"
-          onError={() => setFailed(true)}
-          className="h-5 w-5 rounded-full object-contain"
-        />
-      ) : (
-        <Link2 size={16} className="text-foreground" />
-      )}
+      <BrandIcon providerCode={providerCode} fallback={<Link2 size={16} className="text-foreground" />} />
     </RowTile>
   );
 }
@@ -147,6 +159,13 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
               <UIButton
                 key={`${wallet.kind}:${wallet.namespace}`}
                 title={`Link ${wallet.label}`}
+                icon={
+                  <BrandIcon
+                    providerCode={wallet.kind}
+                    size={18}
+                    fallback={<Wallet size={16} className="text-muted-foreground" aria-hidden="true" />}
+                  />
+                }
                 onPress={() => link(wallet)}
                 disabled={busy}
                 align="left"

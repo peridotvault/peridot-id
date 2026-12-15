@@ -377,17 +377,6 @@ export function BuyDrawer({
             </span>
           </div>
 
-          {mode === "swap" && outputChoices && outputChoices.length > 1 && (
-            <div className="flex flex-wrap gap-2">
-              {outputChoices.map((opt) => (
-                <Pressable key={opt.mint} onPress={() => setChosenOutputMint(opt.mint)} className="rounded-md">
-                  <span className={`flex items-center gap-1 rounded-md border px-2.5 py-1 font-sans text-xs ${opt.mint === outMint ? "border-border bg-elevated text-foreground" : "border-line text-muted-foreground hover:bg-hover"}`}>
-                    {opt.symbol}
-                  </span>
-                </Pressable>
-              ))}
-            </div>
-          )}
           <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 focus-within:border-foreground">
             <span className="font-sans text-sm text-muted-foreground">{mode === "swap" ? "Receive" : "Buy"}</span>
             <label htmlFor="buy-amount" className="flex cursor-text items-baseline gap-2">
