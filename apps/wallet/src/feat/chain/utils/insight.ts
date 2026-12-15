@@ -68,6 +68,15 @@ export function profileOfLevel(level: number): ProfileKey {
   return "aggressive";
 }
 
+/** Adaptive drift tolerance for a bucket: 25% of the target weight, at least
+ *  1pt and at most 10pt. A 5% target therefore flags a 0% holding (5pt off),
+ *  while a 60% target tolerates normal rebalance noise up to 10pt. A 0% target
+ *  tolerates nothing. */
+export function driftTolerancePts(targetPct: number): number {
+  if (!Number.isFinite(targetPct) || targetPct <= 0) return 0;
+  return Math.max(1, Math.min(10, targetPct * 0.25));
+}
+
 /** Historical ES95 with fractional tail weighting (research Eq. 2–3). */
 export function historicalEs95(losses: readonly number[]): number | null {
   const sorted = losses.filter(Number.isFinite).sort((a, b) => b - a);

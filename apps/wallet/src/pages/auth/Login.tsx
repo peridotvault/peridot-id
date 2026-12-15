@@ -226,6 +226,7 @@ export function Login({
         description={appInfo?.description}
         sessionLabel={session.label}
         avatarUrl={header.avatarUrl}
+        pid={header.pid}
         level={header.level}
         busy={busy}
         error={error}

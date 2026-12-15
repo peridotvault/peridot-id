@@ -7,7 +7,7 @@ export interface JupiterBuildRequest {
   amount: string;
   slippageBps: number;
   taker: string;
-  feeAccount: string;
+  feeAccount?: string;
   platformFeeBps: number;
 }
 
@@ -32,6 +32,8 @@ export interface JupiterBuildResult {
   priceImpactPct: string | null;
   routeLabels: string[];
   calls: NormalizedSwapCall[];
+  /** Address lookup tables the route expects (v0 transaction compression). */
+  lookupTables: string[];
   setupCount: number;
 }
 
@@ -82,6 +84,10 @@ export function normalizeJupiterBuild(raw: any, request: JupiterBuildRequest): J
   const routeLabels = Array.isArray(raw.routePlan)
     ? [...new Set<string>(raw.routePlan.map((r: any) => r?.swapInfo?.label).filter((v: unknown): v is string => typeof v === "string"))].slice(0, 8)
     : [];
+  const lookupTables =
+    raw.addressesByLookupTableAddress && typeof raw.addressesByLookupTableAddress === "object"
+      ? Object.keys(raw.addressesByLookupTableAddress).filter((k) => PUBKEY_RE.test(k)).slice(0, 16)
+      : [];
   return {
     inputMint: raw.inputMint,
     outputMint: raw.outputMint,
@@ -91,6 +97,7 @@ export function normalizeJupiterBuild(raw: any, request: JupiterBuildRequest): J
     priceImpactPct: raw.priceImpactPct !== undefined && raw.priceImpactPct !== null ? String(raw.priceImpactPct) : null,
     routeLabels,
     calls,
+    lookupTables,
     setupCount: setup.length,
   };
 }
@@ -101,7 +108,11 @@ export class JupiterProvider {
   constructor(private readonly config: ConfigService) {}
 
   async build(request: JupiterBuildRequest): Promise<JupiterBuildResult> {
-    if (Date.now() < this.retryAt) throw new Error("Swap provider cooling down");
+    const now = Date.now();
+    if (now < this.retryAt) {
+      const secs = Math.max(1, Math.ceil((this.retryAt - now) / 1000));
+      throw new Error(`Swap provider rate-limited (${secs}s)`);
+    }
     const key = this.config.get<string>("JUPITER_API_KEY");
     const params = new URLSearchParams({
       inputMint: request.inputMint,
@@ -109,16 +120,32 @@ export class JupiterProvider {
       amount: request.amount,
       slippageBps: String(request.slippageBps),
       taker: request.taker,
-      feeAccount: request.feeAccount,
-      platformFeeBps: String(request.platformFeeBps),
+      // Keep routed instructions under the smart-account execute caps
+      // (64 metas per instruction, 8 calls): Jupiter falls back to a simpler
+      // route instead of returning a 71-account multi-hop instruction.
+      maxAccounts: "60",
     });
-    const res = await fetch(`https://api.jup.ag/swap/v2/build?${params}`, {
+    if (request.platformFeeBps > 0 && request.feeAccount) {
+      params.set("feeAccount", request.feeAccount);
+      params.set("platformFeeBps", String(request.platformFeeBps));
+    }
+    const host = key ? "https://api.jup.ag" : "https://lite-api.jup.ag";
+    const res = await fetch(`${host}/swap/v2/build?${params}`, {
       signal: AbortSignal.timeout(8000),
       headers: { ...(key ? { "x-api-key": key } : {}), accept: "application/json" },
     });
     if (res.status === 429) {
-      const seconds = Number(res.headers.get("retry-after"));
-      this.retryAt = Date.now() + (Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 300) : 60) * 1000;
+      const retryAfter = Number(res.headers.get("retry-after"));
+      const reset = Number(res.headers.get("x-ratelimit-reset"));
+      let seconds = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 0;
+      if (!seconds && Number.isFinite(reset) && reset > 0) {
+        const resetMs = reset > 1e12 ? reset : reset * 1000;
+        seconds = Math.max(1, Math.ceil((resetMs - Date.now()) / 1000));
+      }
+      if (!seconds) seconds = 5;
+      seconds = Math.max(1, Math.min(60, Math.round(seconds)));
+      this.retryAt = Date.now() + seconds * 1000;
+      throw new Error(`Swap provider rate-limited (${seconds}s)`);
     }
     if (!res.ok) throw new Error(`Swap provider HTTP ${res.status}`);
     return normalizeJupiterBuild(await res.json(), request);

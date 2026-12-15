@@ -86,7 +86,7 @@ export function AiAssistants({ onDone }: { onDone: () => void }) {
         </div>
         {mcps.length === 0 && (
           <p className="px-6 pb-4 text-xs text-muted-foreground">
-            None connected. Connect one from ChatGPT or another MCP client.
+            None connected. Connect one from ChatGPT, Claude or another MCP client.
           </p>
         )}
       </Section>

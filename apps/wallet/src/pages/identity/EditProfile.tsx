@@ -8,6 +8,7 @@ import { PushHeader } from "../../shared/components/ui/PushHeader";
 import { UIButton } from "../../shared/components/ui/UIButton";
 import { Label } from "../../shared/components/ui/Label";
 import { play } from "../../shared/sfx/player";
+import { Avatar } from "../../shared/components/ui/Avatar";
 
 export function EditProfile({ onDone }: { onDone: () => void }) {
   const { peridot } = usePeridot();
@@ -62,13 +63,12 @@ export function EditProfile({ onDone }: { onDone: () => void }) {
 
       <Section>
         <SectionHead className="pb-0">
-        {profile?.avatarUrl ? (
-          <img src={profile.avatarUrl} alt="" className="h-16 w-16 self-center rounded-md border border-line"  />
-        ) : (
-          <div className="flex h-16 w-16 items-center justify-center self-center rounded-md border border-line bg-card" aria-label="No profile photo">
-            <span aria-hidden="true" className="font-sans text-3xl text-foreground">{(profile?.displayName ?? "?").slice(0, 1).toUpperCase()}</span>
-          </div>
-        )}
+        <Avatar
+          src={profile?.avatarUrl}
+          seed={profile?.pid ?? pid ?? profile?.displayName ?? "peridot"}
+          size={64}
+          className="h-16 w-16 self-center rounded-md border border-line"
+        />
 
         {pid ? <span className="mt-3 block text-center font-sans text-sm text-muted-foreground">@{pid} · permanent, cannot be changed</span> : null}
 

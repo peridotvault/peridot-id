@@ -260,6 +260,15 @@ export default function App() {
   const [fiatItem, setFiatItem] = useState<FiatItem | null>(null);
   const [ledgerItem, setLedgerItem] = useState<FiatLedgerItem | null>(null);
   const [coin, setCoin] = useState<Coin | null>(null);
+  // Coin detail keeps the latest portfolio row for this coin: a cold reload
+  // opens it from cached/partial Home data, then Home finishes loading and
+  // replaces the coin with its image, market and price (same for History).
+  useEffect(() => {
+    if (!coin || !insightSnapshot) return;
+    const slug = coinSlug(coin.key);
+    const fresh = insightSnapshot.coins.find((c) => coinSlug(c.key) === slug);
+    if (fresh && fresh !== coin) setCoin(fresh);
+  }, [coin, insightSnapshot]);
 
   // Overlay stack: pushes render as opaque overlays over the sm content box
   // instead of replacing the tab root beneath (chrome stays visible). pop()
@@ -267,7 +276,7 @@ export default function App() {
   // base (epoch) so data is exactly as fresh as the old replace-navigation.
   const [stack, setStack] = useState<Screen[]>([]);
   const [epoch, setEpoch] = useState(0);
-  const [swapIntent, setSwapIntent] = useState<{ sell?: string; buy?: string } | null>(null);
+  const [swapIntent, setSwapIntent] = useState<{ sell?: string; buy?: string; amount?: string } | null>(null);
   const push = useCallback((s: Screen) => setStack((prev) => [...prev, s]), []);
   const pop = useCallback(() => {
     setStack((prev) => prev.slice(0, -1));
@@ -275,7 +284,7 @@ export default function App() {
   }, []);
   // Swap can receive a pair from Insight's rebalance rows; Home/header opens
   // the plain flow and clears any stale intent.
-  const openSwap = useCallback((intent?: { sell?: string; buy?: string }) => {
+  const openSwap = useCallback((intent?: { sell?: string; buy?: string; amount?: string }) => {
     setSwapIntent(intent ?? null);
     push("swap");
   }, [push]);
@@ -407,6 +416,7 @@ export default function App() {
             snapshot={insightSnapshot}
             initialSellSymbol={swapIntent?.sell}
             initialBuySymbol={swapIntent?.buy}
+            initialAmount={swapIntent?.amount}
           />
         );
       case "asset-classification":

@@ -38,6 +38,31 @@ export const MCP_TOOLS: McpTool[] = [
     readOnly: true,
     inputSchema: { type: "object", properties: {}, required: [], additionalProperties: false },
   },
+  {
+    name: "peridot.get_class_recommendations",
+    title: "Get asset class recommendations",
+    description:
+      "Read PeridotID's Asset Classification research v1: risk presets, historical holding-period evidence and the top catalog tokens per asset class. Use it to explain allocation and suggest tokens; it never reads balances or executes trades. Link the user to the wallet to review a personal rebalance plan.",
+    scope: "wallet:read",
+    readOnly: true,
+    inputSchema: {
+      type: "object",
+      properties: {
+        class: {
+          type: "string",
+          description: "Optional asset class key, e.g. cryptoLarge, cryptoEtf, gold, stable.",
+          pattern: "^[A-Za-z0-9]{1,32}$",
+        },
+        limit: {
+          type: "string",
+          description: "Top tokens per class, 1–10 (default 3).",
+          pattern: "^[0-9]{1,2}$",
+        },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+  },
 ];
 
 /** Invalid arguments. A tool error (isError), never a protocol error. */

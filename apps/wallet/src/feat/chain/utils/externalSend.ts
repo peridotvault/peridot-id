@@ -99,6 +99,7 @@ export async function swapWithPhantom(input: {
   rpcUrl: string;
   from: string;
   calls: ExternalSwapCall[];
+  lookupTables?: string[];
 }): Promise<string> {
   const provider = solanaProvider();
   if (!provider) throw new Error("Phantom isn't installed in this browser.");
@@ -115,6 +116,7 @@ export async function swapWithPhantom(input: {
     rpcUrl: input.rpcUrl,
     feePayer: input.from,
     calls: input.calls,
+    lookupTables: input.lookupTables,
   });
   const { signature } = await provider
     .signAndSendTransaction(transaction)

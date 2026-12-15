@@ -11,6 +11,7 @@ import { ChevronDown } from "../icons";
 export function ProfileMenu({
   displayName,
   avatarUrl,
+  pid,
   level,
   label,
   menu,
@@ -22,6 +23,7 @@ export function ProfileMenu({
 }: {
   displayName: string | null;
   avatarUrl: string | null;
+  pid?: string | null;
   level: number | null;
   /** Accessibility label while the menu holds accounts (auth screens). */
   label?: string;
@@ -59,6 +61,7 @@ export function ProfileMenu({
         <ProfileButton
           displayName={displayName}
           avatarUrl={avatarUrl}
+          pid={pid}
           level={level}
           label={label}
           compact={compact}

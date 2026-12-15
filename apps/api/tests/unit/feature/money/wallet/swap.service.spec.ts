@@ -27,9 +27,9 @@ function setup({ linked = true } = {}) {
   const config = { get: () => undefined, getOrThrow: () => "" };
   const chains = { solanaChain: jest.fn(async () => ({ reference: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d" })) };
   const jupiter = {
-    build: jest.fn(async () => ({
-      inputMint: SOL,
-      outputMint: USDC,
+    build: jest.fn(async (req: { inputMint: string; outputMint: string }) => ({
+      inputMint: req.inputMint,
+      outputMint: req.outputMint,
       inAmount: "1000000",
       outAmount: "250000",
       otherAmountThreshold: "248750",
@@ -54,7 +54,8 @@ describe("SwapService external wallet quotes", () => {
 
     expect(jupiter.build).toHaveBeenCalledWith(expect.objectContaining({ taker: OWNER, platformFeeBps: 50 }));
     expect(quote.taker).toBe(OWNER);
-    expect(quote.feeAmount).toBe("5000");
+    expect(quote.feeMint).toBe(USDC);
+    expect(quote.feeAmount).toBe("1250");
     expect(() => service.verifyQuote("pid_01HASH", quote.quoteId, quote.calls)).toThrow(/expired/);
   });
 
@@ -64,5 +65,37 @@ describe("SwapService external wallet quotes", () => {
       service.quote("pid_01HASH", { inputMint: SOL, outputMint: USDC, amount: "1000000" }, undefined, OWNER),
     ).rejects.toBeInstanceOf(NotFoundException);
     expect(jupiter.build).not.toHaveBeenCalled();
+  });
+
+  it("charges no fee when neither side is SOL, USDC, or USDT", async () => {
+    const BONK = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";
+    const WIF = "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm";
+    const { service, jupiter } = setup();
+    const quote = await service.quote(
+      "pid_01HASH",
+      { inputMint: BONK, outputMint: WIF, amount: "1000000" },
+      undefined,
+      OWNER,
+    );
+    expect(jupiter.build).toHaveBeenCalledWith(
+      expect.not.objectContaining({ feeAccount: expect.anything() }),
+    );
+    expect(jupiter.build).toHaveBeenCalledWith(expect.objectContaining({ platformFeeBps: 0 }));
+    expect(quote.feeBps).toBe(0);
+    expect(quote.feeAmount).toBe("0");
+  });
+
+  it("uses an accepted side coin for the fee on exotic pairs", async () => {
+    const BONK = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";
+    const { service, jupiter } = setup();
+    const quote = await service.quote(
+      "pid_01HASH",
+      { inputMint: BONK, outputMint: USDC, amount: "1000000" },
+      undefined,
+      OWNER,
+    );
+    expect(jupiter.build).toHaveBeenCalledWith(expect.objectContaining({ platformFeeBps: 50 }));
+    expect(quote.feeMint).toBe(USDC);
+    expect(quote.feeAmount).toBe("1250");
   });
 });

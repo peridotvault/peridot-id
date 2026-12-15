@@ -1,6 +1,7 @@
 import { loginMethodAllowed, type AccountView } from "@peridotvault/pid-types";
 import { Pressable } from "../ui/Pressable";
 import { Check, Plus, User } from "../icons";
+import { Avatar } from "../ui/Avatar";
 
 /** What the profile popover needs; both the shell hook and the login consent
  *  flow satisfy it, so one presentational menu serves both. */
@@ -58,13 +59,7 @@ export function AccountMenu({
           accessibilityLabel={eligible ? `Switch to ${a.pid}` : `${a.pid} cannot sign in to this app`}
         >
           <div className={`flex w-full items-center gap-3 rounded-md p-2 hover:bg-hover ${eligible ? "" : "opacity-50"}`}>
-            {a.avatarUrl ? (
-              <img src={a.avatarUrl} alt="" className="h-8 w-8 rounded-md border border-line" />
-            ) : (
-              <div className="flex h-8 w-8 items-center justify-center rounded-md border border-line bg-elevated" aria-hidden="true">
-                <span className="font-sans text-sm text-foreground">{(a.displayName ?? a.pid).slice(0, 1).toUpperCase()}</span>
-              </div>
-            )}
+            <Avatar src={a.avatarUrl} seed={a.pid} size={32} className="h-8 w-8 shrink-0 rounded-md border border-line" />
             <div className="flex min-w-0 flex-1 flex-col">
               <span className="truncate font-sans text-sm font-medium text-foreground">{a.displayName ?? a.pid}</span>
               <span className="truncate font-sans text-xs text-muted-foreground">{a.pid}</span>

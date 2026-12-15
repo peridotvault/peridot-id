@@ -6,6 +6,7 @@ import { ASSET_STANDARDS, classifyStandard, type StandardKey } from '../utils/as
 
 export interface CatalogAsset {
   key: string; symbol: string; name: string; classification: StandardKey | null;
+  rank?: number | null; marketCapUsd?: number | null; imageUrl?: string | null;
 }
 
 export function useClassificationCatalog(coins: Coin[]) {
@@ -23,7 +24,10 @@ export function useClassificationCatalog(coins: Coin[]) {
       if (!res.ok) throw new Error('Classification catalog unavailable');
       const data: { assets?: unknown } = await res.json();
       if (!Array.isArray(data.assets)) throw new Error('Classification catalog unavailable');
-      return (data.assets as { key?: string; symbol?: string; name?: string; classKey?: string | null }[])
+      return (data.assets as {
+        key?: string; symbol?: string; name?: string; classKey?: string | null;
+        rank?: number | null; marketCapUsd?: number | null; imageUrl?: string | null;
+      }[])
         .filter((a) => typeof a.key === 'string' && typeof a.symbol === 'string' && typeof a.name === 'string')
         .map((a) => ({
           key: a.key!,
@@ -31,6 +35,9 @@ export function useClassificationCatalog(coins: Coin[]) {
           name: a.name!,
           classification: typeof a.classKey === 'string' && Object.hasOwn(ASSET_STANDARDS, a.classKey)
             ? a.classKey as StandardKey : null,
+          rank: typeof a.rank === 'number' ? a.rank : null,
+          marketCapUsd: typeof a.marketCapUsd === 'number' ? a.marketCapUsd : null,
+          imageUrl: typeof a.imageUrl === 'string' ? a.imageUrl : null,
         }));
     }).then((registered) => {
       if (!alive) return;
@@ -38,7 +45,8 @@ export function useClassificationCatalog(coins: Coin[]) {
       for (const coin of coins) {
         const key = historyAsset(coin) ?? coin.key;
         merged.set(key, { key, symbol: coin.symbol, name: coin.name,
-          classification: classifyStandard({ ...coin, marketCapUsd: coin.market?.marketCapUsd, stale: coin.market?.stale }) });
+          classification: classifyStandard({ ...coin, marketCapUsd: coin.market?.marketCapUsd, stale: coin.market?.stale }),
+          rank: null, marketCapUsd: coin.market?.marketCapUsd ?? null, imageUrl: coin.image ?? null });
       }
       setAssets([...merged.values()].sort((a, b) => a.symbol.localeCompare(b.symbol)));
     }).catch(() => { if (alive) setError(true); }).finally(() => { if (alive) setLoading(false); });

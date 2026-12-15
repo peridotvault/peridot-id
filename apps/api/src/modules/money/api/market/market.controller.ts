@@ -1,6 +1,6 @@
 import { Controller, Get, Param, Query } from "@nestjs/common";
 import { Throttle } from "@nestjs/throttler";
-import { ExploreQuery, ExploreAssetParams, MarketHistoryQuery, MarketQuotesQuery, MarketWalletParams, MarketWalletTokensQuery, MarketWalletTradesQuery, MarketWalletTransfersQuery } from "../../schemas/market/market.dto";
+import { ExploreQuery, ExploreAssetParams, RwaListQuery, RwaParams, SolanaMintParams, MarketHistoryQuery, MarketQuotesQuery, MarketWalletParams, MarketWalletTokensQuery, MarketWalletTradesQuery, MarketWalletTransfersQuery } from "../../schemas/market/market.dto";
 import { MarketService } from "../../services/market/market.service";
 
 @Controller("v1/market")
@@ -12,6 +12,15 @@ export class MarketController {
   @Get('explore/:id')
   @Throttle({ default: { limit: 30, ttl: 60000 } })
   exploreAsset(@Param() params: ExploreAssetParams) { return this.market.exploreAsset(params.id); }
+  @Get("rwa")
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  rwaList(@Query() query: RwaListQuery) { return this.market.rwaList(query.page); }
+  @Get("rwa/:id")
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  rwaDetail(@Param() params: RwaParams) { return this.market.rwaDetail(params.id); }
+  @Get("tokens/solana/:mint/market")
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  solanaTokenMarket(@Param() params: SolanaMintParams) { return this.market.solanaTokenMarket(params.mint); }
   @Get("swap-tokens")
   @Throttle({ default: { limit: 60, ttl: 60000 } })
   swapTokens() { return this.market.swapTokens(); }

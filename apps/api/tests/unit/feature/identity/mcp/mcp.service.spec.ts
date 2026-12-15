@@ -14,6 +14,8 @@ function setup() {
   const prisma = {
     profile: { findUnique: jest.fn(async () => ({ displayName: "Ifal" })) },
     identityCredential: { findMany: jest.fn(async () => [{ provider: "google" }]) },
+    assetClassResearch: { findMany: jest.fn(async () => [{ key: "gold", label: "Gold", risk: 4, annualReturn: 0.05, volatility: 0.15, note: "note", horizons: [] }]) },
+    assetClassification: { findMany: jest.fn(async () => [{ symbol: "PAXG", name: "PAX Gold", rank: 100, marketCapUsd: 5e8 }]) },
   };
   const service = new McpService(prisma as unknown as PrismaService);
   return { service, prisma };
@@ -49,7 +51,7 @@ describe("McpService", () => {
     const { service } = setup();
     const out = await service.handle(rpc("tools/list"), AUTH);
     const tools = (out.body as any).result.tools as Array<Record<string, any>>;
-    expect(tools.map((t) => t.name)).toEqual(["peridot.get_identity"]);
+    expect(tools.map((t) => t.name)).toEqual(["peridot.get_identity", "peridot.get_class_recommendations"]);
     expect(tools[0].annotations.readOnlyHint).toBe(true);
     expect(tools.every((t) => t.inputSchema.additionalProperties === false)).toBe(true);
   });
@@ -77,6 +79,18 @@ describe("McpService", () => {
     const out = await service.handle(rpc("tools/call", { name: "peridot.get_identity", arguments: {} }), AUTH);
     const text = JSON.parse((out.body as any).result.content[0].text);
     expect(text).toMatchObject({ pid: "ifal@pid", displayName: "Ifal", providers: ["google"] });
+  });
+
+  it("returns class research and top tokens for recommendations", async () => {
+    const { service } = setup();
+    const out = await service.handle(
+      rpc("tools/call", { name: "peridot.get_class_recommendations", arguments: { class: "gold", limit: "2" } }),
+      AUTH,
+    );
+    const text = JSON.parse((out.body as any).result.content[0].text);
+    expect(text.classes[0]).toMatchObject({ key: "gold", label: "Gold" });
+    expect(text.classes[0].tokens[0]).toMatchObject({ symbol: "PAXG" });
+    expect(text.wallet_url).toContain("/insight");
   });
 
   it("hides unexpected failures", async () => {

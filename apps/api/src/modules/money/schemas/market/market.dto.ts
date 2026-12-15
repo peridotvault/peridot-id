@@ -139,3 +139,16 @@ export class ExploreAssetParams {
   @Matches(/^[a-z0-9][a-z0-9._-]{0,119}$/)
   id!: string;
 }
+
+export class RwaListQuery {
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(10)
+  page = 1;
+}
+export class RwaParams {
+  @Matches(/^[a-z0-9][a-z0-9._-]{0,119}$/)
+  id!: string;
+}
+export class SolanaMintParams {
+  @Matches(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/)
+  mint!: string;
+}

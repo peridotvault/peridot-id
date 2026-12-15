@@ -6,6 +6,7 @@ import { TOKEN_PROVIDER, type TokenProvider } from "../../../../integrations/cha
 import { MARKET_PROVIDER, type MarketProvider } from "../../../../integrations/market/market-provider";
 import { MarketRepository } from "../../repositories/market/market.repository";
 import type { MarketHistory, MarketQuote, MarketWalletToken, MarketWalletTradePage, MarketWalletTransferPage } from "../../schemas/market/market.dto";
+import type { RwaDetail, RwaMarketPage, SolanaTokenMarket } from "@peridotvault/pid-types";
 
 const QUOTE_TTL = 300_000;
 const TRADES_TTL = 60_000;
@@ -46,6 +47,18 @@ export class MarketService {
   async exploreAsset(id: string): Promise<ExploreDetail> {
     if (!this.provider.exploreDetail) throw new ServiceUnavailableException('Asset metadata unavailable');
     return this.catalogRead(`explore-detail:v1:${id}`, 3_600_000, () => this.provider.exploreDetail!(id));
+  }
+  async rwaList(page: number): Promise<RwaMarketPage> {
+    if (!this.provider.rwaMarkets) throw new ServiceUnavailableException('RWA data unavailable');
+    return this.catalogRead(`rwa:v1:list:${page}`, 300_000, () => this.provider.rwaMarkets!(page));
+  }
+  async rwaDetail(id: string): Promise<RwaDetail> {
+    if (!this.provider.rwaDetail) throw new ServiceUnavailableException('RWA data unavailable');
+    return this.catalogRead(`rwa:v1:detail:${id}`, 300_000, () => this.provider.rwaDetail!(id));
+  }
+  async solanaTokenMarket(mint: string): Promise<SolanaTokenMarket> {
+    if (!this.provider.solanaTokenMarket) throw new ServiceUnavailableException('Token market unavailable');
+    return this.catalogRead(`solana-market:v1:${mint}`, 120_000, () => this.provider.solanaTokenMarket!(mint));
   }
   /** Top Solana tokens (CoinGecko markets + SPL mints) for the swap picker. */
   async swapTokens(): Promise<{ items: { id: string; mint: string; symbol: string; name: string; image: string | null }[]; fetchedAt: number; stale: boolean }> {

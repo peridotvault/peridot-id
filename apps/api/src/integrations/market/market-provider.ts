@@ -1,4 +1,5 @@
 import type { ExploreOrder, ExploreScope, ExplorePage, ExploreDetail } from './explore-provider';
+import type { RwaDetail, RwaMarketPage, SolanaTokenMarket } from '@peridotvault/pid-types';
 export interface ProviderQuote {
   asset: string; priceUsd: number; priceIdr?: number; name?: string; symbol?: string;
   image?: string; address?: string; marketCapUsd?: number; fdvUsd?: number; volumeUsd24h?: number;
@@ -77,6 +78,11 @@ export interface MarketProvider {
   solanaTokens?(): Promise<SolanaMarketToken[]>;
   explore?(scope: ExploreScope, page: number, order: ExploreOrder, query: string): Promise<ExplorePage>;
   exploreDetail?(id: string): Promise<ExploreDetail>;
+  /** Tokenized real world assets: CoinGecko's /rwas/* aggregates across issuers. */
+  rwaMarkets?(page: number): Promise<RwaMarketPage>;
+  rwaDetail?(id: string): Promise<RwaDetail>;
+  /** Solana pools and holder distribution for one SPL mint (CoinGecko Onchain). */
+  solanaTokenMarket?(mint: string): Promise<SolanaTokenMarket>;
   quotes(assets: string[]): Promise<ProviderQuote[]>;
   history(asset: string, from: number, to: number): Promise<[number, number][]>;
   /**

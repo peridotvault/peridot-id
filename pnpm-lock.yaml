@@ -229,6 +229,12 @@ importers:
 
   apps/wallet:
     dependencies:
+      '@dicebear/core':
+        specifier: ^11.2.0
+        version: 11.2.0
+      '@dicebear/styles':
+        specifier: ^11.2.0
+        version: 11.2.0
       '@peridotvault/pid-sdk-js':
         specifier: workspace:*
         version: link:../../packages/sdk-js
@@ -1204,6 +1210,13 @@ packages:
   '@cspotcode/source-map-support@0.8.1':
     resolution: {integrity: sha512-IchNf6dN4tHoMFIn/7OE8LWZ19Y6q/67Bmf6vnGREv8RSbBVb9LPJxEcnwrcwX6ixSvaiGoomAUvu4YSxXrVgw==}
     engines: {node: '>=12'}
+
+  '@dicebear/core@11.2.0':
+    resolution: {integrity: sha512-OTZ6eDe+UZy1tK8D2a1vU+f2v4haua6hZ1NexDgBrVxSC6zsd17imnMKM8n05b90E2sXFW9WkqbSKV1Dmyx/aA==}
+    engines: {node: '>=22.0.0'}
+
+  '@dicebear/styles@11.2.0':
+    resolution: {integrity: sha512-NNNB/pJLMZgfU6iIFed2eoPYGaAWadx3Y/ipzTEv+SKmFeQsOIoBCI2nMKM1zy6vCHIHwyeQRBNaE2xw3k5t8A==}
 
   '@esbuild/aix-ppc64@0.28.1':
     resolution: {integrity: sha512-Svl7tq8k/08+p6CXPpRjQ1fKX+1odH/BQbb48fV6fj3CWHhsoIOoY87w1oHXm0qEpkIK3ZfVgp0hed3XBXzXMQ==}
@@ -6870,6 +6883,10 @@ snapshots:
   '@cspotcode/source-map-support@0.8.1':
     dependencies:
       '@jridgewell/trace-mapping': 0.3.9
+
+  '@dicebear/core@11.2.0': {}
+
+  '@dicebear/styles@11.2.0': {}
 
   '@esbuild/aix-ppc64@0.28.1':
     optional: true

@@ -12,6 +12,7 @@ export function ConsentShell({
   children,
   sessionLabel,
   avatarUrl,
+  pid,
   level,
   accountMenu,
   seamless,
@@ -21,6 +22,7 @@ export function ConsentShell({
   children: ReactNode;
   sessionLabel?: string | null;
   avatarUrl?: string | null;
+  pid?: string | null;
   level?: number | null;
   /** Omit in approval: switching identity mid-approval is the popup's job. */
   accountMenu?: AccountMenuModel;
@@ -38,6 +40,7 @@ export function ConsentShell({
           <ProfileMenu
             displayName={sessionLabel ?? null}
             avatarUrl={avatarUrl ?? null}
+            pid={pid ?? null}
             level={level ?? null}
             label="Accounts"
             menu={accountMenu}

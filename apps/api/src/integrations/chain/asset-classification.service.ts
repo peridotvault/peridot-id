@@ -8,7 +8,7 @@ import { PrismaService } from "../../shared/db/prisma.service";
 export class AssetClassificationService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async catalog() {
+  async catalog(filters: { classKey?: string; q?: string; take?: number } = {}) {
     try {
       const [classes, assets] = await Promise.all([
         this.prisma.assetClassResearch.findMany({
@@ -16,7 +16,19 @@ export class AssetClassificationService {
           orderBy: { key: "asc" },
         }),
         this.prisma.assetClassification.findMany({
+          where: {
+            ...(filters.classKey ? { classKey: filters.classKey } : {}),
+            ...(filters.q
+              ? {
+                  OR: [
+                    { symbol: { contains: filters.q, mode: "insensitive" } },
+                    { name: { contains: filters.q, mode: "insensitive" } },
+                  ],
+                }
+              : {}),
+          },
           orderBy: [{ rank: "asc" }, { symbol: "asc" }],
+          ...(filters.take ? { take: filters.take } : {}),
         }),
       ]);
       return {

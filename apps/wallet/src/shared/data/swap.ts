@@ -1,3 +1,5 @@
+import type { ExternalSwapCall } from "@peridotvault/pid-solana";
+
 export const SOL_MINT = "So11111111111111111111111111111111111111112";
 export const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 export const USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
@@ -12,12 +14,13 @@ export interface SwapQuote {
   slippageBps: number;
   priceImpactPct: string | null;
   routeLabels: string[];
+  lookupTables?: string[];
   feeBps: number;
   feeMint: string;
   feeAmount: string;
   feeAccount: string;
   taker: string;
-  calls: { target: string; metas: { address: string; writable: boolean; signer: boolean }[]; data: string }[];
+  calls: ExternalSwapCall[];
   expiresAt: number;
 }
 

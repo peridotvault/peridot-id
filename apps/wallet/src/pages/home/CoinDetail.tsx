@@ -42,11 +42,13 @@ import {
 } from "../../shared/data/currency";
 import {
   getPriceHistory,
+  getTokenMarket,
   peekHistory,
   priceInCurrency,
   RANGE_TEXT,
   type HistoryPoint,
   type HistoryRange,
+  type TokenMarket,
 } from "../../shared/data/market";
 
 /**
@@ -127,7 +129,45 @@ export function CoinDetail({
     };
   }, [id, range]);
 
-  const price = coin.priceUsd === undefined ? null : priceInCurrency(coin.priceUsd, currency, rates);
+  // Self-heal a coin opened before the market read finished (cold reload /
+  // shared link): fetch its market metadata here instead of trusting only the
+  // payload that was passed in.
+  const marketMints = (() => {
+    const raw = [
+      ...coin.holdings.map((h) => h.mint),
+      coin.key.startsWith("solana:") ? coin.key.slice(7) : "",
+    ];
+    const out = new Set<string>();
+    for (const m of raw) {
+      const mint = m === SOL_COIN_KEY || m === "solana:SOL" ? SOL_MINT : m;
+      if (/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint)) out.add(mint);
+    }
+    return [...out];
+  })();
+  const [meta, setMeta] = useState<TokenMarket | null>(null);
+  useEffect(() => {
+    if (coin.key.startsWith("explore:")) return;
+    if (coin.market && coin.image && coin.priceUsd !== undefined) return;
+    if (marketMints.length === 0) return;
+    let alive = true;
+    getTokenMarket(marketMints)
+      .then((map) => {
+        if (!alive) return;
+        const quote = map.get(marketMints[0]) ?? [...map.values()][0];
+        if (quote) setMeta(quote);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [coin.key, coin.market, coin.image, coin.priceUsd, marketMints.join(",")]);
+  const marketQuote = coin.market ?? meta ?? undefined;
+  const displayImage = coin.image ?? meta?.image;
+  const displayName = coin.name && coin.name !== coin.symbol ? coin.name : (meta?.name ?? coin.name);
+  const priceUsd = coin.priceUsd ?? marketQuote?.priceUsd;
+
+  const price = priceUsd === undefined ? null : priceInCurrency(priceUsd, currency, rates);
   const value = price === null ? null : price * (Number(coin.raw) / 10 ** coin.decimals);
   const hasBalance = coin.holdings.length > 0 && Number(coin.raw) > 0;
 
@@ -201,7 +241,7 @@ export function CoinDetail({
   // and no pool data, so those rows drop instead of showing zeros.
   // Contract from the CoinGecko market record (same feed that prices the row);
   // the coin key is the fallback. Natives have none, so the row hides.
-  const contract = coin.market?.address ?? contractOf(coin.key);
+  const contract = marketQuote?.address ?? contractOf(coin.key);
   const contracts = [...(marketDetail?.contracts ?? [])].sort((a, b) => {
     const rank = (network: string) => {
       const i = NETWORK_PRIORITY.indexOf(network);
@@ -215,7 +255,7 @@ export function CoinDetail({
     ?? contractOf(coin.key)
     ?? (coin.key === SOL_COIN_KEY ? SOL_MINT : null);
   const { copy, isCopied } = useCopyAddress();
-  const m = coin.market;
+  const m = marketQuote;
   const toDisplay = (usd: number) => priceInCurrency(usd, currency, rates);
   const volumeRatio =
     m?.marketCapUsd !== undefined && m.volumeUsd24h !== undefined && m.marketCapUsd > 0
@@ -241,8 +281,8 @@ export function CoinDetail({
             onBack={onDone}
             title={
               <span className="flex items-center gap-3">
-                <CoinIcon symbol={coin.symbol} image={coin.image} />
-                {coin.name}
+                <CoinIcon symbol={coin.symbol} image={displayImage} />
+                {displayName}
               </span>
             }
           />
@@ -292,8 +332,8 @@ export function CoinDetail({
           <div className="grid grid-cols-[2.25rem_minmax(0,1fr)_5rem_auto] items-center gap-x-3">
             <div className="relative col-span-full grid grid-cols-subgrid items-center">
               <span aria-hidden className="absolute bottom-0 left-[18px] top-[calc(50%+1.125rem)] w-px bg-line" />
-              <CoinIcon symbol={coin.symbol} image={coin.image} />
-              <span className="min-w-0 truncate py-3 font-sans text-base font-semibold text-foreground">{coin.name}</span>
+              <CoinIcon symbol={coin.symbol} image={displayImage} />
+              <span className="min-w-0 truncate py-3 font-sans text-base font-semibold text-foreground">{displayName}</span>
               <span aria-hidden />
               <div className="flex flex-col items-end gap-0.5 py-3">
                 <span className="font-sans text-base font-medium text-foreground">
@@ -405,15 +445,15 @@ export function CoinDetail({
         heldCoins={heldCoins}
         outputMint={solanaMint ?? ""}
         outputSymbol={coin.symbol.toUpperCase()}
-        outputName={coin.name}
+        outputName={displayName}
         outputDecimals={marketDetail?.decimals ?? coin.decimals}
-        outputImage={coin.image}
-        outputPriceUsd={coin.priceUsd ?? null}
+        outputImage={displayImage}
+        outputPriceUsd={priceUsd ?? null}
       />
 
       <HistoryDetail line={detail} coin={coin} onClose={() => setDetail(null)} />
 
-      <BottomSheet visible={pickOpen} title={`Send ${coin.name}`} onClose={() => setPickOpen(false)}>
+      <BottomSheet visible={pickOpen} title={`Send ${displayName}`} onClose={() => setPickOpen(false)}>
         {sendCandidates.map(({ provider, token }) => {
           const legValue = token.priceUsd === undefined ? null : priceInCurrency(token.priceUsd, currency, rates) * (Number(token.raw) / 10 ** token.decimals);
           return (

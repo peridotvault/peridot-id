@@ -1,22 +1,24 @@
 import { Pressable } from "../ui/Pressable";
+import { Avatar } from "../ui/Avatar";
 
 /** Level chip + avatar. Presentational — callers own the button and the click. */
 export function ProfileAvatar({
   displayName,
   avatarUrl,
+  pid,
   level,
   compact = false,
   active = false,
 }: {
   displayName: string | null;
   avatarUrl: string | null;
+  pid?: string | null;
   level: number | null;
   /** Phone dock variant: bare avatar at the dock inner height. */
   compact?: boolean;
   /** Selected state when the chip stands alone (no container to tint). */
   active?: boolean;
 }) {
-  const initial = (displayName ?? "?").slice(0, 1).toUpperCase();
   // compact = the phone dock: the avatar itself is the button face, so it takes
   // the dock's inner height. Radius 16 (dock) - 8 (dock padding) = 8, clipped.
   return (
@@ -33,15 +35,12 @@ export function ProfileAvatar({
         </div>
       )}
       <div className={compact ? "h-full w-full" : "h-8 w-8 overflow-hidden rounded-md border border-line"}>
-        {avatarUrl ? (
-          <img src={avatarUrl} alt="" className="h-full w-full object-cover" />
-        ) : (
-          <div className="flex h-full w-full flex-col items-center justify-center" aria-label="No profile photo">
-            <span aria-hidden="true" className="font-sans text-base">
-              {initial}
-            </span>
-          </div>
-        )}
+        <Avatar
+          src={avatarUrl}
+          seed={pid || displayName || "peridot"}
+          size={compact ? 48 : 32}
+          className="h-full w-full"
+        />
       </div>
     </div>
   );
@@ -52,6 +51,7 @@ export function ProfileAvatar({
 export function ProfileButton({
   displayName,
   avatarUrl,
+  pid,
   level,
   label,
   compact = false,
@@ -60,6 +60,7 @@ export function ProfileButton({
 }: {
   displayName: string | null;
   avatarUrl: string | null;
+  pid?: string | null;
   level: number | null;
   /** Overrides the default "Profile" accessible name (e.g. account menu). */
   label?: string;
@@ -74,7 +75,7 @@ export function ProfileButton({
       onPress={onProfile}
       accessibilityLabel={label ?? (level === null ? "Profile" : `Profile, level ${level}`)}
     >
-      <ProfileAvatar displayName={displayName} avatarUrl={avatarUrl} level={level} compact={compact} active={active} />
+      <ProfileAvatar displayName={displayName} avatarUrl={avatarUrl} pid={pid} level={level} compact={compact} active={active} />
     </Pressable>
   );
 }

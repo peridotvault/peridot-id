@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { IconButton } from "../../shared/components/ui/IconButton";
-import { ArrowDownUp, Bird, Cat, ChartLine, Check, CircleHelp, Info, Minus, Plus, Rabbit, TriangleAlert } from "../../shared/components/icons";
+import { ArrowDownUp, Bird, Cat, ChartLine, Check, ChevronRight, CircleHelp, Info, Minus, Plus, Rabbit, TriangleAlert, X } from "../../shared/components/icons";
 import { Bar, BarChart, Cell, XAxis, type BarShapeProps } from "recharts";
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "../../shared/components/ui/chart";
 import { SkeletonBlock, SkeletonStatus } from "../../shared/components/ui/Skeleton";
@@ -9,18 +9,27 @@ import { Card } from "../../shared/components/ui/Card";
 import { ListRow } from "../../shared/components/ui/ListRow";
 import { Label } from "../../shared/components/ui/Label";
 import { NumberField } from "../../shared/components/ui/NumberField";
+import { TextField } from "../../shared/components/ui/TextField";
 import { Pressable } from "../../shared/components/ui/Pressable";
 import { BottomSheet } from "../../shared/components/ui/BottomSheet";
 import { UIButton } from "../../shared/components/ui/UIButton";
+import { toast } from "../../shared/components/ui/Toast";
 import { formatAmount, formatFixed, type Currency } from "../../shared/data/currency";
 import { Chart, FORECAST_COLOR } from "../../shared/components/ui/Sparkline";
 import { buildHistorySeries, getPriceHistoryDays, type HistoryLeg, type HistoryPoint } from "../../shared/data/market";
-import { parseAmountInput } from "../../shared/data/numberInput";
+import { formatAmountInput, parseAmountInput } from "../../shared/data/numberInput";
 import { readPref, writePref } from "../../shared/data/db";
 import { historyAsset, type Coin, type InsightSnapshot } from "../../feat/chain/utils/coins";
+import { useClassificationCatalog } from "../../feat/chain/hooks/useClassificationCatalog";
+import { CoinIcon } from "../../feat/chain/components/CoinHoldings";
+import { BuyDrawer, type SwapDrawerToken } from "../../feat/chain/components/BuyDrawer";
+import { SOL_MINT, USDC_MINT, USDT_MINT } from "../../shared/data/swap";
+import { exploreDetail } from "../../shared/data/explore";
+import { buildRebalancePlan, type RebalanceMove } from "../../feat/chain/utils/rebalance";
 import {
   BUCKETS,
   bucketOf,
+  driftTolerancePts,
   HORIZON_MONTHS,
   HORIZONS,
   PROFILES,
@@ -56,28 +65,6 @@ const pct = (share: number) => `${formatFixed(share * 100, 1)}%`;
 
 // Data-viz palette: brand green first, then hues far enough apart to read as
 // separate slices on the dark card. Not UI accents — no button uses these.
-// Asset-identity colours deliberately avoid the status palette
-// (green / yellow / red) used by the target hatch.
-const BUCKET_FILL: Record<Bucket, string> = {
-  Crypto: "#7f9cd8",
-  "Crypto ETFs": "#c07fd0",
-  Stablecoins: "#78909c",
-  Gold: "#b08968",
-  Stocks: "#5fb3a8",
-  "Equity ETFs": "#9a8fd8",
-};
-
-/** Fallback buy token for a bucket with no holding yet. Swap ignores a symbol
- *  it cannot trade and keeps its own default. */
-const BUCKET_TARGET: Record<Bucket, string> = {
-  Crypto: "SOL",
-  "Crypto ETFs": "CMC20",
-  Stablecoins: "USDC",
-  Gold: "PAXG",
-  Stocks: "AAPLX",
-  "Equity ETFs": "SPYX",
-};
-
 /** Stable ids for the per-bar hatch pattern. */
 const BUCKET_SLUG: Record<Bucket, string> = {
   Crypto: "crypto",
@@ -220,7 +207,7 @@ function AllocationMeter({
   // Darker bar fills so the light foreground hatch stays clearly visible.
   const statusOf = (actual: number, goal: number) => {
     const gap = (actual - goal) * 100;
-    const onTarget = Math.abs(gap) < 10;
+    const onTarget = Math.abs(gap) <= driftTolerancePts(goal * 100);
     return onTarget
       ? { tone: "text-success", fill: "#2e7d5b", label: "On target" }
       : gap > 0
@@ -329,13 +316,14 @@ export function Insight({
   onGoHome: () => void;
   onOpenClassification: () => void;
   /** Rebalance via the existing Swap flow, optionally with a token pair. */
-  onSwap: (intent?: { sell?: string; buy?: string }) => void;
+  onSwap: (intent?: { sell?: string; buy?: string; amount?: string }) => void;
 }) {
   const coins = snapshot?.coins ?? EMPTY_COINS;
   const total = snapshot?.total ?? 0;
   const currency = snapshot?.currency ?? "IDR";
   const rates = snapshot?.rates ?? null;
   const idrPerUsd = rates?.idrPerUsd ?? 16000;
+  const catalog = useClassificationCatalog(coins);
   const toDisplay = useMemo(
     () => (usd: number) => (currency === "USD" ? usd : usd * idrPerUsd),
     [currency, idrPerUsd],
@@ -473,6 +461,17 @@ export function Insight({
   // other wallet preferences use. The level picks the target allocation.
   const [level, setLevel] = useState(DEFAULT_LEVEL);
   const [showRisk, setShowRisk] = useState(false);
+  const [showRebalance, setShowRebalance] = useState(false);
+  const [swapDrawerMove, setSwapDrawerMove] = useState<RebalanceMove | null>(null);
+  const [picker, setPicker] = useState<{ bucket: Bucket; index: number | null } | null>(null);
+  const [pickerQuery, setPickerQuery] = useState("");
+  const [pickerClass, setPickerClass] = useState<StandardKey | "all">("all");
+  const [bucketTargets, setBucketTargets] = useState<Partial<Record<Bucket, string[]>>>({});
+  useEffect(() => {
+    readPref<Partial<Record<Bucket, string[]>>>("pid:rebalance:targets").then((stored) => {
+      if (stored && typeof stored === "object") setBucketTargets(stored);
+    });
+  }, []);
   useEffect(() => {
     readPref<{ level: number }>(RISK_PREF_KEY).then((stored) => {
       const n = stored?.level;
@@ -491,31 +490,168 @@ export function Insight({
   const riskGap = riskPreset === null ? 0 : Math.max(0, Math.round(riskPreset - level));
   const mismatch = riskGap > 0 ? { gap: riskGap, severe: riskGap >= 3 } : null;
 
-  // Largest held token in a bucket, preferring a Solana leg so Swap can trade it.
-  const coinInBucket = (bucket: Bucket): Coin | null => {
-    let best: { coin: Coin; value: number } | null = null;
-    for (const c of coins) {
-      if (c.priceUsd === undefined || bucketOf(c) !== bucket) continue;
-      const value = (Number(c.raw) / 10 ** c.decimals) * c.priceUsd;
-      if (!Number.isFinite(value) || value <= 0) continue;
-      if (!best || value > best.value) best = { coin: c, value };
+  const toUsd = currency === "USD" ? 1 : idrPerUsd;
+  const rebalancePlan = useMemo(
+    () => buildRebalancePlan({
+      coins,
+      totalUsd: total / toUsd,
+      cashUsd,
+      level,
+      catalog: catalog.assets,
+    }),
+    [coins, total, toUsd, cashUsd, level, catalog.assets],
+  );
+  const candidatesByBucket = useMemo(() => {
+    const map = new Map<Bucket, RebalanceMove["buyCandidates"]>();
+    for (const move of rebalancePlan.moves) {
+      if (!map.has(move.toBucket)) map.set(move.toBucket, move.buyCandidates);
     }
-    return best?.coin ?? null;
+    return map;
+  }, [rebalancePlan.moves]);
+  const targetSymbolsFor = (bucket: Bucket): string[] => {
+    const chosen = bucketTargets[bucket];
+    if (chosen && chosen.length > 0) return chosen;
+    return [...new Set(rebalancePlan.moves.filter((m) => m.toBucket === bucket).map((m) => m.buy.symbol))];
   };
-  const symbolInBucket = (bucket: Bucket) => {
-    const coin = coinInBucket(bucket);
-    if (coin?.symbol) return coin.symbol.toUpperCase();
-    return BUCKET_TARGET[bucket];
+  const rebalanceMoves = useMemo<RebalanceMove[]>(() => {
+    const out: RebalanceMove[] = [];
+    for (const move of rebalancePlan.moves) {
+      const chosen = bucketTargets[move.toBucket];
+      const symbols = chosen && chosen.length > 0
+        ? chosen
+        : [...new Set(rebalancePlan.moves.filter((m) => m.toBucket === move.toBucket).map((m) => m.buy.symbol))];
+      const candidates = symbols.map((symbol) =>
+        move.buyCandidates.find((candidate) => candidate.symbol === symbol)
+        ?? (move.buy.symbol === symbol ? move.buy : null));
+      const buys = candidates.filter((candidate): candidate is RebalanceMove["buy"] => candidate !== null && candidate !== undefined);
+      const list = buys.length > 0 ? buys : [move.buy];
+      if (list.length === 1) {
+        out.push({ ...move, buy: list[0] });
+        continue;
+      }
+      const part = move.notionalUsd / list.length;
+      list.forEach((buy, index) => {
+        out.push({
+          ...move,
+          id: `${move.id}:${buy.symbol}:${index}`,
+          buy,
+          notionalUsd: part,
+          sellAmount: part / move.sell.priceUsd,
+        });
+      });
+    }
+    return out;
+  }, [rebalancePlan, bucketTargets]);
+  const swapTokenChoices = useMemo<SwapDrawerToken[]>(() => {
+    const byMint = new Map<string, SwapDrawerToken>();
+    const add = (token: SwapDrawerToken) => {
+      if (token.mint && !byMint.has(token.mint)) byMint.set(token.mint, token);
+    };
+    for (const coin of coins) {
+      const leg = coin.holdings.find((h) => !h.mint.startsWith("eip155:") && (h.mint === "solana:SOL" || /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(h.mint)));
+      if (!leg) continue;
+      add({
+        mint: leg.mint === "solana:SOL" ? SOL_MINT : leg.mint,
+        symbol: coin.symbol.toUpperCase(),
+        name: coin.name,
+        decimals: leg.decimals,
+        image: coin.image,
+        priceUsd: coin.priceUsd ?? null,
+      });
+    }
+    add({ mint: SOL_MINT, symbol: "SOL", name: "Solana", decimals: 9, priceUsd: rates?.solUsd ?? null });
+    add({ mint: USDC_MINT, symbol: "USDC", name: "USD Coin", decimals: 6, priceUsd: rates?.usdcUsd ?? 1 });
+    add({ mint: USDT_MINT, symbol: "USDT", name: "Tether USD", decimals: 6, priceUsd: 1 });
+    return [...byMint.values()];
+  }, [coins, rates?.solUsd, rates?.usdcUsd]);
+  const [resolvedBuyTokens, setResolvedBuyTokens] = useState<Record<string, SwapDrawerToken | null>>({});
+  const requestedBuyTokenRef = useRef(new Set<string>());
+  useEffect(() => {
+    const pending = new Map<string, string>();
+    for (const move of rebalanceMoves) {
+      const key = move.buy.key;
+      if (!key.startsWith("cg:")) continue;
+      if (swapTokenChoices.some((token) => token.symbol.toUpperCase() === move.buy.symbol.toUpperCase())) continue;
+      if (key in resolvedBuyTokens || requestedBuyTokenRef.current.has(key)) continue;
+      pending.set(key, key.slice(3));
+    }
+    if (pending.size === 0) return;
+    pending.forEach((_, key) => requestedBuyTokenRef.current.add(key));
+    let alive = true;
+    Promise.all([...pending.entries()].map(async ([key, id]) => {
+      try {
+        const detail = await exploreDetail(id);
+        const contract = detail.contracts.find((c) => c.network === "solana");
+        const mint = contract?.address;
+        if (!mint || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint) || typeof detail.decimals !== "number") return [key, null] as const;
+        const move = rebalanceMoves.find((m) => m.buy.key === key);
+        if (!move) return [key, null] as const;
+        return [key, {
+          mint,
+          symbol: move.buy.symbol.toUpperCase(),
+          name: move.buy.name,
+          decimals: detail.decimals,
+          image: move.buy.imageUrl ?? undefined,
+          priceUsd: typeof detail.priceUsd === "number" ? detail.priceUsd : null,
+        }] as const;
+      } catch {
+        return [key, null] as const;
+      }
+    })).then((entries) => {
+      if (!alive) return;
+      setResolvedBuyTokens((prev) => ({ ...prev, ...Object.fromEntries(entries) }));
+    });
+    return () => {
+      alive = false;
+      pending.forEach((_, key) => requestedBuyTokenRef.current.delete(key));
+    };
+  }, [rebalanceMoves, swapTokenChoices, resolvedBuyTokens]);
+  const allSwapChoices = useMemo(() => {
+    const list = [...swapTokenChoices];
+    for (const token of Object.values(resolvedBuyTokens)) {
+      if (token && !list.some((item) => item.mint === token.mint)) list.push(token);
+    }
+    return list;
+  }, [swapTokenChoices, resolvedBuyTokens]);
+  const tradeableByMove = useMemo(() => {
+    const map = new Map<string, { sell: SwapDrawerToken; buy: SwapDrawerToken }>();
+    for (const move of rebalanceMoves) {
+      const sell = allSwapChoices.find((token) => token.symbol.toUpperCase() === move.sell.symbol.toUpperCase());
+      const buy = allSwapChoices.find((token) => token.symbol.toUpperCase() === move.buy.symbol.toUpperCase());
+      if (sell && buy && sell.mint !== buy.mint) map.set(move.id, { sell, buy });
+    }
+    return map;
+  }, [rebalanceMoves, allSwapChoices]);
+  const moveAmountText = (move: RebalanceMove) => {
+    const value = Math.min(move.sell.units, move.sellAmount);
+    if (!(value > 0)) return "0";
+    const magnitude = Math.floor(Math.log10(value));
+    const places = Math.min(move.sell.decimals, Math.max(0, 4 - 1 - magnitude));
+    const fixed = value.toFixed(places).replace(/\.?0+$/, "") || "0";
+    return formatAmountInput(fixed, move.sell.decimals);
   };
-  const rebalanceSwap = (bucket: Bucket) => {
-    const action = actions.find((a) => a.bucket === bucket);
-    if (!action) return onSwap();
-    const add = [...actions].filter((a) => a.delta < 0).sort((a, b) => a.delta - b.delta)[0];
-    const trim = [...actions].filter((a) => a.delta > 0).sort((a, b) => b.delta - a.delta)[0];
-    const sellBucket = action.delta > 0 ? bucket : trim?.bucket;
-    const buyBucket = action.delta > 0 ? add?.bucket : bucket;
-    if (!sellBucket || !buyBucket) return onSwap();
-    onSwap({ sell: symbolInBucket(sellBucket), buy: symbolInBucket(buyBucket) });
+  const removeTarget = (bucket: Bucket, symbol: string) => {
+    const base = targetSymbolsFor(bucket);
+    if (base.length <= 1) return;
+    const nextList = base.filter((current) => current !== symbol);
+    const next = { ...bucketTargets, [bucket]: nextList };
+    setBucketTargets(next);
+    void writePref("pid:rebalance:targets", next);
+  };
+  const applyTarget = (symbol: string) => {
+    if (!picker) return;
+    const bucket = picker.bucket;
+    const base = targetSymbolsFor(bucket);
+    const nextList = picker.index === null
+      ? [...new Set([...base, symbol])]
+      : base.map((current, index) => (index === picker.index ? symbol : current))
+          .filter((current, index, all) => all.indexOf(current) === index);
+    const next = { ...bucketTargets, [bucket]: nextList.length > 0 ? nextList : [symbol] };
+    setBucketTargets(next);
+    void writePref("pid:rebalance:targets", next);
+    setPicker(null);
+    setPickerQuery("");
+    setPickerClass("all");
   };
 
   // Projection drawer: step 1 takes the contribution, step 2 shows the chart
@@ -536,7 +672,6 @@ export function Insight({
   const contributionSimulation = useMemo(() => simulateClassModel({
     model, total, monthly: perMonth, months: projectionMonths, start: simulationStart,
   }), [model, total, perMonth, projectionMonths, simulationStart]);
-  const toUsd = currency === "USD" ? 1 : idrPerUsd;
   const forecast = simulation?.path.map((p) => ({ ...p, value: p.value / toUsd })) ?? [];
   const forecastBand = simulation?.band.map((p) => ({ ...p, low: p.low / toUsd, high: p.high / toUsd }));
   const scenario = contributionSimulation?.path.map((p) => ({ ...p, value: p.value / toUsd })) ?? [];
@@ -560,22 +695,6 @@ export function Insight({
     years: projectionMonths / 12,
     annualReturn: growthRate,
   });
-
-  // Suggestions, one section: the actions (buckets off the profile target,
-  // biggest gap first) and the observations that explain them. A bucket that is
-  // already on target is not advice, so it is not listed — the footnote carries
-  // the target source instead.
-  const actions = useMemo(
-    () =>
-      BUCKETS.map((bucket) => {
-        const current = shareOf(bucket) * 100;
-        const target = activeProfile.target[bucket];
-        return { bucket, current, target, delta: current - target };
-      })
-        .filter((a) => Math.abs(a.delta) >= 5)
-        .sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta)),
-    [buckets, activeProfile],
-  );
 
   // Nothing to show yet: no snapshot at all (first visit on this device before
   // Home ever loaded), or Home's first paint still loading with a zero total.
@@ -619,6 +738,39 @@ export function Insight({
       </div>
     );
   }
+
+  const pickerCandidates = picker ? candidatesByBucket.get(picker.bucket) ?? [] : [];
+  const pickerClasses = [...new Set(pickerCandidates.map((candidate) => candidate.classKey).filter((key): key is StandardKey => key !== null))];
+  const moveGroups = BUCKETS.map((bucket) => ({
+    bucket,
+    moves: rebalanceMoves.filter((move) => move.toBucket === bucket),
+  })).filter((group) => group.moves.length > 0);
+  const candidateFor = (bucket: Bucket, symbol: string) =>
+    candidatesByBucket.get(bucket)?.find((candidate) => candidate.symbol === symbol)
+    ?? rebalanceMoves.find((move) => move.toBucket === bucket && move.buy.symbol === symbol)?.buy
+    ?? null;
+  const pickerSelected = picker && picker.index !== null ? targetSymbolsFor(picker.bucket)[picker.index] ?? null : null;
+  const pickerOptions = picker
+    ? pickerCandidates.filter((candidate) => {
+        if (pickerClass !== "all" && candidate.classKey !== pickerClass) return false;
+        const query = pickerQuery.trim().toLowerCase();
+        if (!query) return true;
+        const label = candidate.classKey ? ASSET_STANDARDS[candidate.classKey].label : "";
+        return `${candidate.symbol} ${candidate.name} ${label}`.toLowerCase().includes(query);
+      }).slice(0, pickerQuery.trim() ? 40 : 15)
+    : [];
+
+  const drawerBuyChoice = swapDrawerMove
+    ? allSwapChoices.find((token) => token.symbol.toUpperCase() === swapDrawerMove.buy.symbol.toUpperCase())
+    : undefined;
+  const drawerBuyPrice = drawerBuyChoice?.priceUsd ?? null;
+  const drawerAmount = swapDrawerMove && drawerBuyPrice && drawerBuyPrice > 0 && drawerBuyChoice
+    ? (() => {
+        const digits = Math.min(9, Math.max(0, drawerBuyChoice.decimals));
+        const fixed = (swapDrawerMove.notionalUsd / drawerBuyPrice).toFixed(digits).replace(/\.?0+$/, "");
+        return formatAmountInput(fixed || "0", drawerBuyChoice.decimals);
+      })()
+    : undefined;
 
   return (
     <div className="graph-fade flex flex-1 flex-col">
@@ -711,10 +863,10 @@ export function Insight({
         <SectionHead className="flex flex-col gap-4 pt-0">
           <div className="flex items-center justify-between gap-3">
             <span className="flex items-center gap-2 text-sm text-muted-foreground">
-              {actions.length > 0 ? (
+              {rebalanceMoves.length > 0 ? (
                 <>
                   <ArrowDownUp size={16} className="text-accent" aria-hidden />
-                  {actions.length} moves to {activeProfile.label}
+                  {rebalanceMoves.length} moves · ~{formatAmount(toDisplay(rebalancePlan.estimatedMoveUsd), currency)}
                 </>
               ) : (
                 <>
@@ -723,34 +875,246 @@ export function Insight({
                 </>
               )}
             </span>
-            <UIButton title="Swap" icon={<ArrowDownUp size={16} />} variant="outline" onPress={onSwap} />
+            <UIButton
+              title={rebalanceMoves.length > 0 ? "Review plan" : "Swap"}
+              icon={<ArrowDownUp size={16} />}
+              variant="outline"
+              onPress={() => {
+                if (rebalanceMoves.length > 0) {
+                  setPicker(null);
+                  setShowRebalance(true);
+                } else {
+                  onSwap();
+                }
+              }}
+            />
           </div>
-          {actions.length > 0 && (
-            <Card className="overflow-hidden p-0">
-              {actions.map(({ bucket, current, target, delta }) => (
-                <ListRow
-                  key={bucket}
-                  onPress={() => rebalanceSwap(bucket)}
-                  accessibilityLabel={`Swap to rebalance ${bucket}: ${current.toFixed(0)}% to ${target}%`}
-                >
-                  <span className="h-2 w-2 shrink-0 rounded-sm" style={{ backgroundColor: BUCKET_FILL[bucket] }} />
-                  <span className="min-w-0 flex-1 truncate text-sm text-foreground">{bucket}</span>
-                  <span className="shrink-0 font-sans text-xs tabular-nums text-muted-foreground">
-                    {current.toFixed(0)}% <span className="text-label">→</span> {target}%
-                  </span>
-                  <span className={`shrink-0 rounded-md px-2 py-1 text-xs ${delta > 0 ? "bg-danger/10 text-danger" : "bg-secondary text-success"}`}>
-                    {delta > 0 ? "Trim" : "Add"} {Math.abs(delta).toFixed(0)}pt
-                  </span>
-                </ListRow>
+          {rebalanceMoves.length > 0 && (
+            <div className="-mx-6 flex flex-col gap-4">
+              {moveGroups.map(({ bucket, moves }) => (
+                <div key={bucket} className="flex flex-col">
+                  <h3 className="px-6 pb-1 text-xs font-medium text-muted-foreground">{bucket}</h3>
+                  {moves.map((move) => (
+                    <div key={move.id} className="flex items-center gap-3 px-6 py-2">
+                      <Pressable
+                        onPress={() => {
+                          setPicker(null);
+                          setShowRebalance(true);
+                        }}
+                        accessibilityLabel={`Review ${move.sell.symbol} to ${move.buy.symbol}`}
+                        style={{ flexDirection: "row" }}
+                        className="min-w-0 flex-1 items-center gap-3 rounded-md hover:bg-hover"
+                      >
+                        <span className="flex shrink-0 items-center" aria-hidden>
+                          <CoinIcon
+                            symbol={move.sell.symbol}
+                            image={move.sell.imageUrl ?? undefined}
+                            className="h-8 w-8 bg-black"
+                          />
+                          <CoinIcon
+                            symbol={move.buy.symbol}
+                            image={move.buy.imageUrl ?? undefined}
+                            className="-ml-2 h-8 w-8 bg-black text-xs ring-2 ring-card"
+                          />
+                        </span>
+                        <span className="min-w-0 flex-1 truncate text-left text-sm text-foreground">
+                          {move.sell.symbol} / {move.buy.symbol}
+                        </span>
+                        <span className="shrink-0 font-sans text-xs tabular-nums text-muted-foreground">
+                          {formatAmount(toDisplay(move.notionalUsd), currency)}
+                        </span>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => {
+                          if (!tradeableByMove.has(move.id)) {
+                            toast.error("Maaf, token ini belum bisa di-trade.");
+                            return;
+                          }
+                          setSwapDrawerMove(move);
+                        }}
+                        accessibilityLabel={`Swap ${move.sell.symbol} to ${move.buy.symbol}`}
+                      >
+                        <span
+                          title={tradeableByMove.has(move.id) ? undefined : "This token pair is not available for swap on Solana"}
+                          className={`flex h-9 items-center gap-1.5 rounded-md border px-3 text-xs font-medium ${
+                            tradeableByMove.has(move.id)
+                              ? "border-border bg-elevated text-foreground hover:bg-hover"
+                              : "cursor-not-allowed border-line bg-card text-muted-foreground opacity-50"
+                          }`}
+                        >
+                          <ArrowDownUp size={14} aria-hidden />
+                          Swap
+                        </span>
+                      </Pressable>
+                    </div>
+                  ))}
+                </div>
               ))}
-            </Card>
+            </div>
           )}
         </SectionHead>
       </Section>
 
-      {/* The profile is a 1–10 level, so it lives in a drawer behind the gauge
-          action: +/− sets the level and the drawer pitches what that level
-          means (mix, growth, downside) before the Suggestion follows it. */}
+      <BottomSheet
+        visible={showRebalance}
+        title={picker ? (picker.index === null ? "Add token" : "Choose token") : "Rebalance plan"}
+        onClose={() => {
+          if (picker) {
+            setPicker(null);
+            setPickerQuery("");
+            setPickerClass("all");
+          } else {
+            setShowRebalance(false);
+          }
+        }}
+      >
+        {picker ? (
+          <div className="flex flex-col gap-4">
+            <TextField
+              aria-label="Search tokens"
+              value={pickerQuery}
+              onChangeText={setPickerQuery}
+              placeholder="Search token or class"
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+            {pickerClasses.length > 1 && (
+              <div className="flex flex-wrap gap-1.5">
+                {pickerClasses.map((key) => (
+                  <Pressable
+                    key={key}
+                    onPress={() => setPickerClass(pickerClass === key ? "all" : key)}
+                    accessibilityLabel={ASSET_STANDARDS[key].label}
+                    accessibilityState={{ selected: pickerClass === key }}
+                  >
+                    <span
+                      className={`rounded-md px-2 py-1 text-xs font-medium ${
+                        pickerClass === key
+                          ? "bg-elevated text-foreground"
+                          : "text-muted-foreground hover:bg-hover"
+                      }`}
+                    >
+                      {ASSET_STANDARDS[key].label}
+                    </span>
+                  </Pressable>
+                ))}
+              </div>
+            )}
+            <div className="-mx-6 flex flex-col">
+              {pickerOptions.length === 0 ? (
+                <p className="px-6 py-3 text-sm text-muted-foreground">No token matches.</p>
+              ) : (
+                pickerOptions.map((candidate) => (
+                  <ListRow
+                    key={candidate.key}
+                    onPress={() => applyTarget(candidate.symbol)}
+                    accessibilityLabel={`Use ${candidate.symbol}`}
+                  >
+                    <CoinIcon symbol={candidate.symbol} image={candidate.imageUrl ?? undefined} className="bg-black" />
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="flex items-center gap-2 truncate font-sans text-sm font-medium text-foreground">
+                        {candidate.symbol}
+                        {candidate.held && <span className="text-xs font-normal text-muted-foreground">Held</span>}
+                      </span>
+                      <span className="truncate font-sans text-xs text-muted-foreground">
+                        {candidate.name}
+                        {candidate.classKey ? ` · ${ASSET_STANDARDS[candidate.classKey].label}` : ""}
+                      </span>
+                    </span>
+                    {candidate.symbol === pickerSelected && (
+                      <Check size={16} className="shrink-0 text-accent" aria-hidden />
+                    )}
+                  </ListRow>
+                ))
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="-mx-6 flex flex-col gap-4">
+            {rebalanceMoves.length === 0 ? (
+              <p className="px-6 text-sm text-muted-foreground">On target.</p>
+            ) : (
+              moveGroups.map(({ bucket }) => {
+                const symbols = targetSymbolsFor(bucket);
+                return (
+                  <div key={bucket} className="flex flex-col">
+                    <h3 className="px-6 pb-1 text-xs font-medium text-muted-foreground">{bucket}</h3>
+                    {symbols.map((symbol, index) => {
+                      const token = candidateFor(bucket, symbol);
+                      if (!token) return null;
+                      return (
+                        <div key={symbol} className="flex items-center gap-2 px-6 py-2">
+                          {symbols.length > 1 && (
+                            <Pressable
+                              onPress={() => removeTarget(bucket, symbol)}
+                              accessibilityLabel={`Remove ${symbol}`}
+                            >
+                              <span className="flex h-9 w-9 items-center justify-center rounded-md text-danger hover:bg-danger/10">
+                                <X size={16} aria-hidden />
+                              </span>
+                            </Pressable>
+                          )}
+                          <Pressable
+                            onPress={() => {
+                              setPickerQuery("");
+                              setPickerClass("all");
+                              setPicker({ bucket, index });
+                            }}
+                            accessibilityLabel={`Change ${symbol}`}
+                            style={{ flexDirection: "row" }}
+                            className="flex min-w-0 flex-1 items-center gap-3 rounded-md hover:bg-hover"
+                          >
+                            <CoinIcon symbol={token.symbol} image={token.imageUrl ?? undefined} className="bg-black" />
+                            <span className="flex min-w-0 flex-1 flex-col">
+                              <span className="truncate font-sans text-sm font-medium text-foreground">{token.symbol}</span>
+                              <span className="truncate font-sans text-xs text-muted-foreground">
+                                {token.name}
+                                {token.classKey ? ` · ${ASSET_STANDARDS[token.classKey].label}` : ""}
+                              </span>
+                            </span>
+                            <ChevronRight size={16} className="shrink-0 text-muted-foreground" aria-hidden />
+                          </Pressable>
+                        </div>
+                      );
+                    })}
+                    <ListRow
+                      onPress={() => {
+                        setPickerQuery("");
+                        setPickerClass("all");
+                        setPicker({ bucket, index: null });
+                      }}
+                      accessibilityLabel={`Add token to ${bucket}`}
+                    >
+                      <span className="flex h-9 w-9 items-center justify-center rounded-full bg-black text-muted-foreground">
+                        <Plus size={16} aria-hidden />
+                      </span>
+                      <span className="flex-1 font-sans text-sm text-muted-foreground">Add token</span>
+                    </ListRow>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
+      </BottomSheet>
+
+      <BuyDrawer
+        visible={swapDrawerMove !== null}
+        onClose={() => setSwapDrawerMove(null)}
+        heldCoins={coins}
+        outputMint={drawerBuyChoice?.mint ?? ""}
+        outputSymbol={swapDrawerMove?.buy.symbol ?? ""}
+        outputName={swapDrawerMove?.buy.name ?? ""}
+        outputDecimals={drawerBuyChoice?.decimals ?? 9}
+        outputImage={swapDrawerMove?.buy.imageUrl ?? undefined}
+        outputPriceUsd={drawerBuyPrice}
+        mode="swap"
+        outputChoices={allSwapChoices}
+        initialPaySymbol={swapDrawerMove?.sell.symbol}
+        initialBuySymbol={swapDrawerMove?.buy.symbol}
+        initialAmount={drawerAmount}
+      />
+
       <BottomSheet
         visible={showRisk}
         title="Risk profile"

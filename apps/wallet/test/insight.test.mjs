@@ -15,6 +15,7 @@ import {
   projectionPoints,
   projectValue,
   PROFILES,
+  driftTolerancePts,
   REAL_SHARE,
   riskLevelOfScore,
 } from "../src/feat/chain/utils/insight.ts";
@@ -44,6 +45,17 @@ describe("classMetricsFromSeries", () => {
     assert.equal(metrics.risk.level, "Very Low");
     const short = up.slice(0, 20);
     assert.equal(classMetricsFromSeries(short).annualReturn, null);
+  });
+});
+
+describe("adaptive drift tolerance", () => {
+  it("scales with the target weight instead of a fixed 10pt band", () => {
+    assert.equal(driftTolerancePts(0), 0);
+    assert.equal(driftTolerancePts(5), 1.25);
+    assert.equal(driftTolerancePts(10), 2.5);
+    assert.equal(driftTolerancePts(25), 6.25);
+    assert.equal(driftTolerancePts(60), 10);
+    assert.ok(driftTolerancePts(5) < 5, "5% target flags a 0% holding");
   });
 });
 

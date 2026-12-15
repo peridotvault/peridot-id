@@ -75,3 +75,27 @@ test('accepts the canonical ATA and Token-2022 program ids', () => {
   );
   expect(built.calls.map((c) => c.target)).toEqual([ata, token22, JUP]);
 });
+
+test('rate limit cooldown follows the reset header and reports it', async () => {
+  const original = global.fetch;
+  const calls: string[] = [];
+  global.fetch = jest.fn(async (url: string) => {
+    calls.push(String(url));
+    return {
+      ok: false,
+      status: 429,
+      headers: new Headers({ "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 10) }),
+      json: async () => ({}),
+    };
+  }) as any;
+  try {
+    const provider = new JupiterProvider({ get: () => undefined } as any);
+    const req = { inputMint: MINT, outputMint: OUT, amount: '1000000', slippageBps: 100, taker: TAKER, feeAccount: FEE, platformFeeBps: 50 };
+    await expect(provider.build(req)).rejects.toThrow(/rate-limited/);
+    await expect(provider.build(req)).rejects.toThrow(/rate-limited/);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain('lite-api.jup.ag');
+  } finally {
+    global.fetch = original;
+  }
+});

@@ -36,6 +36,7 @@ import type { InsightSnapshot } from "../../feat/chain/utils/coins";
 
 const NO_SOLANA_ACCOUNT = "You don't have a Solana account to swap from.";
 const PERCENT_STEPS = [25, 50, 75] as const;
+const quoteCache = new Map<string, { at: number; quote: SwapQuote }>();
 const SOLANA_PUBKEY = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 function solanaRpcUrl(): string | null {
@@ -108,6 +109,7 @@ export function Swap({
   snapshot,
   initialSellSymbol,
   initialBuySymbol,
+  initialAmount,
 }: {
   onDone: () => void;
   /** Home's loaded portfolio — the same rows the wallet paints. */
@@ -115,6 +117,8 @@ export function Swap({
   /** Optional preselected pair (rebalance rows): symbols, case-insensitive. */
   initialSellSymbol?: string | null;
   initialBuySymbol?: string | null;
+  /** Optional grouped sell amount (human units), e.g. from a rebalance move. */
+  initialAmount?: string | null;
 }) {
   const { peridot } = usePeridot();
   const coins = useMemo(() => snapshot?.coins ?? [], [snapshot]);
@@ -242,9 +246,10 @@ export function Swap({
       : null;
     if (sellToken) setSellMint(sellToken.mint);
     if (buyToken) setBuyMint(buyToken.mint);
+    if (initialAmount && sellToken) setAmount(initialAmount);
     if ((initialSellSymbol && !sellToken) || (initialBuySymbol && !buyToken)) return;
     appliedInitial.current = true;
-  }, [initialSellSymbol, initialBuySymbol, sellOptions, buyOptions]);
+  }, [initialSellSymbol, initialBuySymbol, initialAmount, sellOptions, buyOptions]);
 
   const pickerOptions = picker === "sell" ? sellOptions : buyOptions;
   // One merged list: held/registry tokens first, then CoinGecko's top Solana
@@ -383,6 +388,13 @@ export function Swap({
       setQuoting(false);
       return;
     }
+    const cacheKey = `${owner ?? ""}:${sell.mint}:${buy.mint}:${base.toString()}`;
+    const hit = quoteCache.get(cacheKey);
+    if (hit && Date.now() - hit.at < 15_000) {
+      setQuote(hit.quote);
+      setQuoting(false);
+      return;
+    }
     setQuoting(true);
     const timer = setTimeout(() => {
       requestSwapQuote(peridot, {
@@ -393,6 +405,8 @@ export function Swap({
         ...(owner ? { owner } : {}),
       })
         .then((q) => {
+          quoteCache.set(cacheKey, { at: Date.now(), quote: q });
+          if (quoteCache.size > 50) quoteCache.delete(quoteCache.keys().next().value!);
           if (current === gen.current) {
             setQuote(q);
             setQuoting(false);
@@ -404,7 +418,7 @@ export function Swap({
             setQuoting(false);
           }
         });
-    }, 350);
+    }, 600);
     return () => clearTimeout(timer);
   }, [canSwap, sell?.mint, sell?.decimals, sell?.raw, buy?.mint, amount, owner, peridot]);
 
@@ -508,7 +522,7 @@ export function Swap({
       if (provider.kind === "solana" && provider.address) {
         const rpcUrl = solanaRpcUrl();
         if (!rpcUrl) throw new Error("Solana RPC is unavailable.");
-        await swapWithPhantom({ rpcUrl, from: provider.address, calls: quote.calls });
+        await swapWithPhantom({ rpcUrl, from: provider.address, calls: quote.calls, lookupTables: quote.lookupTables });
         setResult("Swap submitted");
       } else {
         const res = await peridot.wallet.executeBatch({ calls: quote.calls, quoteId: quote.quoteId });

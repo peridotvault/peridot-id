@@ -5,6 +5,7 @@ import { Check, LogOut, Plus } from "../icons";
 import { BottomSheet } from "../ui/BottomSheet";
 import { Card } from "../ui/Card";
 import { UIButton } from "../ui/UIButton";
+import { Avatar } from "../ui/Avatar";
 
 // Bottom-sheet account switcher: every identity signed into this browser, the
 // active one checked, "Add Account" at the bottom. Selecting switches the active
@@ -50,13 +51,7 @@ export function AccountSwitcherModal({
               accessibilityLabel={`Switch to ${a.pid}`}
             >
               <Card className="flex flex-row w-full items-center gap-3 p-3">
-                {a.avatarUrl ? (
-                  <img src={a.avatarUrl} alt="" className="h-9 w-9 rounded-md border border-border"  />
-                ) : (
-                  <div className="flex flex-col h-9 w-9 items-center justify-center rounded-md bg-elevated" aria-label="No profile photo">
-                    <span aria-hidden="true" className="font-sans text-base text-foreground">{(a.displayName ?? a.pid).slice(0, 1).toUpperCase()}</span>
-                  </div>
-                )}
+                <Avatar src={a.avatarUrl} seed={a.pid} size={36} className="h-9 w-9 shrink-0 rounded-md border border-border" />
                 <div className="flex flex-col flex-1 gap-0.5">
                   <span className="whitespace-nowrap overflow-hidden text-ellipsis font-sans text-base font-medium text-foreground" title={a.displayName ?? a.pid}>
                     {a.displayName ?? a.pid}

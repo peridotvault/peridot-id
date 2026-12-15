@@ -10,6 +10,10 @@ Buy action until compliance review.
   embedded in Jupiter Swap V2 `/build` via `platformFeeBps` + treasury ATA
   `feeAccount`. Fee is shown separately in the quote (amount + mint) and lands
   on-chain in the same swap transaction.
+- Accepted fee coins are **SOL, USDC and USDT only**. The fee is charged in
+  the accepted side of the pair (input, or output for SOL input / when the
+  input is not accepted). Pairs with neither side in that set swap without a
+  platform fee (`feeBps: 0`).
 - Fee treasury owner: the existing SVM relayer wallet (`RELAYER_SVM_SECRET_KEY`);
   its ATA per fee mint is created lazily. `JUPITER_API_KEY` is server-side only.
   Swap is always enabled — there is no env feature flag to turn it off.

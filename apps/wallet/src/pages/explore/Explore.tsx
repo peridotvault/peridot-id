@@ -7,6 +7,7 @@ import { Pressable } from '../../shared/components/ui/Pressable';
 import { ChevronRight } from '../../shared/components/icons';
 import { useExploreFeed } from '../../feat/explore/hooks/useExploreFeed';
 import { ExploreResults } from '../../feat/explore/components/ExploreResults';
+import { RwaSection } from '../../feat/explore/components/RwaSection';
 import { exploreCoin } from '../../feat/explore/utils/coin';
 import type { Coin } from '../../feat/chain/utils/coins';
 import { useDisplayCurrency } from '../../shared/hooks/useDisplayCurrency';
@@ -31,6 +32,7 @@ export function Explore({ onOpenCoin, onOpenStocks, onOpenEtfs }: { onOpenCoin: 
         <InfoPopover label="About Explore">
           <p>Market data comes from CoinGecko. Stocks and ETFs here are tokenized onchain instruments; Stocks includes xStocks. The chain label shows the primary network reported by CoinGecko.</p>
           <p>Trending follows CoinGecko&apos;s trending list. Losers ranks the largest listed assets by 24h change; Volume ranks by 24h traded volume. Price change is not your PnL.</p>
+          <p>Tokenized assets group every issuer of the same stock, ETF or commodity with CoinGecko&apos;s aggregated tokenized market data, not exchange quotes.</p>
           <p>Discovery does not register a token in your wallet or enable trading. xStocks do not confer shareholder voting rights.</p>
         </InfoPopover>
       </SectionHead>
@@ -76,5 +78,7 @@ export function Explore({ onOpenCoin, onOpenStocks, onOpenEtfs }: { onOpenCoin: 
       </SectionTitle>
       <ExploreResults items={etfs.items} loading={etfs.loading} error={etfs.error} retry={etfs.retry} onSelect={open} limit={5} currency={currency} rates={rates} />
     </Section>
+
+    <RwaSection onOpenCoin={onOpenCoin} />
   </div>;
 }

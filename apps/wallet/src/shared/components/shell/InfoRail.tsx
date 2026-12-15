@@ -23,14 +23,14 @@ export function InfoRail({
   onSwitched: () => void;
   refreshKey?: string;
 }) {
-  const { displayName, avatarUrl, level } = useHeaderProfile(refreshKey);
+  const { displayName, avatarUrl, pid, level } = useHeaderProfile(refreshKey);
   const menu = useAccountMenu(onSwitched);
   const net = useNetworkMode();
 
   return (
     <aside aria-label="About PeridotID" style={{ width: 300 }} className="flex shrink-0 flex-col gap-8 py-5">
       <div className="flex justify-end">
-        <ProfileMenu displayName={displayName} avatarUrl={avatarUrl} level={level} menu={menu} onProfile={onProfile} />
+        <ProfileMenu displayName={displayName} avatarUrl={avatarUrl} pid={pid} level={level} menu={menu} onProfile={onProfile} />
       </div>
 
       <div className="flex flex-col gap-2">

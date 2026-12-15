@@ -8,6 +8,10 @@ import { relayerKeypair } from "../../../../shared/solana-relay";
 import type { SolanaSelection } from "../../../../shared/chains";
 
 const PUBKEY_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+const USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
+/** Platform fees are only accepted in these three assets. */
+const FEE_MINTS = new Set([SOL_MINT, USDC_MINT, USDT_MINT]);
 const QUOTE_TTL_MS = 30_000;
 
 export interface SwapQuoteInput {
@@ -27,6 +31,8 @@ export interface SwapQuoteView {
   slippageBps: number;
   priceImpactPct: string | null;
   routeLabels: string[];
+  /** Address lookup tables for client-built external-wallet swaps. */
+  lookupTables: string[];
   feeBps: number;
   feeMint: string;
   feeAmount: string;
@@ -55,6 +61,14 @@ export class SwapService {
     const raw = Number(this.config.get<string>("PID_SWAP_FEE_BPS") ?? "50");
     if (!Number.isFinite(raw)) return 50;
     return Math.max(0, Math.min(100, Math.round(raw)));
+  }
+
+  /** Fee coin for a pair: only SOL/USDC/USDT (prefer the side Jupiter charges by default). */
+  private feeMintFor(inputMint: string, outputMint: string): string | null {
+    const preferred = inputMint === SOL_MINT ? outputMint : inputMint;
+    if (FEE_MINTS.has(preferred)) return preferred;
+    const other = inputMint === SOL_MINT ? SOL_MINT : outputMint;
+    return FEE_MINTS.has(other) ? other : null;
   }
 
   private hashCalls(calls: unknown): string {
@@ -99,14 +113,17 @@ export class SwapService {
     } catch {
       throw new ServiceUnavailableException("Swap treasury is not configured");
     }
-    const feeBps = this.feeBps();
-    const feeMint = input.inputMint === SOL_MINT ? input.outputMint : input.inputMint;
-    let feeAccount: string;
-    try {
-      const { PublicKey, deriveAssociatedTokenAddress } = this.pidSolana;
-      feeAccount = (await deriveAssociatedTokenAddress(new PublicKey(treasury), new PublicKey(feeMint), true)).toBase58();
-    } catch {
-      throw new BadRequestException("Invalid treasury or mint");
+    const feeMint: string | null = this.feeMintFor(input.inputMint, input.outputMint);
+    // Pairs with no accepted fee coin still swap, without a platform fee.
+    const feeBps = feeMint ? this.feeBps() : 0;
+    let feeAccount = "";
+    if (feeMint && feeBps > 0) {
+      try {
+        const { PublicKey, deriveAssociatedTokenAddress } = this.pidSolana;
+        feeAccount = (await deriveAssociatedTokenAddress(new PublicKey(treasury), new PublicKey(feeMint), true)).toBase58();
+      } catch {
+        throw new BadRequestException("Invalid treasury or mint");
+      }
     }
     let built;
     try {
@@ -116,12 +133,20 @@ export class SwapService {
         amount: input.amount,
         slippageBps,
         taker,
-        feeAccount,
+        ...(feeAccount ? { feeAccount } : {}),
         platformFeeBps: feeBps,
       });
     } catch (e) {
-      const status = e instanceof Error && /HTTP 4\d\d/.test(e.message) ? 400 : 503;
-      if (status === 400) throw new BadRequestException("No swap route available");
+      const message = e instanceof Error ? e.message : "";
+      if (/rate-limited/i.test(message)) {
+        throw new ServiceUnavailableException("Swap is busy right now — try again in a few seconds.");
+      }
+      if (
+        /HTTP 4\d\d/.test(message) ||
+        /Unsupported swap|Invalid swap|Missing swap|Swap (data|needs|mints|amount)|delegate/.test(message)
+      ) {
+        throw new BadRequestException("No swap route available");
+      }
       throw new ServiceUnavailableException("Swap quote unavailable");
     }
     const quoteId = randomUUID();
@@ -147,9 +172,14 @@ export class SwapService {
       slippageBps,
       priceImpactPct: built.priceImpactPct,
       routeLabels: built.routeLabels,
+      lookupTables: built.lookupTables,
       feeBps,
-      feeMint,
-      feeAmount: ((BigInt(built.inAmount) * BigInt(feeBps)) / 10_000n).toString(),
+      feeMint: feeMint ?? input.inputMint,
+      feeAmount: (() => {
+        if (!feeMint || feeBps <= 0) return "0";
+        const basis = feeMint === built.outputMint && built.outputMint !== built.inputMint ? built.outAmount : built.inAmount;
+        return ((BigInt(basis) * BigInt(feeBps)) / 10_000n).toString();
+      })(),
       feeAccount,
       taker,
       calls,

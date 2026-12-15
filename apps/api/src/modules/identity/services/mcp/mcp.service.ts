@@ -15,7 +15,7 @@ import { MCP_TOOLS, ToolInputError, validateToolArgs, type McpTool } from "./mcp
 const SUPPORTED_VERSIONS = ["2025-03-26", "2025-06-18", "2025-11-25"];
 const SERVER_INFO = { name: "peridot-mcp", version: "0.1.0" };
 const INSTRUCTIONS =
-  "PeridotID wallet access for this identity. Read your identity. Nothing here can move funds or sign a transaction.";
+  "PeridotID wallet access for this identity. Read your identity and Asset Classification research; recommend tokens and link the user to the wallet to review a rebalance plan. Nothing here can move funds or sign a transaction.";
 
 export interface McpOutcome {
   status: number;
@@ -104,13 +104,56 @@ export class McpService {
     }
   }
 
-  private run(tool: McpTool, _args: Record<string, string>, auth: McpAuth): Promise<unknown> {
+  private run(tool: McpTool, args: Record<string, string>, auth: McpAuth): Promise<unknown> {
     switch (tool.name) {
       case "peridot.get_identity":
         return this.identity(auth.pid);
+      case "peridot.get_class_recommendations":
+        return this.classRecommendations(args);
       default:
         throw new ToolInputError("unknown tool");
     }
+  }
+
+  /** Read-only research catalog + top tokens per class. No portfolio data. */
+  private async classRecommendations(args: Record<string, string>) {
+    const limit = args.limit ? Math.min(10, Math.max(1, Number.parseInt(args.limit, 10))) : 3;
+    const classes = await this.prisma.assetClassResearch.findMany({
+      where: args.class ? { key: args.class } : undefined,
+      include: { horizons: { orderBy: { years: "asc" } } },
+      orderBy: { key: "asc" },
+      take: 20,
+    });
+    if (args.class && classes.length === 0) throw new ToolInputError("unknown class");
+    const out = await Promise.all(classes.map(async (c) => {
+      const tokens = await this.prisma.assetClassification.findMany({
+        where: { classKey: c.key },
+        orderBy: [{ rank: "asc" }, { symbol: "asc" }],
+        take: limit,
+        select: { symbol: true, name: true, rank: true, marketCapUsd: true },
+      });
+      return {
+        key: c.key,
+        label: c.label,
+        risk: c.risk,
+        annualReturn: c.annualReturn,
+        volatility: c.volatility,
+        note: c.note,
+        horizons: c.horizons.map((h) => ({
+          years: h.years, count: h.count, losses: h.losses,
+          median: h.median, low: h.low, high: h.high,
+        })),
+        tokens: tokens.map((t) => ({
+          symbol: t.symbol, name: t.name, rank: t.rank, marketCapUsd: t.marketCapUsd,
+        })),
+      };
+    }));
+    const base = (process.env.WALLET_URL ?? "https://peridot.id").replace(/\/+$/, "");
+    return {
+      classes: out,
+      wallet_url: `${base}/insight`,
+      disclaimer: "Profile-based planning information, not financial advice. Review and sign every swap in the wallet.",
+    };
   }
 
   /** Bounded on purpose: no emails, no keys, no other identities, capped lists. */

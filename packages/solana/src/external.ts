@@ -1,7 +1,7 @@
 // Plain SOL/SPL transfers for an EXTERNAL (injected) wallet. Phantom signs and
 // broadcasts; this module only builds the transaction, because web3.js may live
 // behind this package (web3.js layering rule) and the wallet app may not.
-import { Connection, PublicKey, SystemProgram, Transaction, TransactionInstruction } from "@solana/web3.js";
+import { AddressLookupTableAccount, Connection, PublicKey, SystemProgram, Transaction, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import { b64urlToBytes } from "@peridotvault/pid-core";
 import {
   createAssociatedTokenAccountIdempotentInstruction,
@@ -59,14 +59,13 @@ export async function buildExternalSwap(input: {
   rpcUrl: string;
   feePayer: string;
   calls: ExternalSwapCall[];
+  lookupTables?: string[];
 }): Promise<PreparedExternalTransfer> {
-  const { blockhash } = await new Connection(input.rpcUrl, "confirmed").getLatestBlockhash();
-  const transaction = new Transaction({
-    feePayer: new PublicKey(input.feePayer),
-    recentBlockhash: blockhash,
-  });
-  for (const call of input.calls) {
-    transaction.add(
+  const connection = new Connection(input.rpcUrl, "confirmed");
+  const { blockhash } = await connection.getLatestBlockhash();
+  const feePayer = new PublicKey(input.feePayer);
+  const instructions = input.calls.map(
+    (call) =>
       new TransactionInstruction({
         programId: new PublicKey(call.target),
         keys: call.metas.map((m) => ({
@@ -76,7 +75,26 @@ export async function buildExternalSwap(input: {
         })),
         data: Buffer.from(b64urlToBytes(call.data)) as Buffer,
       }),
-    );
+  );
+  // Jupiter routes usually exceed the 1232-byte legacy packet without the
+  // route's lookup tables; compile a v0 message when the tables are available.
+  if (input.lookupTables?.length) {
+    const tables = (
+      await Promise.all(
+        input.lookupTables.map((address) =>
+          connection
+            .getAddressLookupTable(new PublicKey(address))
+            .then((res) => res.value)
+            .catch(() => null),
+        ),
+      )
+    ).filter((t): t is AddressLookupTableAccount => t !== null);
+    if (tables.length > 0) {
+      const message = new TransactionMessage({ payerKey: feePayer, recentBlockhash: blockhash, instructions }).compileToV0Message(tables);
+      return { transaction: new VersionedTransaction(message) };
+    }
   }
+  const transaction = new Transaction({ feePayer, recentBlockhash: blockhash });
+  for (const ix of instructions) transaction.add(ix);
   return { transaction };
 }

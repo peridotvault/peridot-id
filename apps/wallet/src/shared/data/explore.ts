@@ -1,4 +1,4 @@
-import type { ExploreScope, ExplorePage, ExploreDetail } from '@peridotvault/pid-types';
+import type { ExploreScope, ExplorePage, ExploreDetail, RwaMarketPage, RwaDetail } from '@peridotvault/pid-types';
 import { API_BASE_URL } from '../app/config.ts';
 import { cachedRead } from './apiCache.ts';
 async function read<T>(path: string): Promise<T> {
@@ -58,4 +58,20 @@ const NETWORK_LABELS: Record<string, string> = {
 export const NETWORK_PRIORITY = ['solana', 'ethereum', 'binance-smart-chain', 'base', 'arbitrum-one', 'optimistic-ethereum', 'polygon-pos'];
 export function exploreNetworkLabel(network: string): string {
   return NETWORK_LABELS[network] ?? (network.split(/[-_]/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(' ') || network);
+}
+
+export function rwaList(page = 1) {
+  return cachedRead<RwaMarketPage>(`market.rwa:list:${page}`, { ttlMs: 300_000, tier: 'device', staleOnError: true }, async () => {
+    const result = await read<RwaMarketPage>(`rwa?page=${page}`);
+    if (!Array.isArray(result.items)) throw new Error('Invalid RWA feed');
+    return result;
+  });
+}
+
+export function rwaDetail(id: string) {
+  return cachedRead<RwaDetail>(`market.rwa:detail:${id}`, { ttlMs: 300_000, tier: 'device', staleOnError: true }, async () => {
+    const result = await read<RwaDetail>(`rwa/${encodeURIComponent(id)}`);
+    if (result.id !== id || !Array.isArray(result.tokens)) throw new Error('Invalid RWA detail');
+    return result;
+  });
 }

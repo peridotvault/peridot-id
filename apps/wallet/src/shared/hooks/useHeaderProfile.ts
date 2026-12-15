@@ -6,6 +6,7 @@ import { cachedRead } from "../data/apiCache";
 export interface HeaderProfile {
   displayName: string | null;
   avatarUrl: string | null;
+  pid: string | null;
   level: number | null;
 }
 
@@ -13,7 +14,7 @@ export interface HeaderProfile {
 // top bar and the desktop info rail cost one request between them.
 export function useHeaderProfile(refreshKey = ""): HeaderProfile {
   const { peridot } = usePeridot();
-  const [state, setState] = useState<HeaderProfile>({ displayName: null, avatarUrl: null, level: null });
+  const [state, setState] = useState<HeaderProfile>({ displayName: null, avatarUrl: null, pid: null, level: null });
 
   useEffect(() => {
     let alive = true;
@@ -21,7 +22,7 @@ export function useHeaderProfile(refreshKey = ""): HeaderProfile {
       .then((res) => {
         if (!alive || typeof res !== "object" || res === null || "statusCode" in res) return;
         const p = res as Profile;
-        setState({ displayName: p.displayName ?? null, avatarUrl: p.avatarUrl ?? null, level: p.level?.level ?? null });
+        setState({ displayName: p.displayName ?? null, avatarUrl: p.avatarUrl ?? null, pid: p.pid ?? null, level: p.level?.level ?? null });
       })
       .catch(() => {
         // logged out or offline — keep the fallback

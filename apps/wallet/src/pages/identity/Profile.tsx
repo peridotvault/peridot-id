@@ -7,6 +7,7 @@ import { usePeridot } from "../../shared/app/AppContext";
 import { AccountSwitcherModal } from "../../shared/components/shell/AccountSwitcherModal";
 import { ListRow, RowTile } from "../../shared/components/ui/ListRow";
 import { progressWidth, xpProgressLabel } from "../../feat/identity/utils/level";
+import { Avatar } from "../../shared/components/ui/Avatar";
 
 export function Profile({
   onLogout,
@@ -101,13 +102,12 @@ export function Profile({
       <Section>
         <div className="flex flex-col">
           <ListRow onPress={goEditProfile}>
-            {profile?.avatarUrl ? (
-              <img src={profile.avatarUrl} alt="" className="h-9 w-9 shrink-0 rounded-md border border-line" />
-            ) : (
-              <RowTile>
-                <span aria-hidden="true" className="font-sans text-base text-foreground">{(profile?.displayName ?? "?").slice(0, 1).toUpperCase()}</span>
-              </RowTile>
-            )}
+            <Avatar
+              src={profile?.avatarUrl}
+              seed={profile?.pid ?? profile?.displayName ?? "peridot"}
+              size={36}
+              className="h-9 w-9 shrink-0 rounded-md border border-line"
+            />
             <span className="flex-1 font-sans text-base font-medium text-foreground">Edit Profile</span>
             <ChevronRight size={16} className="text-muted-foreground" />
           </ListRow>

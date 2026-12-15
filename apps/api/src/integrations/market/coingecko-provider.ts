@@ -1,4 +1,6 @@
 import { EXPLORE_CATEGORIES, exploreAsset, exploreDetail, primaryChain, safeHttps, xstockMetadata, type ExploreOrder, type ExploreScope, type ExplorePage, type ExploreDetail, type ExploreAsset } from './explore-provider';
+import { RWA_ID, SOLANA_MINT, rwaDetail, rwaPage, solanaTokenMarket } from './rwa-provider';
+import type { RwaDetail, RwaMarketPage, SolanaTokenMarket } from '@peridotvault/pid-types';
 import { Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { newestActiveWindow, PRO_HOST, WINDOW_STEP_MS, type MarketProvider, type ProviderQuote, type SolanaMarketToken, type ProviderTrade, type ProviderTradePage } from "./market-provider";
@@ -217,6 +219,30 @@ export class CoinGeckoProvider implements MarketProvider {
       }
     }
     return detail;
+  }
+  /** CoinGecko RWA aggregates: one entry per underlying stock, ETF or commodity. */
+  async rwaMarkets(page: number): Promise<RwaMarketPage> {
+    const raw = await this.marketJson(`rwas/markets?per_page=100&page=${page}&order=market_cap_desc`);
+    const items = Array.isArray(raw) ? raw : Array.isArray(raw?.items) ? raw.items : null;
+    if (!items) throw new Error('Invalid RWA page');
+    return rwaPage(items, page, 100);
+  }
+  async rwaDetail(id: string): Promise<RwaDetail> {
+    if (!RWA_ID.test(id)) throw new Error('Invalid RWA id');
+    const raw = await this.marketJson(`rwas/${id}?tokens=true&tokenized_market_data=true`);
+    const base = rwaDetail(raw, id);
+    const mints = base.tokens.map((t) => t.solanaMint).filter((m): m is string => m !== null).slice(0, 3);
+    const settled = await Promise.allSettled(mints.map((mint) => this.solanaTokenMarket(mint)));
+    const solanaMarkets = settled.filter((r): r is PromiseFulfilledResult<SolanaTokenMarket> => r.status === 'fulfilled').map((r) => r.value);
+    return { ...base, solanaMarkets };
+  }
+  async solanaTokenMarket(mint: string): Promise<SolanaTokenMarket> {
+    if (!SOLANA_MINT.test(mint)) throw new Error('Invalid Solana mint');
+    const [pools, info] = await Promise.all([
+      this.marketJson(`onchain/networks/solana/tokens/${mint}/pools?include=base_token,quote_token,dex`),
+      this.marketJson(`onchain/networks/solana/tokens/${mint}/info`),
+    ]);
+    return solanaTokenMarket(mint, pools, info);
   }
   async quotes(assets: string[]): Promise<ProviderQuote[]> {
     const result: ProviderQuote[] = [];

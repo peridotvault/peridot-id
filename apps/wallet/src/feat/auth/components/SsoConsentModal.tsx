@@ -17,6 +17,7 @@ export function SsoConsentModal({
   description,
   sessionLabel,
   avatarUrl,
+  pid,
   level,
   busy,
   error,
@@ -36,6 +37,7 @@ export function SsoConsentModal({
   sessionLabel: string;
   /** Signed-in identity's avatar and level for the header chip. */
   avatarUrl?: string | null;
+  pid?: string | null;
   level?: number | null;
   busy: boolean;
   error: string | null;
@@ -53,6 +55,7 @@ export function SsoConsentModal({
     <ConsentShell
       sessionLabel={sessionLabel}
       avatarUrl={avatarUrl}
+      pid={pid}
       level={level}
       accountMenu={accountMenu}
     >

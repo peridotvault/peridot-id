@@ -35,7 +35,7 @@ exactly — there is no dynamic client registration.
 
 | Scope | Allows |
 |---|---|
-| `wallet:read` | `peridot.get_identity` — PID, display name and linked credential providers |
+| `wallet:read` | Identity and Asset Classification research/recommendations |
 | `payments:read` | Reserved for the payment tools (not available yet) |
 
 ### Tools
@@ -43,6 +43,13 @@ exactly — there is no dynamic client registration.
 | Tool | Scope | Read-only |
 |---|---|---|
 | `peridot.get_identity` | `wallet:read` | yes |
+| `peridot.get_class_recommendations` | `wallet:read` | yes — class evidence + top catalog tokens; includes a wallet link for personal rebalance review |
+
+Rebalance recommendations are planning information, not financial advice. The
+assistant never sees balances through this tool and cannot execute a swap;
+reviewing and signing happens in the PeridotID wallet (including its rebalance
+plan sheet and Swap passkey confirmation). Connect ChatGPT or Claude from the
+assistant's connector settings using the OAuth flow above.
 
 There is deliberately no tool that reads RPC, builds calldata, fetches a URL,
 runs SQL or signs an arbitrary message. Tool results are bounded, and a scope the
