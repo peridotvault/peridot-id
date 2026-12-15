@@ -22,6 +22,10 @@
     "coingecko-docs": {
       "type": "http",
       "url": "https://docs.coingecko.com/mcp"
+    },
+    "peridot-wallet": {
+      "type": "http",
+      "url": "https://api.peridot.id/mcp"
     }
   }
 }

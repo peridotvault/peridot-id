@@ -100,7 +100,8 @@ describe("parseMcpClients", () => {
 
   it("fails closed on malformed JSON rather than guessing clients", () => {
     expect(parseMcpClients("{not json")).toEqual([]);
-    expect(parseMcpClients(undefined)).toEqual([]);
+    expect(parseMcpClients(undefined).map((c) => c.clientId)).toEqual(["claude", "chatgpt"]);
+    expect(parseMcpClients("").map((c) => c.clientId)).toEqual(["claude", "chatgpt"]);
   });
 });
 

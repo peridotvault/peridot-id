@@ -26,6 +26,8 @@ import { SecurityModule } from "./shared/security/security-event.module";
 import { SessionKeysModule } from "./modules/identity/api/session-keys/session-keys.module";
 import { WalletModule } from "./modules/money/api/wallet/wallet.module";
 import { HealthModule } from "./modules/platform/api/health/health.module";
+import { McpModule } from "./modules/identity/api/mcp/mcp.module";
+import { OAuthModule } from "./modules/identity/api/oauth/oauth.module";
 
 @Module({
   imports: [
@@ -65,6 +67,8 @@ import { HealthModule } from "./modules/platform/api/health/health.module";
     SessionKeysModule,
     SecurityModule,
     OpenApiModule,
+    OAuthModule,
+    McpModule,
   ],
   providers: [
     // ANT-285(a): the ThrottlerModule limit (300/min default) is inert without

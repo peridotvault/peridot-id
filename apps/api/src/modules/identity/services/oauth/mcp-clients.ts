@@ -16,6 +16,20 @@ export interface McpOAuthClient {
   redirectUris: string[];
 }
 
+/** Public predefined clients for the first-party assistants (PKCE required). */
+export const DEFAULT_MCP_CLIENTS: readonly McpOAuthClient[] = [
+  {
+    clientId: "claude",
+    name: "Claude",
+    redirectUris: ["https://claude.ai/api/mcp/auth_callback"],
+  },
+  {
+    clientId: "chatgpt",
+    name: "ChatGPT",
+    redirectUris: ["https://chatgpt.com/connector_platform_oauth_redirect"],
+  },
+];
+
 const CLIENT_ID = /^[A-Za-z0-9._-]{3,64}$/;
 
 function absoluteHttpUrl(value: unknown): value is string {
@@ -32,10 +46,11 @@ function absoluteHttpUrl(value: unknown): value is string {
  * Parse `MCP_OAUTH_CLIENTS` (JSON array). Invalid entries are dropped, never
  * coerced: a half-understood client would be a redirect-URI guessing surface.
  * Plain http is accepted only for loopback hosts, so a local client works while
- * a remote one cannot be downgraded.
+ * a remote one cannot be downgraded. When the env is empty the built-in
+ * ChatGPT/Claude connectors are registered; malformed JSON still fails closed.
  */
 export function parseMcpClients(raw: string | undefined): McpOAuthClient[] {
-  if (!raw?.trim()) return [];
+  if (!raw?.trim()) return DEFAULT_MCP_CLIENTS.map((c) => ({ ...c, redirectUris: [...c.redirectUris] }));
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);

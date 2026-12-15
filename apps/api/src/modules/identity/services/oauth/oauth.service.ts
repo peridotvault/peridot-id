@@ -87,6 +87,11 @@ export class OAuthService {
     return this.resource;
   }
 
+  /** OAuth issuer URL (also the RFC 9207 `iss` authorization-response parameter). */
+  issuerUrl(): string {
+    return resolveServiceUrls((key, def) => this.config.get(key, def)).apiUrl.replace(/\/+$/, "");
+  }
+
   client(clientId: string): McpOAuthClient {
     const client = this.clients.find((c) => c.clientId === clientId);
     if (!client) throw new OAuthError("invalid_client", "Unknown client", 401);
@@ -232,6 +237,7 @@ export class OAuthService {
       await this.security.log(pid, "oauth.code.issued", { clientId: request.clientId });
     }
     if (request.state) redirect.searchParams.set("state", request.state);
+    redirect.searchParams.set("iss", this.issuerUrl());
     return { redirectTo: redirect.toString() };
   }
 
