@@ -86,6 +86,109 @@ tags:
     description: Public chain + token registry (references, RPC endpoints, mainnet availability signals)
 
 paths:
+  /market/quotes:
+    get:
+      tags: [market]
+      operationId: marketQuotes
+      summary: Shared public display prices with source and freshness
+      security: []
+      parameters:
+        - in: query
+          name: assets
+          required: true
+          description: Comma-separated internal asset IDs; coin:sol, coin:usdc, coin:eth, coin:bnb, coin:mon or solana:<mint>. Maximum 30.
+          schema: { type: string }
+      responses:
+        '200':
+          description: Available prices. Missing assets are explicit; stale prices retain their observation time.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [quotes, missing]
+                properties:
+                  quotes:
+                    type: array
+                    items: { $ref: '#/components/schemas/MarketQuote' }
+                  missing:
+                    type: array
+                    items: { type: string }
+        '400': { description: Invalid or excessive asset selection }
+        '503': { description: No stored price and provider unavailable }
+  /market/history:
+    get:
+      tags: [market]
+      operationId: marketHistory
+      summary: Shared archived USD price series, refreshed incrementally
+      security: []
+      parameters:
+        - in: query
+          name: asset
+          required: true
+          schema: { type: string, enum: ['coin:sol', 'coin:usdc', 'coin:eth', 'coin:bnb', 'coin:mon'] }
+        - in: query
+          name: days
+          schema: { type: integer, minimum: 1, maximum: 365, default: 1 }
+      responses:
+        '200':
+          description: Price samples; timestamps are milliseconds, resolution is bucket width in milliseconds. This is market history, not personal investment performance.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [asset, prices, source, observedAt, stale, resolution]
+                properties:
+                  asset: { type: string }
+                  prices:
+                    type: array
+                    items:
+                      type: array
+                      minItems: 2
+                      maxItems: 2
+                      items: { type: number }
+                  source: { type: string }
+                  observedAt: { type: number }
+                  stale: { type: boolean }
+                  resolution: { type: integer }
+        '400': { description: Unsupported asset or history window }
+        '503': { description: No stored history and provider unavailable }
+  /fiat/activity:
+    get:
+      tags: [fiat]
+      operationId: fiatActivity
+      summary: Paginated personal ledger feed without replaying the full journal
+      parameters:
+        - in: query
+          name: before
+          schema: { type: string, format: uuid }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+      responses:
+        '200':
+          description: Newest-first entries; nextCursor is null at the end. Cursors belong to the authenticated PID.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [rows, nextCursor]
+                properties:
+                  nextCursor: { type: string, nullable: true }
+                  rows:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, kind, entryGroup, counterpartyPid, amountIdr, direction, status, createdAt]
+                      properties:
+                        id: { type: string }
+                        kind: { type: string }
+                        entryGroup: { type: string }
+                        counterpartyPid: { type: string, nullable: true }
+                        amountIdr: { type: string }
+                        direction: { type: string }
+                        status: { type: string }
+                        createdAt: { type: string, format: date-time }
+        '401': { description: Authentication required }
   /providers:
     get:
       tags: [auth]
@@ -4473,6 +4576,23 @@ components:
             message: "XP intake is disabled"
 
   schemas:
+    MarketQuote:
+      type: object
+      required: [asset, priceUsd, source, observedAt, stale]
+      properties:
+        asset: { type: string }
+        priceUsd: { type: number, minimum: 0 }
+        priceIdr: { type: number }
+        name: { type: string }
+        symbol: { type: string }
+        image: { type: string }
+        address: { type: string }
+        marketCapUsd: { type: number }
+        fdvUsd: { type: number }
+        volumeUsd24h: { type: number }
+        source: { type: string }
+        observedAt: { type: number, description: Observation timestamp in milliseconds }
+        stale: { type: boolean }
     AdminProvider:
       type: object
       required: [code, name, category, protocol, isAvailable, isSupported, isConfigured, configSource]
