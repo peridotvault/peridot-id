@@ -1,5 +1,5 @@
 import { confirm } from "@ui-sdk/react/alert-dialog";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Pressable } from "../../shared/components/ui/Pressable";
 import { ListRow, RowTile } from "../../shared/components/ui/ListRow";
 import { Section, SectionHead } from "../../shared/components/ui/Section";
@@ -66,6 +66,7 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
   const [busy, setBusy] = useState(false);
   const [justUnlinked, setJustUnlinked] = useState(false);
   const [phantomEpoch, setPhantomEpoch] = useState(0);
+  const phantomMoveRef = useRef(false);
   // External wallets are ordinary credentials (provider solana/evm) — the same
   // list, so one unlink path covers Google, email and wallets.
   const [wallets, setWallets] = useState<WalletConnector[]>(() => detectWallets());
@@ -100,6 +101,17 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
       ? (["phantom", "metamask"] as const).filter(allowsMobile)
       : [];
 
+  const confirmMoveWallet = (label: string) =>
+    confirm({
+      title: `Move ${label} here?`,
+      description:
+        "This wallet is already linked to another PeridotID account. Moving it makes this account the one it signs in to. If it was that account's only login method, it will no longer be able to sign in.",
+      confirmLabel: "Move wallet",
+    });
+
+  const isLinkedElsewhere = (e: unknown) =>
+    /already linked to another PeridotID/i.test(e instanceof Error ? e.message : String(e));
+
   const handlePhantomReturn = async (ret: PhantomReturn) => {
     if (ret.kind === "error") {
       setError(ret.message);
@@ -118,12 +130,24 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
         await continuePhantomSign(peridot, challenge.message, challenge.challengeId);
         return;
       }
-      await peridot.auth.walletLink(ret.challengeId, ret.signature);
+      await peridot.auth.walletLink(ret.challengeId, ret.signature, { move: phantomMoveRef.current });
+      phantomMoveRef.current = false;
       invalidate("identity.credentials");
       await load();
     } catch (e) {
       clearPhantomFlow();
-      setError(e instanceof Error ? e.message : String(e));
+      if (isLinkedElsewhere(e) && !phantomMoveRef.current) {
+        if (await confirmMoveWallet("Phantom")) {
+          phantomMoveRef.current = true;
+          await startPhantomConnect(peridot, "link");
+          setPhantomEpoch((n) => n + 1);
+          return;
+        }
+        setError("This wallet is linked to another account — move it here to use both wallets together.");
+      } else {
+        phantomMoveRef.current = false;
+        setError(e instanceof Error ? e.message : String(e));
+      }
     } finally {
       setBusy(false);
     }
@@ -181,7 +205,20 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
         address,
       });
       const signature = await wallet.signMessage(address, challenge.message);
-      await peridot.auth.walletLink(challenge.challengeId, signature);
+      try {
+        await peridot.auth.walletLink(challenge.challengeId, signature);
+      } catch (e) {
+        if (!isLinkedElsewhere(e) || !(await confirmMoveWallet(wallet.label))) throw e;
+        // Challenge is single-use: prove the wallet again and move it here.
+        const next = await peridot.auth.walletLinkChallenge({
+          providerCode: wallet.kind,
+          namespace: wallet.namespace,
+          reference: wallet.reference,
+          address,
+        });
+        const nextSignature = await wallet.signMessage(address, next.message);
+        await peridot.auth.walletLink(next.challengeId, nextSignature, { move: true });
+      }
       invalidate("identity.credentials");
       await load();
     } catch (e) {

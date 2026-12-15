@@ -193,15 +193,59 @@ export class WalletAuthService {
    * with action `link` for that same pid — a login challenge can never be
    * reused to attach an address to a different account.
    */
-  async link(challengeId: string, signature: string, pid: string): Promise<LinkedWalletView> {
+  async link(
+    challengeId: string,
+    signature: string,
+    pid: string,
+    move = false,
+  ): Promise<LinkedWalletView> {
     const challenge = await this.consume(challengeId, signature, "link");
     if (challenge.pid !== pid) throw new UnauthorizedException("This challenge belongs to another session");
+
+    const existing = await this.prisma.identityCredential.findUnique({
+      where: {
+        provider_providerUserId: {
+          provider: challenge.namespace,
+          providerUserId: challenge.address,
+        },
+      },
+    });
+    if (existing) {
+      if (existing.pid === pid) {
+        const row = await this.prisma.identityCredential.update({
+          where: { id: existing.id },
+          data: { lastLoginAt: new Date(), ...(challenge.providerCode ? { providerCode: challenge.providerCode } : {}) },
+        });
+        return toLinkedView(row);
+      }
+      if (!move) {
+        throw new ConflictException("This wallet is already linked to another PeridotID");
+      }
+      // The caller has an active session on `pid` AND signed a link challenge
+      // with this wallet, so both sides proved control. Move the credential;
+      // nothing else on the source identity is merged or deleted.
+      const row = await this.prisma.identityCredential.update({
+        where: { id: existing.id },
+        data: {
+          pid,
+          lastLoginAt: new Date(),
+          ...(challenge.providerCode ? { providerCode: challenge.providerCode } : {}),
+        },
+      });
+      await this.security.log(pid, "wallet.linked", {
+        namespace: challenge.namespace,
+        address: challenge.address,
+        movedFrom: existing.pid,
+      });
+      return toLinkedView(row);
+    }
 
     try {
       const row = await this.prisma.identityCredential.create({
         data: {
           pid,
           provider: challenge.namespace,
+          providerCode: challenge.providerCode ?? null,
           providerUserId: challenge.address,
           email: null,
           lastLoginAt: new Date(),
@@ -213,10 +257,7 @@ export class WalletAuthService {
       });
       return toLinkedView(row);
     } catch (err) {
-      // Global uniqueness: the address already belongs to someone (or was just
-      // claimed). Never reassign, never merge — the caller must sign in as the
-      // owning identity instead.
-      if (isP2002(err)) throw new ConflictException("This wallet is already linked to a PeridotID");
+      if (isP2002(err)) throw new ConflictException("This wallet is already linked to another PeridotID");
       throw err;
     }
   }

@@ -9,7 +9,7 @@ import { CsrfOriginGuard } from "../../../../../shared/csrf-origin.guard";
 import { JwtAuthGuard } from "../../../../../shared/jwt-auth.guard";
 import { UserTokenGuard } from "../../../../../shared/user-token.guard";
 import { AuthService } from "../../../services/auth/auth.service";
-import { WalletChallengeDto, WalletDeeplinkCallbackDto, WalletVerifyDto } from "../../../schemas/auth/wallet/dto/wallet-auth.dto";
+import { WalletChallengeDto, WalletDeeplinkCallbackDto, WalletLinkDto, WalletVerifyDto } from "../../../schemas/auth/wallet/dto/wallet-auth.dto";
 import { LinkedWalletView, WalletAuthService, WalletChallengeView } from "../../../services/auth/wallet/wallet-auth.service";
 import { WalletDeeplinkRelayService } from "../../../services/auth/wallet/wallet-deeplink-relay.service";
 
@@ -126,9 +126,9 @@ export class WalletAuthController {
   @Throttle({ default: { limit: 20, ttl: 60000 } })
   link(
     @CurrentUser() user: AuthenticatedUser,
-    @Body() dto: WalletVerifyDto,
+    @Body() dto: WalletLinkDto,
   ): Promise<LinkedWalletView> {
-    return this.wallet.link(dto.challengeId, dto.signature, user.pid);
+    return this.wallet.link(dto.challengeId, dto.signature, user.pid, dto.move === true);
   }
 
   @Get()

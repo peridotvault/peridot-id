@@ -301,9 +301,21 @@ export class PeridotAuth {
     return res.data as WalletChallenge;
   }
 
-  /** Attach the proven wallet to this PID. Throws when the address belongs to another PID. */
-  async walletLink(challengeId: string, signature: string): Promise<LinkedWallet> {
-    const res = await this.client.post<LinkedWallet>("/v1/auth/wallet/link", { challengeId, signature });
+  /**
+   * Attach the proven wallet to this PID. Throws a conflict error when the
+   * address belongs to another PID unless the caller explicitly passes
+   * `{ move: true }` (both sides have proven control, then).
+   */
+  async walletLink(
+    challengeId: string,
+    signature: string,
+    opts?: { move?: boolean },
+  ): Promise<LinkedWallet> {
+    const res = await this.client.post<LinkedWallet>("/v1/auth/wallet/link", {
+      challengeId,
+      signature,
+      ...(opts?.move ? { move: true } : {}),
+    });
     if (!res.ok) {
       const msg = (res.data as ApiError)?.message;
       throw new Error(Array.isArray(msg) ? msg.join(" ") : (msg ?? "Wallet linking failed"));

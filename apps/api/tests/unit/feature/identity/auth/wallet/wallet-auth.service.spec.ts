@@ -264,6 +264,39 @@ describe("link", () => {
     );
     await expect(service.link("ch-1", "sig", "ifal@pid")).rejects.toBeInstanceOf(ConflictException);
   });
+
+  it("refuses to move a wallet from another PID without explicit consent", async () => {
+    const { prisma, service } = setup();
+    verifyMock.mockResolvedValue(true);
+    prisma.walletAuthChallenge.findUnique.mockResolvedValue(
+      challengeRow({ action: "link", pid: "ifal@pid" }) as any,
+    );
+    prisma.identityCredential.findUnique.mockResolvedValue({
+      id: "cred-1", pid: "other@pid", provider: "solana", providerCode: "phantom", providerUserId: "SoLanaAddress",
+    } as any);
+    await expect(service.link("ch-1", "sig", "ifal@pid")).rejects.toBeInstanceOf(ConflictException);
+  });
+
+  it("moves a wallet from another PID when explicitly confirmed", async () => {
+    const { prisma, service, security } = setup();
+    verifyMock.mockResolvedValue(true);
+    prisma.walletAuthChallenge.findUnique.mockResolvedValue(
+      challengeRow({ action: "link", pid: "ifal@pid" }) as any,
+    );
+    prisma.identityCredential.findUnique.mockResolvedValue({
+      id: "cred-1", pid: "other@pid", provider: "solana", providerCode: "phantom", providerUserId: "SoLanaAddress",
+    } as any);
+    prisma.identityCredential.update.mockResolvedValue({
+      id: "cred-1", pid: "ifal@pid", provider: "solana", providerCode: "phantom", providerUserId: "SoLanaAddress",
+      linkedAt: new Date(), lastLoginAt: new Date(),
+    } as any);
+    const row = await service.link("ch-1", "sig", "ifal@pid", true);
+    expect(row.namespace).toBe("solana");
+    expect(prisma.identityCredential.update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: "cred-1" }, data: expect.objectContaining({ pid: "ifal@pid" }) }),
+    );
+    expect(security.log).toHaveBeenCalledWith("ifal@pid", "wallet.linked", expect.objectContaining({ movedFrom: "other@pid" }));
+  });
 });
 
 describe("list", () => {

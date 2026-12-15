@@ -1,4 +1,4 @@
-import { IsIn, IsOptional, IsString, IsUUID, Length, Matches, MaxLength } from "class-validator";
+import { IsBoolean, IsIn, IsOptional, IsString, IsUUID, Length, Matches, MaxLength } from "class-validator";
 import type { WalletNamespace } from "../wallet-namespace";
 
 /**
@@ -63,4 +63,9 @@ export class WalletDeeplinkCallbackDto {
   @IsOptional() @IsString() @MaxLength(256) phantom_encryption_public_key?: string;
   @IsOptional() @IsString() @MaxLength(128) errorCode?: string;
   @IsOptional() @IsString() @MaxLength(512) errorMessage?: string;
+}
+
+/** Link a proven wallet; `move` explicitly allows taking it from another PID. */
+export class WalletLinkDto extends WalletVerifyDto {
+  @IsOptional() @IsBoolean() move?: boolean;
 }
