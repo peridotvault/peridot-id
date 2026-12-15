@@ -421,7 +421,7 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
   // the side insets, so the lockup and the address breathe inside the frame.
   ctx.beginPath();
   ctx.roundRect(36, 36, CARD_W - 72, 1186, 36);
-  ctx.fillStyle = "#252525";
+  ctx.fillStyle = "#151515";
   ctx.fill();
 
   // Token identity: logo (or monogram), name, symbol, range.
@@ -539,7 +539,7 @@ async function drawShareCard(canvas: HTMLCanvasElement, d: ShareCardData) {
         ctx.arc(PAD + (idx / (PTS.length - 1)) * (RIGHT - PAD), y(value), 12, 0, Math.PI * 2);
         ctx.fillStyle = mk.buy ? "#87e08b" : "#ff5f57";
         ctx.fill();
-        ctx.strokeStyle = "#252525";
+        ctx.strokeStyle = "#151515";
         ctx.lineWidth = 4;
         ctx.stroke();
       }
