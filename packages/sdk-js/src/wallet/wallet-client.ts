@@ -450,7 +450,7 @@ export class PeridotWallet {
    */
   private async smartAccountAddress(): Promise<string> {
     const rows = await this.chains();
-    const smart = rows.find((c) => c.accountType === "smart_account");
+    const smart = rows.find((c) => c.chainNamespace === "solana" && c.accountType === "smart_account");
     if (!smart) throw new Error("Smart account not created");
     return smart.address;
   }

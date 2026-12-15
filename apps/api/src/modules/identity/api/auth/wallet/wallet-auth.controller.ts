@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Req, Res, UseGuards } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Put, Query, Req, Res, UseGuards } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
 import { Request, Response } from "express";
@@ -9,8 +9,9 @@ import { CsrfOriginGuard } from "../../../../../shared/csrf-origin.guard";
 import { JwtAuthGuard } from "../../../../../shared/jwt-auth.guard";
 import { UserTokenGuard } from "../../../../../shared/user-token.guard";
 import { AuthService } from "../../../services/auth/auth.service";
-import { WalletChallengeDto, WalletVerifyDto } from "../../../schemas/auth/wallet/dto/wallet-auth.dto";
+import { WalletChallengeDto, WalletDeeplinkCallbackDto, WalletVerifyDto } from "../../../schemas/auth/wallet/dto/wallet-auth.dto";
 import { LinkedWalletView, WalletAuthService, WalletChallengeView } from "../../../services/auth/wallet/wallet-auth.service";
+import { WalletDeeplinkRelayService } from "../../../services/auth/wallet/wallet-deeplink-relay.service";
 
 /**
  * External-wallet login (stage 2). Public by design: the proof itself IS the
@@ -24,7 +25,37 @@ export class WalletAuthController {
     private readonly wallet: WalletAuthService,
     private readonly authService: AuthService,
     private readonly config: ConfigService,
+    private readonly relay: WalletDeeplinkRelayService,
   ) {}
+
+  /** Mailbox for a mobile-wallet callback: create in the PWA, submit in the browser, poll in the PWA. */
+  @Post("deeplink-callbacks")
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  createDeeplinkCallback() {
+    return this.relay.create();
+  }
+
+  @Put("deeplink-callbacks/:id")
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
+  submitDeeplinkCallback(@Param("id") id: string, @Body() dto: WalletDeeplinkCallbackDto): { ok: true } {
+    if (!/^[A-Za-z0-9_-]{16,64}$/.test(id)) throw new BadRequestException("Invalid callback id");
+    const payload: Record<string, string> = {};
+    for (const key of ["data", "nonce", "phantom_encryption_public_key", "errorCode", "errorMessage"] as const) {
+      const value = dto[key];
+      if (typeof value === "string" && value) payload[key] = value;
+    }
+    if (Object.keys(payload).length === 0) throw new BadRequestException("Empty callback");
+    return this.relay.submit(id, payload);
+  }
+
+  @Get("deeplink-callbacks/:id")
+  @Throttle({ default: { limit: 180, ttl: 60000 } })
+  pollDeeplinkCallback(@Param("id") id: string, @Query("key") key: string) {
+    if (!/^[A-Za-z0-9_-]{16,64}$/.test(id)) throw new BadRequestException("Invalid callback id");
+    return this.relay.poll(id, typeof key === "string" ? key : "");
+  }
 
   /** Issue a challenge for `action: "login"` (the default). */
   @Post("challenge")

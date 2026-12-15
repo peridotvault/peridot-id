@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import type { PeridotClient, WalletConnector } from "@peridotvault/pid-sdk-js";
 import { detectWallets } from "@peridotvault/pid-sdk-js";
 import { APP_REFUSED_MESSAGE, deliverLoginCode, type LoginContext } from "../utils/popupLogin";
@@ -10,7 +10,9 @@ import {
   clearPhantomFlow,
   consumePhantomReturn,
   continuePhantomSign,
+  hasPendingPhantom,
   startPhantomConnect,
+  type PhantomReturn,
 } from "../utils/phantomDeeplink";
 import { metamaskMobileConnector, type MobileWalletKind } from "../utils/mobileWallets";
 
@@ -188,12 +190,23 @@ export function useSignInMethods(
     }
   };
 
+  const [phantomEpoch, setPhantomEpoch] = useState(0);
+
   /** Mobile Safari / PWA login: Phantom deep link or MetaMask Connect. */
   const signInWithMobileWallet = async (kind: MobileWalletKind) => {
     setBusy(true);
     setError(null);
     if (kind === "phantom") {
-      startPhantomConnect();
+      try {
+        await startPhantomConnect(peridot, "login");
+        // If the universal link opened Phantom without unloading this page,
+        // start the mailbox poll now (on reload the effect below handles it).
+        setPhantomEpoch((n) => n + 1);
+      } catch (e) {
+        setBusy(false);
+        setError(e instanceof Error ? e.message : "Wallet sign-in failed");
+        play("failed");
+      }
       return;
     }
     try {
@@ -206,41 +219,67 @@ export function useSignInMethods(
     }
   };
 
-  // Phantom's redirect back lands on a fresh page: continue where it left off.
-  useEffect(() => {
-    const ret = consumePhantomReturn();
-    if (!ret) return;
+  const handlePhantomReturn = async (ret: PhantomReturn) => {
     if (ret.kind === "error") {
       setError(ret.message);
       play("failed");
       return;
     }
-    // No cleanup guard: StrictMode re-runs this effect, and the first run has
-    // already consumed (and stripped) the callback params.
-    void (async () => {
-      setBusy(true);
-      setError(null);
-      clearApiCache();
-      try {
-        if (ret.kind === "connect") {
-          const challenge = await peridot.auth.walletChallenge(
-            walletChallengeArgs("phantom", "solana", "mainnet-beta", ret.address),
-          );
-          continuePhantomSign(challenge.message, challenge.challengeId);
-          return;
-        }
-        const res = await peridot.auth.walletVerify(ret.challengeId, ret.signature);
-        await finishWallet(res);
-      } catch (e) {
-        clearPhantomFlow();
-        setError(e instanceof Error ? e.message : "Wallet sign-in failed");
-        play("failed");
-      } finally {
-        setBusy(false);
+    setBusy(true);
+    setError(null);
+    clearApiCache();
+    try {
+      if (ret.kind === "connect") {
+        const challenge = await peridot.auth.walletChallenge(
+          walletChallengeArgs("phantom", "solana", "mainnet-beta", ret.address),
+        );
+        await continuePhantomSign(peridot, challenge.message, challenge.challengeId);
+        return;
       }
-    })();
+      const res = await peridot.auth.walletVerify(ret.challengeId, ret.signature);
+      await finishWallet(res);
+    } catch (e) {
+      clearPhantomFlow();
+      setError(e instanceof Error ? e.message : "Wallet sign-in failed");
+      play("failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Phantom's response arrives in this tab OR in the browser Phantom opened
+  // (relayed through the API mailbox). Poll while visible; iOS pauses timers
+  // in the background, so returning to the app triggers an immediate check.
+  useEffect(() => {
+    if (!hasPendingPhantom("login")) return;
+    let stopped = false;
+    let running = false;
+    let handled = false;
+    const tick = async () => {
+      if (stopped || running || handled || document.visibilityState !== "visible") return;
+      running = true;
+      try {
+        const ret = await consumePhantomReturn(peridot, "login");
+        if (ret) {
+          handled = true;
+          stopped = true;
+          void handlePhantomReturn(ret);
+        }
+      } finally {
+        running = false;
+      }
+    };
+    const interval = window.setInterval(() => void tick(), 1500);
+    const onVisible = () => void tick();
+    document.addEventListener("visibilitychange", onVisible);
+    void tick();
+    return () => {
+      stopped = true;
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [phantomEpoch]);
 
   return { signInWithPasskey, continueWithGoogle, signInWithWallet, signInWithMobileWallet };
 }

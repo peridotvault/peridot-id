@@ -8,11 +8,16 @@ import { hydrateCache } from "./shared/data/apiCache";
 import { hydrateCurrency } from "./shared/data/currency";
 import { hydratePrefs } from "./shared/data/db";
 import { hydrateSelection } from "./shared/data/selectedChains";
+import { runWalletCallback } from "./shared/app/walletCallback";
 
 // Public page: `/about` is readable by anyone, so it skips the wallet shell and
 // the session check (and therefore the startup gate's splash wait).
-const about = window.location.pathname.replace(/\/+$/, "") === "/about";
+const path = window.location.pathname.replace(/\/+$/, "");
+const about = path === "/about";
 if (about) document.getElementById("splash")?.remove();
+if (path === "/wallet-callback") {
+  void runWalletCallback();
+}
 
 const About = pages.about;
 
@@ -29,5 +34,7 @@ async function start(): Promise<void> {
   );
 }
 
-void start();
-registerPwa();
+if (path !== "/wallet-callback") {
+  void start();
+  registerPwa();
+}

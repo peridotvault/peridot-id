@@ -434,10 +434,13 @@ function useHomeData(peridot: PeridotClient) {
       // Mainnet mode with no mainnet smart account: nothing on mainnet is
       // deployed yet, so skip the doomed devnet/mainnet RPC reads and show
       // the state instead of a silent zero balance.
-      const idle =
-        getNetworkMode() === "mainnet" &&
-        !seenRows.some((c) => c.accountType === "smart_account");
-      const solanaOn = solanaSelected && !idle;
+      const hasSolanaSmart = seenRows.some(
+        (c) => c.accountType === "smart_account" && c.chainNamespace === "solana",
+      );
+      const idle = getNetworkMode() === "mainnet" && !hasSolanaSmart;
+      // Wallet-only identities have no smart-account row; never call Solana
+      // smart-account reads for them. Linked wallets are read below directly.
+      const solanaOn = solanaSelected && hasSolanaSmart;
 
       // Independent reads, one round trip instead of seven serial awaits.
       // Solana reads run only when Solana is selected (strict); the

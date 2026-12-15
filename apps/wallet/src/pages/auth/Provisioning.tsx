@@ -33,12 +33,24 @@ async function runOne(peridot: PeridotClient, key: StepKey): Promise<void> {
     // shortcut: relies on the browser allowing credentials.create() without a
     // fresh tap; the Retry button supplies the gesture where it does not.
     await peridot.passkey.register();
+    const after = await peridot.passkey.list();
+    if (!Array.isArray(after) || after.length === 0) {
+      throw new Error("Passkey was not saved — tap Retry to try again.");
+    }
     return;
   }
   const acc = await ensureChainRows(peridot);
   if (typeof acc === "object" && acc !== null && "statusCode" in acc) {
     const message = (acc as { message?: string | string[] }).message;
     throw new Error((Array.isArray(message) ? message.join(" ") : message) || "Could not set up the wallet — try again.");
+  }
+  if (
+    Array.isArray(acc) &&
+    !acc.some((row: { accountType?: string; chainNamespace?: string }) =>
+      row.accountType === "smart_account" && row.chainNamespace === "solana",
+    )
+  ) {
+    throw new Error("Wallet account was not created — tap Retry to try again.");
   }
 }
 

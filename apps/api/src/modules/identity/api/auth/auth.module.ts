@@ -22,6 +22,7 @@ import { JwtStrategy } from "../../services/auth/jwt.strategy";
 import { SsoService } from "../../services/auth/sso.service";
 import { WalletAuthController } from "./wallet/wallet-auth.controller";
 import { WalletAuthService } from "../../services/auth/wallet/wallet-auth.service";
+import { WalletDeeplinkRelayService } from "../../services/auth/wallet/wallet-deeplink-relay.service";
 
 @Module({
   imports: [PassportModule.register({ session: false }), JwtModule.register({}), CredentialModule, SharedModule, UsageModule],
@@ -31,6 +32,7 @@ import { WalletAuthService } from "../../services/auth/wallet/wallet-auth.servic
     AuthService,
     ClaimService,
     WalletAuthService,
+    WalletDeeplinkRelayService,
     EmailOtpService,
     EmailService,
     PidAppsService,

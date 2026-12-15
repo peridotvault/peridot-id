@@ -248,7 +248,11 @@ export function LoginOptions({
         title="Continue with Wallet"
         onClose={() => setWalletSheet(false)}
       >
-        <span className="font-sans text-xs text-muted-foreground">Pick a wallet to sign in.</span>
+        <span className="font-sans text-xs text-muted-foreground">
+          {mobileWallets.length > 0
+            ? "You'll switch to your wallet app to approve — come back to PeridotID afterwards."
+            : "Pick a wallet to sign in."}
+        </span>
         <div className="flex flex-col gap-2">
           {visibleWallets.map((wallet) => {
             const provider = byCode.get(wallet.kind);

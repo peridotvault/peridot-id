@@ -11,6 +11,16 @@ import { usePeridot } from "../../shared/app/AppContext";
 import { cachedRead, invalidate } from "../../shared/data/apiCache";
 import { PushHeader } from "../../shared/components/ui/PushHeader";
 import { walletBrandIcon, walletBrandLabel } from "../../shared/data/walletBrand";
+import { useProviderCatalog } from "../../shared/hooks/useProviderCatalog";
+import { isMobileBrowser, metamaskMobileConnector, type MobileWalletKind } from "../../feat/auth/utils/mobileWallets";
+import {
+  clearPhantomFlow,
+  consumePhantomReturn,
+  continuePhantomSign,
+  hasPendingPhantom,
+  startPhantomConnect,
+  type PhantomReturn,
+} from "../../feat/auth/utils/phantomDeeplink";
 
 // Brand mark: Google/MetaMask/Phantom ship in the API icon catalogue. Unknown
 // or failed icons fall back to the caller's glyph.
@@ -50,10 +60,12 @@ function CredentialTile({ providerCode }: { providerCode: string | null | undefi
 
 export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
   const { peridot } = usePeridot();
+  const catalog = useProviderCatalog(peridot);
   const [credentials, setCredentials] = useState<IdentityCredential[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [justUnlinked, setJustUnlinked] = useState(false);
+  const [phantomEpoch, setPhantomEpoch] = useState(0);
   // External wallets are ordinary credentials (provider solana/evm) — the same
   // list, so one unlink path covers Google, email and wallets.
   const [wallets, setWallets] = useState<WalletConnector[]>(() => detectWallets());
@@ -75,6 +87,79 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
   useEffect(() => {
     load();
   }, [load]);
+
+  // Mobile Safari / PWA: no injected provider, so offer the wallet apps the
+  // same way the login screen does.
+  const allowsMobile = (kind: MobileWalletKind) => {
+    if (!catalog) return true;
+    const provider = catalog.find((p) => p.code === kind);
+    return Boolean(provider?.isAvailable && provider.isSupported);
+  };
+  const mobileWallets: MobileWalletKind[] =
+    isMobileBrowser() && wallets.length === 0
+      ? (["phantom", "metamask"] as const).filter(allowsMobile)
+      : [];
+
+  const handlePhantomReturn = async (ret: PhantomReturn) => {
+    if (ret.kind === "error") {
+      setError(ret.message);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      if (ret.kind === "connect") {
+        const challenge = await peridot.auth.walletLinkChallenge({
+          providerCode: "phantom",
+          namespace: "solana",
+          reference: "mainnet-beta",
+          address: ret.address,
+        });
+        await continuePhantomSign(peridot, challenge.message, challenge.challengeId);
+        return;
+      }
+      await peridot.auth.walletLink(ret.challengeId, ret.signature);
+      invalidate("identity.credentials");
+      await load();
+    } catch (e) {
+      clearPhantomFlow();
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // Phantom's callback lands here or in the browser via the API mailbox.
+  useEffect(() => {
+    if (!hasPendingPhantom("link")) return;
+    let stopped = false;
+    let running = false;
+    let handled = false;
+    const tick = async () => {
+      if (stopped || running || handled || document.visibilityState !== "visible") return;
+      running = true;
+      try {
+        const ret = await consumePhantomReturn(peridot, "link");
+        if (ret) {
+          handled = true;
+          stopped = true;
+          void handlePhantomReturn(ret);
+        }
+      } finally {
+        running = false;
+      }
+    };
+    const interval = window.setInterval(() => void tick(), 1500);
+    const onVisible = () => void tick();
+    document.addEventListener("visibilitychange", onVisible);
+    void tick();
+    return () => {
+      stopped = true;
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phantomEpoch]);
 
   const walletLabel = (c: Pick<IdentityCredential, "provider" | "providerCode">): string =>
     c.provider === "solana" || c.provider === "evm"
@@ -104,6 +189,27 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
       setError(/reject|denied|cancel|closed/i.test(message) ? "Signature cancelled — try again." : message);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const linkMobile = async (kind: MobileWalletKind) => {
+    if (kind === "phantom") {
+      try {
+        await startPhantomConnect(peridot, "link");
+        setPhantomEpoch((n) => n + 1);
+      } catch (e) {
+        setBusy(false);
+        setError(e instanceof Error ? e.message : String(e));
+      }
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await link(await metamaskMobileConnector());
+    } catch (e) {
+      setBusy(false);
+      setError(e instanceof Error ? e.message : String(e));
     }
   };
 
@@ -149,7 +255,7 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
         </Section>
       )}
 
-      {wallets.length > 0 && (
+      {(wallets.length > 0 || mobileWallets.length > 0) && (
         <Section>
           <SectionHead className="flex flex-col gap-2 py-3">
             <span className="font-sans text-xs text-muted-foreground">
@@ -167,6 +273,22 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
                   />
                 }
                 onPress={() => link(wallet)}
+                disabled={busy}
+                align="left"
+              />
+            ))}
+            {mobileWallets.map((kind) => (
+              <UIButton
+                key={kind}
+                title={`Link ${catalog?.find((p) => p.code === kind)?.name ?? (kind === "phantom" ? "Phantom" : "MetaMask")}`}
+                icon={
+                  <BrandIcon
+                    providerCode={kind}
+                    size={18}
+                    fallback={<Wallet size={16} className="text-muted-foreground" aria-hidden="true" />}
+                  />
+                }
+                onPress={() => void linkMobile(kind)}
                 disabled={busy}
                 align="left"
               />

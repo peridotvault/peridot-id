@@ -1,4 +1,4 @@
-import { IsIn, IsOptional, IsString, IsUUID, Length, Matches } from "class-validator";
+import { IsIn, IsOptional, IsString, IsUUID, Length, Matches, MaxLength } from "class-validator";
 import type { WalletNamespace } from "../wallet-namespace";
 
 /**
@@ -53,4 +53,14 @@ export class WalletVerifyDto {
   @IsString()
   @Length(32, 200)
   signature!: string;
+}
+
+
+/** Callback query Phantom appended to the relay redirect (posted by /wallet-callback). */
+export class WalletDeeplinkCallbackDto {
+  @IsOptional() @IsString() @MaxLength(8192) data?: string;
+  @IsOptional() @IsString() @MaxLength(256) nonce?: string;
+  @IsOptional() @IsString() @MaxLength(256) phantom_encryption_public_key?: string;
+  @IsOptional() @IsString() @MaxLength(128) errorCode?: string;
+  @IsOptional() @IsString() @MaxLength(512) errorMessage?: string;
 }
