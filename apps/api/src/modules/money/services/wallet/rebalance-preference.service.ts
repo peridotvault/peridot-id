@@ -47,17 +47,22 @@ export class RebalancePreferenceService {
     pid: string,
     input: { riskLevel?: number; targets?: unknown },
   ): Promise<RebalancePreferenceView> {
-    const existing = await this.prisma.rebalancePreference.findUnique({ where: { pid } });
     const riskLevel = input.riskLevel !== undefined
-      ? Math.min(10, Math.max(1, Math.round(input.riskLevel * 2) / 2))
-      : existing?.riskLevel ?? null;
-    const targets = input.targets !== undefined
-      ? sanitizeTargets(input.targets)
-      : existing ? sanitizeTargets(existing.targets) : {};
+      ? (() => {
+          if (!Number.isFinite(input.riskLevel)) throw new BadRequestException("riskLevel must be a number");
+          return Math.min(10, Math.max(1, Math.round(input.riskLevel * 2) / 2));
+        })()
+      : undefined;
+    const targets = input.targets !== undefined ? sanitizeTargets(input.targets) : undefined;
+    // Only write the fields this request carries: saving risk and targets in
+    // parallel must not overwrite each other with a stale read.
     const row = await this.prisma.rebalancePreference.upsert({
       where: { pid },
-      create: { pid, riskLevel, targets },
-      update: { riskLevel, targets },
+      create: { pid, riskLevel: riskLevel ?? null, targets: targets ?? {} },
+      update: {
+        ...(riskLevel !== undefined ? { riskLevel } : {}),
+        ...(targets !== undefined ? { targets } : {}),
+      },
     });
     return {
       riskLevel: row.riskLevel ?? null,

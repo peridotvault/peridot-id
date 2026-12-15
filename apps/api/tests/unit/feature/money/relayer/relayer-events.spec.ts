@@ -23,8 +23,8 @@ describe("relayer-events contract", () => {
     expect([...FEE_CHAINS]).toEqual(["solana", "stellar", "ethereum", "base", "bsc"]);
   });
 
-  it("covers the four sponsored entry points", () => {
-    expect([...SPONSORED_ENTRY_POINTS]).toEqual(["withdraw", "execute", "rotate", "activate"]);
+  it("covers the five sponsored entry points", () => {
+    expect([...SPONSORED_ENTRY_POINTS]).toEqual(["withdraw", "execute", "execute-batch", "rotate", "activate"]);
   });
 
   it("restricts rejection causes to the canonical six", () => {
