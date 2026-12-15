@@ -108,47 +108,64 @@ export class JupiterProvider {
   constructor(private readonly config: ConfigService) {}
 
   async build(request: JupiterBuildRequest): Promise<JupiterBuildResult> {
-    const now = Date.now();
-    if (now < this.retryAt) {
-      const secs = Math.max(1, Math.ceil((this.retryAt - now) / 1000));
-      throw new Error(`Swap provider rate-limited (${secs}s)`);
-    }
     const key = this.config.get<string>("JUPITER_API_KEY");
-    const params = new URLSearchParams({
+    const baseParams = new URLSearchParams({
       inputMint: request.inputMint,
       outputMint: request.outputMint,
       amount: request.amount,
       slippageBps: String(request.slippageBps),
       taker: request.taker,
-      // Keep routed instructions under the smart-account execute caps
-      // (64 metas per instruction, 8 calls): Jupiter falls back to a simpler
-      // route instead of returning a 71-account multi-hop instruction.
-      maxAccounts: "40",
     });
     if (request.platformFeeBps > 0 && request.feeAccount) {
-      params.set("feeAccount", request.feeAccount);
-      params.set("platformFeeBps", String(request.platformFeeBps));
+      baseParams.set("feeAccount", request.feeAccount);
+      baseParams.set("platformFeeBps", String(request.platformFeeBps));
     }
     const host = key ? "https://api.jup.ag" : "https://lite-api.jup.ag";
-    const res = await fetch(`${host}/swap/v2/build?${params}`, {
-      signal: AbortSignal.timeout(8000),
-      headers: { ...(key ? { "x-api-key": key } : {}), accept: "application/json" },
-    });
-    if (res.status === 429) {
-      const retryAfter = Number(res.headers.get("retry-after"));
-      const reset = Number(res.headers.get("x-ratelimit-reset"));
-      let seconds = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 0;
-      if (!seconds && Number.isFinite(reset) && reset > 0) {
-        const resetMs = reset > 1e12 ? reset : reset * 1000;
-        seconds = Math.max(1, Math.ceil((resetMs - Date.now()) / 1000));
+    let lastError: Error | null = null;
+    // Smart-account execute caps: 64 metas per call, 8 calls. Ask Jupiter for
+    // progressively simpler routes if a route exceeds them.
+    for (const maxAccounts of [40, 24]) {
+      const now = Date.now();
+      if (now < this.retryAt) {
+        const secs = Math.max(1, Math.ceil((this.retryAt - now) / 1000));
+        throw new Error(`Swap provider rate-limited (${secs}s)`);
       }
-      if (!seconds) seconds = 5;
-      seconds = Math.max(1, Math.min(60, Math.round(seconds)));
-      this.retryAt = Date.now() + seconds * 1000;
-      throw new Error(`Swap provider rate-limited (${seconds}s)`);
+      const params = new URLSearchParams(baseParams);
+      params.set("maxAccounts", String(maxAccounts));
+      let res: Response;
+      try {
+        res = await fetch(`${host}/swap/v2/build?${params}`, {
+          signal: AbortSignal.timeout(8000),
+          headers: { ...(key ? { "x-api-key": key } : {}), accept: "application/json" },
+        });
+      } catch (e) {
+        lastError = e instanceof Error ? e : new Error("Swap provider unavailable");
+        continue;
+      }
+      if (res.status === 429) {
+        const retryAfter = Number(res.headers.get("retry-after"));
+        const reset = Number(res.headers.get("x-ratelimit-reset"));
+        let seconds = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 0;
+        if (!seconds && Number.isFinite(reset) && reset > 0) {
+          const resetMs = reset > 1e12 ? reset : reset * 1000;
+          seconds = Math.max(1, Math.ceil((resetMs - Date.now()) / 1000));
+        }
+        if (!seconds) seconds = 5;
+        seconds = Math.max(1, Math.min(60, Math.round(seconds)));
+        this.retryAt = Date.now() + seconds * 1000;
+        throw new Error(`Swap provider rate-limited (${seconds}s)`);
+      }
+      if (!res.ok) {
+        lastError = new Error(`Swap provider HTTP ${res.status}`);
+        continue;
+      }
+      try {
+        return normalizeJupiterBuild(await res.json(), request);
+      } catch (e) {
+        lastError = e instanceof Error ? e : new Error("Invalid swap build");
+      }
     }
-    if (!res.ok) throw new Error(`Swap provider HTTP ${res.status}`);
-    return normalizeJupiterBuild(await res.json(), request);
+    throw lastError ?? new Error("Swap provider unavailable");
   }
 }
 

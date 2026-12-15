@@ -277,7 +277,7 @@ export function BuyDrawer({
         .catch((e) => {
           if (current !== gen.current) return;
           const message = e instanceof Error ? e.message : "Swap quote unavailable";
-          setError(/no swap route/i.test(message) ? "Maaf, token ini belum bisa di-trade." : message);
+          setError(/no swap route|unexpected error|swap quote unavailable/i.test(message) ? "Maaf, token ini belum bisa di-trade." : message);
           setQuoting(false);
         });
     }, 350);
