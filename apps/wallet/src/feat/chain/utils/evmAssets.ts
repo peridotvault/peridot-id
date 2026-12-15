@@ -191,7 +191,7 @@ async function nativeBalance(rpcUrl: string, address: string): Promise<string | 
 async function tokenBalances(reference: string, address: string): Promise<EvmTokenBalance[]> {
   const res = await fetch(
     `${API_BASE_URL}/v1/market/wallets/${encodeURIComponent(address)}/tokens?chain=${reference}`,
-    { signal: AbortSignal.timeout(12_000) },
+    { signal: AbortSignal.timeout(5_000) },
   );
   if (!res.ok) throw new Error(`Tokens HTTP ${res.status}`);
   const json = (await res.json()) as {

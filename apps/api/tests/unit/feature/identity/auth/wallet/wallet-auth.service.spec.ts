@@ -275,6 +275,7 @@ describe("link", () => {
       id: "cred-1", pid: "other@pid", provider: "solana", providerCode: "phantom", providerUserId: "SoLanaAddress",
     } as any);
     await expect(service.link("ch-1", "sig", "ifal@pid")).rejects.toBeInstanceOf(ConflictException);
+    expect(prisma.walletAuthChallenge.updateMany).not.toHaveBeenCalled();
   });
 
   it("moves a wallet from another PID when explicitly confirmed", async () => {

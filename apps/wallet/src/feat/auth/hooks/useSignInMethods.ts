@@ -269,7 +269,7 @@ export function useSignInMethods(
         running = false;
       }
     };
-    const interval = window.setInterval(() => void tick(), 1500);
+    const interval = window.setInterval(() => void tick(), 750);
     const onVisible = () => void tick();
     document.addEventListener("visibilitychange", onVisible);
     void tick();

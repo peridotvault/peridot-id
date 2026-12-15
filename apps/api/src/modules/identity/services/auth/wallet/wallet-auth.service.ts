@@ -199,7 +199,10 @@ export class WalletAuthService {
     pid: string,
     move = false,
   ): Promise<LinkedWalletView> {
-    const challenge = await this.consume(challengeId, signature, "link");
+    // Verify the proof first, but keep the challenge unconsumed until the
+    // conflict decision is known: a confirmed "move" can reuse the same
+    // signature instead of asking the wallet to sign twice.
+    const challenge = await this.verifyChallenge(challengeId, signature, "link");
     if (challenge.pid !== pid) throw new UnauthorizedException("This challenge belongs to another session");
 
     const existing = await this.prisma.identityCredential.findUnique({
@@ -210,33 +213,30 @@ export class WalletAuthService {
         },
       },
     });
+    if (existing && existing.pid !== pid && !move) {
+      throw new ConflictException("This wallet is already linked to another PeridotID");
+    }
+    await this.markConsumed(challenge.id);
+
     if (existing) {
-      if (existing.pid === pid) {
-        const row = await this.prisma.identityCredential.update({
-          where: { id: existing.id },
-          data: { lastLoginAt: new Date(), ...(challenge.providerCode ? { providerCode: challenge.providerCode } : {}) },
-        });
-        return toLinkedView(row);
-      }
-      if (!move) {
-        throw new ConflictException("This wallet is already linked to another PeridotID");
-      }
-      // The caller has an active session on `pid` AND signed a link challenge
-      // with this wallet, so both sides proved control. Move the credential;
-      // nothing else on the source identity is merged or deleted.
       const row = await this.prisma.identityCredential.update({
         where: { id: existing.id },
         data: {
-          pid,
+          ...(existing.pid !== pid ? { pid } : {}),
           lastLoginAt: new Date(),
           ...(challenge.providerCode ? { providerCode: challenge.providerCode } : {}),
         },
       });
-      await this.security.log(pid, "wallet.linked", {
-        namespace: challenge.namespace,
-        address: challenge.address,
-        movedFrom: existing.pid,
-      });
+      if (existing.pid !== pid) {
+        // The caller has an active session on `pid` AND signed a link challenge
+        // with this wallet, so both sides proved control. Move the credential;
+        // nothing else on the source identity is merged or deleted.
+        await this.security.log(pid, "wallet.linked", {
+          namespace: challenge.namespace,
+          address: challenge.address,
+          movedFrom: existing.pid,
+        });
+      }
       return toLinkedView(row);
     }
 
@@ -321,7 +321,7 @@ export class WalletAuthService {
    * conditional UPDATE, so of two concurrent verifies of the same challenge
    * exactly one wins (`count === 1`); the loser sees "already used".
    */
-  private async consume(challengeId: string, signature: string, action: "login" | "link") {
+  private async verifyChallenge(challengeId: string, signature: string, action: "login" | "link") {
     const challenge = await this.prisma.walletAuthChallenge.findUnique({ where: { id: challengeId } });
     if (!challenge || challenge.action !== action) {
       throw new BadRequestException("Unknown challenge — request a new one");
@@ -336,12 +336,20 @@ export class WalletAuthService {
       signature,
     });
     if (!ok) throw new UnauthorizedException("Signature does not prove this address");
+    return challenge;
+  }
 
+  private async markConsumed(id: string): Promise<void> {
     const consumed = await this.prisma.walletAuthChallenge.updateMany({
-      where: { id: challenge.id, consumedAt: null, expiresAt: { gt: new Date() } },
+      where: { id, consumedAt: null, expiresAt: { gt: new Date() } },
       data: { consumedAt: new Date() },
     });
     if (consumed.count !== 1) throw new BadRequestException("Challenge expired or already used — request a new one");
+  }
+
+  private async consume(challengeId: string, signature: string, action: "login" | "link") {
+    const challenge = await this.verifyChallenge(challengeId, signature, action);
+    await this.markConsumed(challenge.id);
     return challenge;
   }
 }
