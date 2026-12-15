@@ -67,6 +67,10 @@ services:
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET}
       JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET}
       EMAIL_OTP_PEPPER: ${EMAIL_OTP_PEPPER:-}
+      # Required for encrypting stored app/provider secrets (enc:v1 envelope).
+      PID_SECRETS_ENC_KEY: ${PID_SECRETS_ENC_KEY:-}
+      # Optional pepper for hashed app client secrets.
+      PID_APP_SECRET_PEPPER: ${PID_APP_SECRET_PEPPER:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET}
       API_URL: ${API_URL:-}
@@ -102,6 +106,13 @@ services:
       # Additive CORS escape hatch (one-off edges; never required per env).
       CORS_ORIGINS: ${CORS_ORIGINS:-}
       CLIENT_REDIRECT_ALLOWLIST: ${CLIENT_REDIRECT_ALLOWLIST}
+      # MCP server OAuth (empty = built-in ChatGPT/Claude public clients).
+      MCP_OAUTH_CLIENTS: ${MCP_OAUTH_CLIENTS:-}
+      MCP_RESOURCE_URL: ${MCP_RESOURCE_URL:-}
+      MCP_ACCESS_TTL: ${MCP_ACCESS_TTL:-10m}
+      MCP_REFRESH_TTL: ${MCP_REFRESH_TTL:-30d}
+      MCP_CONSENT_TTL: ${MCP_CONSENT_TTL:-10m}
+      MCP_CODE_TTL: ${MCP_CODE_TTL:-60s}
       # WebAuthn RP ID derives from the wallet host by default (generic —
       # no per-env pin). Pin explicitly only for passkey continuity when
       # rotating domains with existing credentials.
