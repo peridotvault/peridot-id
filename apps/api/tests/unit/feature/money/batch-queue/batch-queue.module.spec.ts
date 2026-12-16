@@ -20,6 +20,12 @@ describe("BatchQueueModule wiring (ANT-766 blocker)", () => {
     const moduleRef = await Test.createTestingModule({
       imports: [ThrottlerModule.forRoot([{ name: "default", ttl: 60000, limit: 100 }]), BatchQueueModule],
     })
+      .overrideProvider(PrismaService)
+      .useValue({
+        queuedBatch: {},
+        $connect: jest.fn(async () => {}),
+        $disconnect: jest.fn(async () => {}),
+      })
       .overrideProvider(ChainRegistryService)
       .useValue({ selectionFromReferenceOrThrow: jest.fn() })
       .overrideProvider(FeePolicyService)
@@ -30,7 +36,6 @@ describe("BatchQueueModule wiring (ANT-766 blocker)", () => {
       .overrideProvider(SecurityEventService)
       .useValue({ log: jest.fn() })
       .useMocker((token) => {
-        if (token === PrismaService) return { queuedBatch: {} };
         if (token === ConfigService) return { get: jest.fn() };
         if (token === TokenRegistryService) return {};
         if (token === WasabiStorageService) return {};
