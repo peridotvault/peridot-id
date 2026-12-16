@@ -429,13 +429,14 @@ function useHomeData(peridot: PeridotClient) {
       }
       // POST /v1/account is the per-chain row setup; a chain registered in the
       // dashboard after provisioning only gets its row through it.
+      // Smart-account setup is one provider, not a gate: a backend failure
+      // here must not block Home — linked wallets still render below.
       const acc = await cachedRead("wallet.me", { ttlMs: 10_000, tier: "device", staleOnError: true }, () => ensureChainRows(peridot));
       if (!active()) return;
-      if ("statusCode" in acc) {
-        const detail = Array.isArray(acc.message) ? acc.message.join(" ") : acc.message;
-        throw new Error(`Failed to create account (${acc.statusCode}${detail ? `: ${detail}` : ""})`);
-      }
-      const seenRows = filterChainAccountsForNetwork(acc as ChainAccount[], getNetworkMode());
+      const seenRows = filterChainAccountsForNetwork(
+        Array.isArray(acc) ? (acc as ChainAccount[]) : [],
+        getNetworkMode(),
+      );
       const selectedRows = filterChainAccountsForSelection(seenRows, sel);
       setEmptySelection(
         sel.mode === "custom" && !selectedRows.some((c) => c.accountType === "smart_account"),

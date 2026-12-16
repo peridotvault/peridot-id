@@ -448,24 +448,22 @@ export class PeridotWallet {
    * on-chain truth for balance reads — NOT a re-derivation, which can drift if the program
    * id changed after the account was created.
    */
-  private async smartAccountAddress(): Promise<string> {
-    const rows = await this.chains();
+  private async smartAccountAddress(): Promise<string | null> {
+    const rows = await this.chains().catch(() => []);
     const smart = rows.find((c) => c.chainNamespace === "solana" && c.accountType === "smart_account");
-    if (!smart) throw new Error("Smart account not created");
-    return smart.address;
+    return smart?.address ?? null;
   }
 
   /**
    * The EVM counterfactual address for a chain (e.g. `"97"`, `"10143"`,
    * `"421614"`), as stored by the API. Same funding-before-deploy shape as Solana.
    */
-  async evmSmartAccountAddress(chainReference: string): Promise<string> {
-    const rows = await this.chains();
+  async evmSmartAccountAddress(chainReference: string): Promise<string | null> {
+    const rows = await this.chains().catch(() => []);
     const evm = rows.find(
       (c) => c.chainNamespace === "eip155" && c.chainReference === chainReference && c.accountType === "smart_account",
     );
-    if (!evm) throw new Error(`EVM smart account not created for chain ${chainReference}`);
-    return evm.address;
+    return evm?.address ?? null;
   }
 
   private async authorityCompressed(): Promise<Uint8Array> {
@@ -808,12 +806,14 @@ export class PeridotWallet {
   }
 
   async getBalance(): Promise<number> {
-    return (await this.solana()).getBalanceOf(await this.smartAccountAddress());
+    const address = await this.smartAccountAddress();
+    return address ? (await this.solana()).getBalanceOf(address) : 0;
   }
 
   /** SPL token balances held by the smart account (with their account/ATA addresses). */
   async tokens(): Promise<TokenBalance[]> {
-    return (await this.solana()).getTokenBalancesOf(await this.smartAccountAddress());
+    const address = await this.smartAccountAddress();
+    return address ? (await this.solana()).getTokenBalancesOf(address) : [];
   }
 
   /**
@@ -868,7 +868,7 @@ export class PeridotWallet {
     const adapter = await this.solana();
     const address = await this.smartAccountAddress();
     const [balances, registry] = await Promise.all([
-      adapter.getTokenBalancesOf(address),
+      address ? adapter.getTokenBalancesOf(address) : Promise.resolve([] as TokenBalance[]),
       this.tokensRegistry(),
     ]);
     const byMint = new Map(registry.map((r) => [r.mint, r]));
@@ -900,7 +900,8 @@ export class PeridotWallet {
 
   /** Heuristic NFT inventory (SPL 0-decimal ×1; misses Token-2022/cNFTs — no DAS). */
   async nfts(): Promise<NftItem[]> {
-    return (await this.solana()).getNftsOf(await this.smartAccountAddress());
+    const address = await this.smartAccountAddress();
+    return address ? (await this.solana()).getNftsOf(address) : [];
   }
 
   /**
@@ -1048,9 +1049,12 @@ export class PeridotWallet {
    */
   private historyFlights = new Map<string, Promise<WalletTransaction[]>>();
   private historyReads = new Map<string, { at: number; rows: WalletTransaction[] }>();
-  private async historyScope(): Promise<{ account: string; scope: string }> {
-    const account = await this.smartAccountAddress();
-    return { account, scope: `v3:${this.api.networkMode?.() ?? "mainnet"}:solana:${account}` };
+  private async historyScope(): Promise<{ account: string; linked: string[]; scope: string }> {
+    const smart = await this.smartAccountAddress();
+    const linked = await this.linkedSolanaAddresses();
+    const owners = [...new Set([...(smart ? [smart] : []), ...linked])];
+    const scope = `v3:${this.api.networkMode?.() ?? "mainnet"}:solana:${smart ?? (owners.join(",") || "none")}`;
+    return { account: smart ?? "", linked, scope };
   }
   async cachedHistory(): Promise<WalletTransaction[]> {
     const epoch = cacheGeneration();
@@ -1061,13 +1065,13 @@ export class PeridotWallet {
   }
   async history(limit = 30, options: { force?: boolean } = {}): Promise<WalletTransaction[]> {
     const epoch = cacheGeneration();
-    const { account, scope } = await this.historyScope();
+    const { account, linked, scope } = await this.historyScope();
     const key = `${epoch}:${scope}`;
     const hit = this.historyReads.get(key);
     if (!options.force && hit && Date.now() - hit.at < 10_000) return hit.rows;
     const pending = this.historyFlights.get(key);
     if (pending) return pending;
-    const task = this.syncHistory(account, scope, Math.min(100, Math.max(1, Math.floor(limit))), epoch).catch(async (error) => {
+    const task = this.syncHistory(account, linked, scope, Math.min(100, Math.max(1, Math.floor(limit))), epoch).catch(async (error) => {
       if (epoch !== cacheGeneration()) throw error;
       return (await this.historyStore.get(scope)) ?? [];
     }).then((rows) => {
@@ -1094,17 +1098,18 @@ export class PeridotWallet {
       return [];
     }
   }
-  private async syncHistory(account: string, scope: string, limit: number, epoch: number): Promise<WalletTransaction[]> {
+  private async syncHistory(account: string, linked: string[], scope: string, limit: number, epoch: number): Promise<WalletTransaction[]> {
     const cached = (await this.historyStore.get(scope)) ?? [];
+    // Every wallet the identity connected, not just its smart account: a buy
+    // on a Phantom address still belongs to the same person's history.
+    const owners = [...new Set([...(account ? [account] : []), ...linked.filter((a) => a !== account)])];
+    if (owners.length === 0) return cached;
     const state: HistorySyncState = (await this.historyStore.getSync?.(scope)) ?? { watchers: {} };
     const next = structuredClone(state);
     const adapter = await this.solana();
-    const tokens = await this.tokens().catch(() => []);
-    // Every wallet the identity connected, not just its smart account: a buy
-    // on a Phantom address still belongs to the same person's history.
-    const owners = [account, ...(await this.linkedSolanaAddresses()).filter((a) => a !== account)];
+    const tokens = account ? await this.tokens().catch(() => []) : [];
     // Linked wallets' token accounts, so their SPL activity is watched too.
-    const linkedTokens = await parallel(owners.slice(1), 2, async (owner) => {
+    const linkedTokens = await parallel(owners.filter((a) => a !== account), 2, async (owner) => {
       try {
         return (await adapter.getTokenBalancesOf(owner)).map((t) => t.account);
       } catch {

@@ -56,6 +56,16 @@ test("history deduplicates concurrent reads, scopes network, and retains older r
   assert.equal(calls, 1); assert.equal(a.length, 82); assert.equal(b.length, 82);
   assert.equal((await wallet("testnet", storage).w.cachedHistory()).length, 0);
 });
+test("no smart account: reads linked-wallet history and never throws", async () => {
+  clearCache();
+  const { w } = wallet("mainnet", new Map(), [{ namespace: "solana", address: "phantom" }]);
+  w.smartAccountAddress = async () => null;
+  const watched = [];
+  w.solana = async () => ({ getHistory: async (address) => { watched.push(address); return []; }, parseTransaction: async () => null, getTokenBalancesOf: async () => [] });
+  assert.deepEqual(await w.cachedHistory(), []);
+  assert.deepEqual(await w.history(), []);
+  assert.deepEqual(watched, ["phantom"]);
+});
 test("failed parsing does not advance sync cursor", async () => {
   clearCache();
   const { w, sync } = wallet();

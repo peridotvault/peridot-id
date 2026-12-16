@@ -39,19 +39,10 @@ async function runOne(peridot: PeridotClient, key: StepKey): Promise<void> {
     }
     return;
   }
-  const acc = await ensureChainRows(peridot);
-  if (typeof acc === "object" && acc !== null && "statusCode" in acc) {
-    const message = (acc as { message?: string | string[] }).message;
-    throw new Error((Array.isArray(message) ? message.join(" ") : message) || "Could not set up the wallet — try again.");
-  }
-  if (
-    Array.isArray(acc) &&
-    !acc.some((row: { accountType?: string; chainNamespace?: string }) =>
-      row.accountType === "smart_account" && row.chainNamespace === "solana",
-    )
-  ) {
-    throw new Error("Wallet account was not created — tap Retry to try again.");
-  }
+  // Smart-account provisioning is best-effort (one provider, never a gate):
+  // a backend failure must not trap the user — linked wallets work without it,
+  // and the next login/bootstrap retries the row setup.
+  await ensureChainRows(peridot).catch(() => undefined);
 }
 
 function glyph(status: StepStatus): string {
@@ -75,9 +66,8 @@ function stepStatusLabel(status: StepStatus): string {
 /**
  * Post-auth provisioning stepper (login + PID-claim funnel).
  * Runs identity → passkey → wallet with visible progress; every step is
- * idempotent and failures show an inline Retry. There is no skip: an OAuth or
- * wallet login has no signing authority until a passkey exists, so the screen
- * leaves only when every step succeeded.
+ * idempotent and failures show an inline Retry. The wallet (smart-account row)
+ * step is best-effort: it never blocks moving on to the wallet app.
  */
 export function Provisioning({ onContinue }: { onContinue: () => void }) {
   const { peridot } = usePeridot();

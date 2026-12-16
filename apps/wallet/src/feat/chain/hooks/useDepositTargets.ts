@@ -66,7 +66,10 @@ export function useDepositTargets(peridot: PeridotClient) {
       if ("statusCode" in acc) {
         const e = acc as ApiError;
         setAccounts([]);
-        setError(Array.isArray(e.message) ? e.message.join(" ") : e.message);
+        // Smart-account setup failure is not fatal when linked wallets exist.
+        if (!Array.isArray(linked) || linked.length === 0) {
+          setError(Array.isArray(e.message) ? e.message.join(" ") : e.message);
+        }
         return;
       }
       const seen = filterChainAccountsForNetwork(acc as ChainAccount[], getNetworkMode());

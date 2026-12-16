@@ -14,5 +14,11 @@ export async function ensureChainRows(peridot: PeridotClient): Promise<ChainAcco
   } catch {
     /* write failed — fall through to the read */
   }
-  return peridot.wallet.me();
+  // Best-effort: a smart-account backend failure is never fatal for the wallet
+  // (linked providers keep working); callers treat [] as "no rows yet".
+  try {
+    return await peridot.wallet.me();
+  } catch {
+    return [];
+  }
 }
