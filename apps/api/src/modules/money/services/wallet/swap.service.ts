@@ -45,6 +45,8 @@ export interface SwapQuoteView {
 @Injectable()
 export class SwapService {
   private quotes = new Map<string, { pid: string; callsHash: string; expiresAt: number; lookupTables: string[] }>();
+  /** Fee ATAs already confirmed on chain, keyed by cluster reference + ATA address. */
+  private feeAccounts = new Set<string>();
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
@@ -73,6 +75,22 @@ export class SwapService {
 
   private hashCalls(calls: unknown): string {
     return createHash("sha256").update(JSON.stringify(calls)).digest("hex");
+  }
+
+  /** CreateIdempotent ATA for the fee account, paid by the swapper (one-time rent). */
+  private feeAtaSetupCall(payer: string, feeAccount: string, owner: string, mint: string): SwapQuoteView["calls"][number] {
+    return {
+      target: "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+      metas: [
+        { address: payer, writable: true, signer: true },
+        { address: feeAccount, writable: true, signer: false },
+        { address: owner, writable: false, signer: false },
+        { address: mint, writable: false, signer: false },
+        { address: "11111111111111111111111111111111", writable: false, signer: false },
+        { address: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", writable: false, signer: false },
+      ],
+      data: Buffer.from([1]).toString("base64url"),
+    };
   }
 
   async quote(pid: string, input: SwapQuoteInput, selection?: SolanaSelection, owner?: string): Promise<SwapQuoteView> {
@@ -136,6 +154,25 @@ export class SwapService {
         ...(feeAccount ? { feeAccount } : {}),
         platformFeeBps: feeBps,
       });
+      if (feeAccount && feeMint) {
+        const feeKey = `${solChain.reference}:${feeAccount}`;
+        let exists = this.feeAccounts.has(feeKey);
+        if (!exists) {
+          try {
+            const { PublicKey, SolanaRpc } = this.pidSolana;
+            const rpcUrl = await this.chains.solanaRpcUrl(selection);
+            exists = (await new SolanaRpc(rpcUrl).getAccountInfo(new PublicKey(feeAccount))) !== null;
+            if (exists) this.feeAccounts.add(feeKey);
+          } catch {
+            // RPC unavailable: fall through to the idempotent create in the swap tx.
+          }
+        }
+        if (!exists) {
+          const metas = built.calls.reduce((n, c) => n + c.metas.length, 0);
+          if (built.calls.length >= 8 || metas + 6 > 128) throw new Error("Swap needs too many instructions");
+          built = { ...built, calls: [this.feeAtaSetupCall(taker, feeAccount, treasury, feeMint), ...built.calls] };
+        }
+      }
     } catch (e) {
       const message = e instanceof Error ? e.message : "";
       if (/rate-limited/i.test(message)) {

@@ -5,11 +5,18 @@ jest.mock("../../../../../src/shared/solana-relay", () => ({
   relayerKeypair: () => ({ publicKey: { toBase58: () => "11111111111111111111111111111111" } }),
 }));
 
+const mockSolanaState = { feeAta: null as unknown };
+
 jest.mock("@peridotvault/pid-solana", () => ({
   PublicKey: class PublicKey {
     constructor(readonly value: string) {}
   },
   deriveAssociatedTokenAddress: async () => ({ toBase58: () => "FeeAta1111111111111111111111111111111111111" }),
+  SolanaRpc: class SolanaRpc {
+    async getAccountInfo() {
+      return mockSolanaState.feeAta;
+    }
+  },
 }));
 
 const SOL = "So11111111111111111111111111111111111111112";
@@ -25,7 +32,10 @@ function setup({ linked = true } = {}) {
     chainAccount: { findFirst: jest.fn(async () => ({ address: SMART, status: "active" })) },
   };
   const config = { get: () => undefined, getOrThrow: () => "" };
-  const chains = { solanaChain: jest.fn(async () => ({ reference: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d" })) };
+  const chains = {
+    solanaChain: jest.fn(async () => ({ reference: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d" })),
+    solanaRpcUrl: jest.fn(async () => "http://localhost:8899"),
+  };
   const jupiter = {
     build: jest.fn(async (req: { inputMint: string; outputMint: string }) => ({
       inputMint: req.inputMint,
@@ -44,6 +54,40 @@ function setup({ linked = true } = {}) {
 }
 
 describe("SwapService external wallet quotes", () => {
+  beforeEach(() => {
+    mockSolanaState.feeAta = null;
+  });
+
+  it("prepends an idempotent fee ATA create paid by the taker when the fee ATA is missing", async () => {
+    const { service } = setup();
+    const quote = await service.quote(
+      "pid_01HASH",
+      { inputMint: SOL, outputMint: USDC, amount: "1000000" },
+      undefined,
+      OWNER,
+    );
+    expect(quote.calls).toHaveLength(2);
+    expect(quote.calls[0].target).toBe("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
+    expect(quote.calls[0].data).toBe("AQ");
+    expect(quote.calls[0].metas[0]).toEqual({ address: OWNER, writable: true, signer: true });
+    expect(quote.calls[0].metas[1]).toEqual({ address: "FeeAta1111111111111111111111111111111111111", writable: true, signer: false });
+    expect(quote.calls[0].metas[3]).toEqual({ address: USDC, writable: false, signer: false });
+    expect(quote.calls[1].target).toBe(JUP);
+  });
+
+  it("skips the fee ATA create once the fee ATA exists", async () => {
+    mockSolanaState.feeAta = { data: Buffer.alloc(0) };
+    const { service } = setup();
+    const quote = await service.quote(
+      "pid_01HASH",
+      { inputMint: SOL, outputMint: USDC, amount: "1000000" },
+      undefined,
+      OWNER,
+    );
+    expect(quote.calls).toHaveLength(1);
+    expect(quote.calls[0].target).toBe(JUP);
+  });
+
   it("uses the linked owner as taker and does not store the quote for execute-batch replay", async () => {
     const { service, jupiter } = setup();
     const quote = await service.quote(
