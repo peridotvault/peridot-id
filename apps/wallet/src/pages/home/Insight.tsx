@@ -20,7 +20,7 @@ import { Chart, FORECAST_COLOR } from "../../shared/components/ui/Sparkline";
 import { buildHistorySeries, getPriceHistoryDays, type HistoryLeg, type HistoryPoint } from "../../shared/data/market";
 import { formatAmountInput, parseAmountInput } from "../../shared/data/numberInput";
 import { readPref, writePref } from "../../shared/data/db";
-import { historyAsset, type Coin, type InsightSnapshot } from "../../feat/chain/utils/coins";
+import { contractOf, historyAsset, SOL_COIN_KEY, type Coin, type InsightSnapshot } from "../../feat/chain/utils/coins";
 import { useClassificationCatalog } from "../../feat/chain/hooks/useClassificationCatalog";
 import { CoinIcon } from "../../feat/chain/components/CoinHoldings";
 import { BuyDrawer, type SwapDrawerToken } from "../../feat/chain/components/BuyDrawer";
@@ -61,6 +61,18 @@ const DEFAULT_LEVEL = 6;
 const PROFILE_ICONS = { conservative: Rabbit, balanced: Bird, aggressive: Cat } as const;
 const DAY_MS = 86_400_000;
 const EMPTY_COINS: Coin[] = [];
+
+/** Target values are asset keys; legacy saved values used tickers. */
+function normalizeTargetKey(candidates: RebalanceMove["buyCandidates"], value: string): string {
+  return candidates.find((candidate) => candidate.key === value)?.key
+    ?? candidates.find((candidate) => candidate.symbol.toUpperCase() === value.toUpperCase())?.key
+    ?? value;
+}
+
+function mintOfCoinKey(key: string): string | null {
+  if (key === SOL_COIN_KEY) return SOL_MINT;
+  return contractOf(key);
+}
 
 const pct = (share: number) => `${formatFixed(share * 100, 1)}%`;
 
@@ -547,21 +559,24 @@ export function Insight({
     }
     return map;
   }, [rebalancePlan.moves]);
-  const targetSymbolsFor = (bucket: Bucket): string[] => {
+  const targetKeysFor = (bucket: Bucket): string[] => {
     const chosen = bucketTargets[bucket];
-    if (chosen && chosen.length > 0) return chosen;
-    return [...new Set(rebalancePlan.moves.filter((m) => m.toBucket === bucket).map((m) => m.buy.symbol))];
+    const candidates = candidatesByBucket.get(bucket) ?? [];
+    if (chosen && chosen.length > 0) {
+      return [...new Set(chosen.map((value) => normalizeTargetKey(candidates, value)))];
+    }
+    return [...new Set(rebalancePlan.moves.filter((m) => m.toBucket === bucket).map((m) => m.buy.key))];
   };
   const rebalanceMoves = useMemo<RebalanceMove[]>(() => {
     const out: RebalanceMove[] = [];
     for (const move of rebalancePlan.moves) {
       const chosen = bucketTargets[move.toBucket];
-      const symbols = chosen && chosen.length > 0
-        ? chosen
-        : [...new Set(rebalancePlan.moves.filter((m) => m.toBucket === move.toBucket).map((m) => m.buy.symbol))];
-      const candidates = symbols.map((symbol) =>
-        move.buyCandidates.find((candidate) => candidate.symbol === symbol)
-        ?? (move.buy.symbol === symbol ? move.buy : null));
+      const keys = chosen && chosen.length > 0
+        ? chosen.map((value) => normalizeTargetKey(move.buyCandidates, value))
+        : [...new Set(rebalancePlan.moves.filter((m) => m.toBucket === move.toBucket).map((m) => m.buy.key))];
+      const candidates = keys.map((key) =>
+        move.buyCandidates.find((candidate) => candidate.key === key)
+        ?? (move.buy.key === key ? move.buy : null));
       const buys = candidates.filter((candidate): candidate is RebalanceMove["buy"] => candidate !== null && candidate !== undefined);
       const list = buys.length > 0 ? buys : [move.buy];
       if (list.length === 1) {
@@ -572,7 +587,7 @@ export function Insight({
       list.forEach((buy, index) => {
         out.push({
           ...move,
-          id: `${move.id}:${buy.symbol}:${index}`,
+          id: `${move.id}:${buy.key}:${index}`,
           buy,
           notionalUsd: part,
           sellAmount: part / move.sell.priceUsd,
@@ -610,7 +625,6 @@ export function Insight({
     for (const move of rebalanceMoves) {
       const key = move.buy.key;
       if (!key.startsWith("cg:")) continue;
-      if (swapTokenChoices.some((token) => token.symbol.toUpperCase() === move.buy.symbol.toUpperCase())) continue;
       if (key in resolvedBuyTokens || requestedBuyTokenRef.current.has(key)) continue;
       pending.set(key, key.slice(3));
     }
@@ -627,10 +641,10 @@ export function Insight({
         if (!move) return [key, null] as const;
         return [key, {
           mint,
-          symbol: move.buy.symbol.toUpperCase(),
-          name: move.buy.name,
+          symbol: (detail.symbol || move.buy.symbol).toUpperCase(),
+          name: detail.name || move.buy.name,
           decimals: detail.decimals,
-          image: move.buy.imageUrl ?? undefined,
+          image: move.buy.imageUrl ?? detail.image ?? undefined,
           priceUsd: typeof detail.priceUsd === "number" ? detail.priceUsd : null,
         }] as const;
       } catch {
@@ -652,15 +666,23 @@ export function Insight({
     }
     return list;
   }, [swapTokenChoices, resolvedBuyTokens]);
+  const tokenForBuy = (move: RebalanceMove): SwapDrawerToken | null => {
+    const resolved = resolvedBuyTokens[move.buy.key];
+    if (resolved) return resolved;
+    const mint = mintOfCoinKey(move.buy.key);
+    if (!mint) return null;
+    return swapTokenChoices.find((token) => token.mint === mint) ?? null;
+  };
   const tradeableByMove = useMemo(() => {
     const map = new Map<string, { sell: SwapDrawerToken; buy: SwapDrawerToken }>();
     for (const move of rebalanceMoves) {
-      const sell = allSwapChoices.find((token) => token.symbol.toUpperCase() === move.sell.symbol.toUpperCase());
-      const buy = allSwapChoices.find((token) => token.symbol.toUpperCase() === move.buy.symbol.toUpperCase());
+      const sellMint = mintOfCoinKey(move.sell.coinKey);
+      const sell = sellMint ? swapTokenChoices.find((token) => token.mint === sellMint) : null;
+      const buy = tokenForBuy(move);
       if (sell && buy && sell.mint !== buy.mint) map.set(move.id, { sell, buy });
     }
     return map;
-  }, [rebalanceMoves, allSwapChoices]);
+  }, [rebalanceMoves, swapTokenChoices, resolvedBuyTokens]);
   const moveAmountText = (move: RebalanceMove) => {
     const value = Math.min(move.sell.units, move.sellAmount);
     if (!(value > 0)) return "0";
@@ -669,24 +691,24 @@ export function Insight({
     const fixed = value.toFixed(places).replace(/\.?0+$/, "") || "0";
     return formatAmountInput(fixed, move.sell.decimals);
   };
-  const removeTarget = (bucket: Bucket, symbol: string) => {
-    const base = targetSymbolsFor(bucket);
+  const removeTarget = (bucket: Bucket, key: string) => {
+    const base = targetKeysFor(bucket);
     if (base.length <= 1) return;
-    const nextList = base.filter((current) => current !== symbol);
+    const nextList = base.filter((current) => current !== key);
     const next = { ...bucketTargets, [bucket]: nextList };
     setBucketTargets(next);
     void writePref("pid:rebalance:targets", next);
     saveTargets(next);
   };
-  const applyTarget = (symbol: string) => {
+  const applyTarget = (key: string) => {
     if (!picker) return;
     const bucket = picker.bucket;
-    const base = targetSymbolsFor(bucket);
+    const base = targetKeysFor(bucket);
     const nextList = picker.index === null
-      ? [...new Set([...base, symbol])]
-      : base.map((current, index) => (index === picker.index ? symbol : current))
+      ? [...new Set([...base, key])]
+      : base.map((current, index) => (index === picker.index ? key : current))
           .filter((current, index, all) => all.indexOf(current) === index);
-    const next = { ...bucketTargets, [bucket]: nextList.length > 0 ? nextList : [symbol] };
+    const next = { ...bucketTargets, [bucket]: nextList.length > 0 ? nextList : [key] };
     setBucketTargets(next);
     void writePref("pid:rebalance:targets", next);
     saveTargets(next);
@@ -786,11 +808,11 @@ export function Insight({
     bucket,
     moves: rebalanceMoves.filter((move) => move.toBucket === bucket),
   })).filter((group) => group.moves.length > 0);
-  const candidateFor = (bucket: Bucket, symbol: string) =>
-    candidatesByBucket.get(bucket)?.find((candidate) => candidate.symbol === symbol)
-    ?? rebalanceMoves.find((move) => move.toBucket === bucket && move.buy.symbol === symbol)?.buy
+  const candidateFor = (bucket: Bucket, key: string) =>
+    candidatesByBucket.get(bucket)?.find((candidate) => candidate.key === key)
+    ?? rebalanceMoves.find((move) => move.toBucket === bucket && move.buy.key === key)?.buy
     ?? null;
-  const pickerSelected = picker && picker.index !== null ? targetSymbolsFor(picker.bucket)[picker.index] ?? null : null;
+  const pickerSelected = picker && picker.index !== null ? targetKeysFor(picker.bucket)[picker.index] ?? null : null;
   const pickerOptions = picker
     ? pickerCandidates.filter((candidate) => {
         if (pickerClass !== "all" && candidate.classKey !== pickerClass) return false;
@@ -801,9 +823,7 @@ export function Insight({
       }).slice(0, pickerQuery.trim() ? 40 : 15)
     : [];
 
-  const drawerBuyChoice = swapDrawerMove
-    ? allSwapChoices.find((token) => token.symbol.toUpperCase() === swapDrawerMove.buy.symbol.toUpperCase())
-    : undefined;
+  const drawerBuyChoice = swapDrawerMove ? tokenForBuy(swapDrawerMove) : null;
   const drawerBuyPrice = drawerBuyChoice?.priceUsd ?? null;
   const drawerAmount = swapDrawerMove && drawerBuyPrice && drawerBuyPrice > 0 && drawerBuyChoice
     ? (() => {
@@ -1048,8 +1068,8 @@ export function Insight({
                 pickerOptions.map((candidate) => (
                   <ListRow
                     key={candidate.key}
-                    onPress={() => applyTarget(candidate.symbol)}
-                    accessibilityLabel={`Use ${candidate.symbol}`}
+                    onPress={() => applyTarget(candidate.key)}
+                    accessibilityLabel={`Use ${candidate.symbol} ${candidate.name}`}
                   >
                     <CoinIcon symbol={candidate.symbol} image={candidate.imageUrl ?? undefined} className="bg-black" />
                     <span className="flex min-w-0 flex-1 flex-col">
@@ -1062,7 +1082,7 @@ export function Insight({
                         {candidate.classKey ? ` · ${ASSET_STANDARDS[candidate.classKey].label}` : ""}
                       </span>
                     </span>
-                    {candidate.symbol === pickerSelected && (
+                    {candidate.key === pickerSelected && (
                       <Check size={16} className="shrink-0 text-accent" aria-hidden />
                     )}
                   </ListRow>
@@ -1076,19 +1096,19 @@ export function Insight({
               <p className="px-6 text-sm text-muted-foreground">On target.</p>
             ) : (
               moveGroups.map(({ bucket }) => {
-                const symbols = targetSymbolsFor(bucket);
+                const keys = targetKeysFor(bucket);
                 return (
                   <div key={bucket} className="flex flex-col">
                     <h3 className="px-6 pb-1 text-xs font-medium text-muted-foreground">{bucket}</h3>
-                    {symbols.map((symbol, index) => {
-                      const token = candidateFor(bucket, symbol);
+                    {keys.map((key, index) => {
+                      const token = candidateFor(bucket, key);
                       if (!token) return null;
                       return (
-                        <div key={symbol} className="flex items-center gap-2 px-6 py-2">
-                          {symbols.length > 1 && (
+                        <div key={key} className="flex items-center gap-2 px-6 py-2">
+                          {keys.length > 1 && (
                             <Pressable
-                              onPress={() => removeTarget(bucket, symbol)}
-                              accessibilityLabel={`Remove ${symbol}`}
+                              onPress={() => removeTarget(bucket, key)}
+                              accessibilityLabel={`Remove ${token.symbol}`}
                             >
                               <span className="flex h-9 w-9 items-center justify-center rounded-md text-danger hover:bg-danger/10">
                                 <X size={16} aria-hidden />
@@ -1101,7 +1121,7 @@ export function Insight({
                               setPickerClass("all");
                               setPicker({ bucket, index });
                             }}
-                            accessibilityLabel={`Change ${symbol}`}
+                            accessibilityLabel={`Change ${token.symbol}`}
                             style={{ flexDirection: "row" }}
                             className="flex min-w-0 flex-1 items-center gap-3 rounded-md hover:bg-hover"
                           >
@@ -1151,8 +1171,7 @@ export function Insight({
         outputPriceUsd={drawerBuyPrice}
         mode="swap"
         outputChoices={allSwapChoices}
-        initialPaySymbol={swapDrawerMove?.sell.symbol}
-        initialBuySymbol={swapDrawerMove?.buy.symbol}
+        initialPayMint={swapDrawerMove ? mintOfCoinKey(swapDrawerMove.sell.coinKey) : null}
         initialAmount={drawerAmount}
       />
 

@@ -63,6 +63,17 @@ describe("rebalance plan", () => {
     assert.ok(plan.moves.some((m) => m.toBucket === "Stocks"));
   });
 
+  it("keeps same-ticker assets distinct by stable key", () => {
+    const dupCatalog = [
+      { key: "cg:sp500-xstock", symbol: "SPYX", name: "SP500 xStock", classification: "etf", rank: 259 },
+      { key: "cg:ishares-sp500", symbol: "SPYX", name: "iShares Core S&P 500 ETF", classification: "etf", rank: 328 },
+    ];
+    const candidates = bucketCandidates({ bucket: "Equity ETFs", coins: [], catalog: dupCatalog, profile: "balanced" });
+    assert.equal(candidates.length, 2);
+    assert.deepEqual(candidates.map((c) => c.key).sort(), ["cg:ishares-sp500", "cg:sp500-xstock"]);
+    assert.equal(candidates[0].key, "cg:sp500-xstock");
+  });
+
   it("returns no moves when already on target", () => {
     const coins = [
       coin("USDC", "250000000", 6, 1, 3e10),

@@ -45,5 +45,9 @@ export async function requestSwapQuote(
     const msg = data.message ?? "Swap quote unavailable";
     throw new Error(Array.isArray(msg) ? msg.join(" ") : msg);
   }
-  return res.data;
+  const quote = res.data as SwapQuote;
+  if (quote.inputMint !== input.inputMint || quote.outputMint !== input.outputMint) {
+    throw new Error("Swap quote mint mismatch — refresh and try again");
+  }
+  return quote;
 }

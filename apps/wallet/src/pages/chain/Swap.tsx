@@ -31,8 +31,9 @@ import {
   type SwapToken,
 } from "../../feat/chain/utils/swapTokens";
 import { buildSendProviders, type SendProvider } from "../../feat/chain/utils/sendProviders";
-import { swapWithPhantom } from "../../feat/chain/utils/externalSend";
-import type { InsightSnapshot } from "../../feat/chain/utils/coins";
+import { swapWithPhantom, waitForSignature } from "../../feat/chain/utils/externalSend";
+import { notifyWalletMutated } from "../../shared/data/walletRefresh";
+import { shortMint, type InsightSnapshot } from "../../feat/chain/utils/coins";
 
 const NO_SOLANA_ACCOUNT = "You don't have a Solana account to swap from.";
 const PERCENT_STEPS = [25, 50, 75] as const;
@@ -107,16 +108,16 @@ function SummaryRow({ label, value }: { label: string; value: string }) {
 export function Swap({
   onDone,
   snapshot,
-  initialSellSymbol,
-  initialBuySymbol,
+  initialSellMint,
+  initialBuyMint,
   initialAmount,
 }: {
   onDone: () => void;
   /** Home's loaded portfolio — the same rows the wallet paints. */
   snapshot: InsightSnapshot | null;
-  /** Optional preselected pair (rebalance rows): symbols, case-insensitive. */
-  initialSellSymbol?: string | null;
-  initialBuySymbol?: string | null;
+  /** Optional preselected pair (rebalance rows): exact SPL mints. */
+  initialSellMint?: string | null;
+  initialBuyMint?: string | null;
   /** Optional grouped sell amount (human units), e.g. from a rebalance move. */
   initialAmount?: string | null;
 }) {
@@ -198,7 +199,6 @@ export function Swap({
   const [quoting, setQuoting] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<string | null>(null);
   const [picker, setPicker] = useState<"sell" | "buy" | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -234,22 +234,22 @@ export function Swap({
   const appliedInitial = useRef(false);
   useEffect(() => {
     if (appliedInitial.current) return;
-    if (!initialSellSymbol && !initialBuySymbol) {
+    if (!initialSellMint && !initialBuyMint) {
       appliedInitial.current = true;
       return;
     }
-    const sellToken = initialSellSymbol
-      ? sellOptions.find((t) => t.symbol.toUpperCase() === initialSellSymbol.toUpperCase() && hasPositiveBalance(t))
+    const sellToken = initialSellMint
+      ? sellOptions.find((t) => t.mint === initialSellMint && hasPositiveBalance(t))
       : null;
-    const buyToken = initialBuySymbol
-      ? buyOptions.find((t) => t.symbol.toUpperCase() === initialBuySymbol.toUpperCase())
+    const buyToken = initialBuyMint
+      ? buyOptions.find((t) => t.mint === initialBuyMint)
       : null;
     if (sellToken) setSellMint(sellToken.mint);
     if (buyToken) setBuyMint(buyToken.mint);
     if (initialAmount && sellToken) setAmount(initialAmount);
-    if ((initialSellSymbol && !sellToken) || (initialBuySymbol && !buyToken)) return;
+    if ((initialSellMint && !sellToken) || (initialBuyMint && !buyToken)) return;
     appliedInitial.current = true;
-  }, [initialSellSymbol, initialBuySymbol, initialAmount, sellOptions, buyOptions]);
+  }, [initialSellMint, initialBuyMint, initialAmount, sellOptions, buyOptions]);
 
   const pickerOptions = picker === "sell" ? sellOptions : buyOptions;
   // One merged list: held/registry tokens first, then CoinGecko's top Solana
@@ -271,8 +271,8 @@ export function Swap({
       symbol.toLowerCase().includes(q) ||
       name.toLowerCase().includes(q) ||
       (mint?.toLowerCase().includes(q) ?? false);
-    const baseMints = new Set(pickerOptions.map((t) => t.mint));
-    const seenSymbols = new Set<string>();
+    const seenMints = new Set(pickerOptions.map((t) => t.mint));
+    const seenMarketIds = new Set(marketTokens.map((m) => m.id));
     const rows: Row[] = [];
     for (const t of pickerOptions) {
       if (!matches(t.symbol, t.name, t.mint)) continue;
@@ -285,39 +285,34 @@ export function Swap({
         balance: t.balance,
         token: t,
       });
-      seenSymbols.add(t.symbol.toUpperCase());
     }
     let added = 0;
     for (const m of marketTokens) {
-      if (baseMints.has(m.mint)) continue;
+      if (seenMints.has(m.mint)) continue;
       if (!matches(m.symbol, m.name, m.mint)) continue;
-      const sym = m.symbol.toUpperCase();
-      if (seenSymbols.has(sym)) continue;
       rows.push({
         key: `m:${m.mint}`,
         id: m.id,
-        symbol: sym,
+        symbol: m.symbol.toUpperCase(),
         name: m.name,
         image: m.image ?? undefined,
         market: m,
       });
-      seenSymbols.add(sym);
+      seenMints.add(m.mint);
       added++;
       if (added >= (q ? 30 : 60)) break;
     }
     for (const a of marketResults) {
-      const sym = a.symbol.toUpperCase();
-      if (seenSymbols.has(sym)) continue;
-      if (!q) break;
+      if (!q || seenMarketIds.has(a.id)) continue;
       rows.push({
         key: `s:${a.id}`,
         id: a.id,
-        symbol: sym,
+        symbol: a.symbol.toUpperCase(),
         name: a.name,
         image: a.image ?? undefined,
         market: a,
       });
-      seenSymbols.add(sym);
+      seenMarketIds.add(a.id);
     }
     return rows;
   }, [pickerOptions, marketTokens, marketResults, query]);
@@ -522,14 +517,24 @@ export function Swap({
       if (provider.kind === "solana" && provider.address) {
         const rpcUrl = solanaRpcUrl();
         if (!rpcUrl) throw new Error("Solana RPC is unavailable.");
-        await swapWithPhantom({ rpcUrl, from: provider.address, calls: quote.calls, lookupTables: quote.lookupTables });
-        setResult("Swap submitted");
+        const address = provider.address;
+        const signature = await swapWithPhantom({ rpcUrl, from: address, calls: quote.calls, lookupTables: quote.lookupTables });
+        notifyWalletMutated([address]);
+        setQuote(null);
+        setAmount("");
+        onDone();
+        toast.success("Swap submitted", { description: `Receiving ${buy.symbol}` });
+        void waitForSignature(rpcUrl, signature).then((ok) => {
+          if (ok) notifyWalletMutated([address]);
+        });
       } else {
         const res = await peridot.wallet.executeBatch({ calls: quote.calls, quoteId: quote.quoteId });
-        setResult(res.status === "confirmed" ? "Swap confirmed" : "Swap submitted");
+        notifyWalletMutated([]);
+        setQuote(null);
+        setAmount("");
+        onDone();
+        toast.success(res.status === "confirmed" ? "Swap confirmed" : "Swap submitted");
       }
-      setQuote(null);
-      setAmount("");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Swap failed");
     } finally {
@@ -558,15 +563,7 @@ export function Swap({
 
       <Section>
         <SectionHead className="flex flex-col gap-2 pb-6">
-          {result ? (
-            <Card className="flex flex-col gap-3 rounded-xl p-4">
-              <p role="status" className="font-sans text-sm text-foreground">
-                {result}
-              </p>
-              <UIButton title="Done" variant="primary" className="min-h-12 rounded-xl" onPress={onDone} />
-            </Card>
-          ) : (
-            <>
+          <>
               <Card className="relative flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
                 <span className="font-sans text-sm font-medium text-muted-foreground">Sell</span>
                 <div className="flex items-center gap-3">
@@ -724,8 +721,7 @@ export function Swap({
                   onPress={() => void confirm()}
                 />
               </div>
-            </>
-          )}
+          </>
         </SectionHead>
       </Section>
 
@@ -760,7 +756,9 @@ export function Swap({
                 <CoinIcon symbol={row.symbol} image={row.image} />
                 <div className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate font-sans text-sm font-medium text-foreground">{row.symbol}</span>
-                  <span className="truncate font-sans text-xs text-muted-foreground">{row.name}</span>
+                  <span className="truncate font-sans text-xs text-muted-foreground">
+                    {row.name}{(row.token?.mint ?? row.market?.mint) ? ` · ${shortMint(row.token?.mint ?? row.market?.mint ?? "")}` : ""}
+                  </span>
                 </div>
                 {row.market && resolvingId === row.market.id ? (
                   <LoaderCircle size={16} aria-hidden="true" className="animate-spin text-muted-foreground" />

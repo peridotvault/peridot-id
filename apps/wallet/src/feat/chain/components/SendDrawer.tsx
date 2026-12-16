@@ -40,6 +40,7 @@ import {
 import { useQuoteCountdown } from "../hooks/useQuoteCountdown";
 import { play, startLoop, stopLoop } from "../../../shared/sfx/player";
 import { toast } from "../../../shared/components/ui/Toast";
+import { notifyWalletMutated } from "../../../shared/data/walletRefresh";
 import { StackedLogo } from "./CoinHoldings";
 import { usePeridot } from "../../../shared/app/AppContext";
 import type { SendProvider, SendToken } from "../utils/sendProviders";
@@ -236,7 +237,11 @@ export function SendDrawer({
     setFiatView(false);
     setFiatText("");
     clearReview();
-    if (receipt) onResult?.(receipt);
+    if (receipt) {
+      const from = providerRef.current;
+      notifyWalletMutated(from?.kind === "solana" && from.address ? [from.address] : []);
+      onResult?.(receipt);
+    }
     if (receipt && policyNotice) toast.info(policyNotice);
     setPolicyNotice(null);
   };

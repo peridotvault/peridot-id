@@ -44,6 +44,7 @@ import { exploreCoinFromDetail } from "../../feat/explore/utils/coin";
 import { walletBrandIcon, walletBrandLabel } from "../../shared/data/walletBrand";
 import { AssetSection } from "../../feat/chain/components/AssetSection";
 import { getAssetSource, subscribeAssetSource } from "../../shared/data/assetSource";
+import { subscribeWalletRefresh } from "../../shared/data/walletRefresh";
 import {
   estimateHistory,
   getTokenMarket,
@@ -149,9 +150,17 @@ function seedHoldings(): AssetHolding[] {
 async function readWalletAssets(
   peridot: PeridotClient,
   address: string,
-): Promise<{ balance: number; tokens: TokenBalance[] } | null> {
-  const read = await cachedRead(`wallet.assets:${address}`, { ttlMs: 10_000, tier: "device", staleOnError: true }, () =>
-    peridot.wallet.solanaAssetsOf(address),
+): Promise<{ balance: number; tokens: TokenBalance[]; tokensIncomplete?: boolean } | null> {
+  const read = await cachedRead(
+    `wallet.assets:${address}`,
+    {
+      ttlMs: 10_000,
+      tier: "device",
+      staleOnError: true,
+      // A partial read (RPC blocked token discovery) must not stick in cache.
+      shouldCache: (value) => !(value && typeof value === "object" && (value as { tokensIncomplete?: boolean }).tokensIncomplete === true),
+    },
+    () => peridot.wallet.solanaAssetsOf(address),
   ).catch(() => null);
   return read && typeof read === "object" && "balance" in read ? read : null;
 }
@@ -702,6 +711,14 @@ function useHomeData(peridot: PeridotClient) {
   useEffect(() => {
     return subscribeAssetSource(() => {
       load();
+    });
+  }, [load]);
+
+  // A swap/send just changed on-chain balances: caches were already dropped by
+  // the mutating screen, so this load is a real refetch.
+  useEffect(() => {
+    return subscribeWalletRefresh(() => {
+      void load();
     });
   }, [load]);
 

@@ -44,6 +44,17 @@ export class WalletController {
     return this.walletService.getMe(user.pid);
   }
 
+  /** SOL + SPL holdings of a linked external Solana wallet (server-side RPC read). */
+  @Get("solana-assets")
+  @Throttle({ default: { limit: 120, ttl: 60000 } })
+  @UseGuards(JwtAuthGuard)
+  solanaAssets(
+    @Query("address") address?: string,
+    @Query(CHAIN_REFERENCE_QUERY) chainRef?: string,
+  ) {
+    return this.walletService.solanaAssets(address ?? "", chainRef);
+  }
+
   @Post()
   @HttpCode(HttpStatus.OK)
   @Throttle({ default: { limit: 10, ttl: 60000 } })

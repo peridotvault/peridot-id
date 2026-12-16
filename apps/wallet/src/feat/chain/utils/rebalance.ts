@@ -132,26 +132,21 @@ export function bucketCandidates(input: {
 }): RebalanceToken[] {
   const { bucket, coins, catalog, profile } = input;
   const out = new Map<string, RebalanceToken>();
-  const heldBest = new Map<string, { token: RebalanceSellToken; value: number }>();
+  // Identity is coin.key / asset.key, never the ticker: tokenized S&P 500
+  // assets include several different tokens sharing SPY-like symbols.
   for (const coin of coins) {
     const value = usdValue(coin);
     if (value === null || bucketOf(coin) !== bucket) continue;
-    const symbol = coin.symbol.toUpperCase();
     const token = heldToken(coin, bucket, value);
     if (token.classKey === null) continue;
-    const previous = heldBest.get(symbol);
-    if (!previous || value > previous.value) heldBest.set(symbol, { token, value });
-  }
-  for (const [symbol, { token }] of heldBest) {
-    out.set(symbol, { ...token, key: `coin:${symbol}` });
+    out.set(coin.key, token);
   }
   for (const asset of catalog) {
     if (!asset.classification || BUCKET_BY_STANDARD[asset.classification] !== bucket) continue;
-    const symbol = asset.symbol.toUpperCase();
-    if (out.has(symbol)) continue;
+    if (out.has(asset.key)) continue;
     const token: RebalanceToken = {
       key: asset.key,
-      symbol,
+      symbol: asset.symbol.toUpperCase(),
       name: asset.name,
       bucket,
       classKey: asset.classification,
@@ -160,7 +155,7 @@ export function bucketCandidates(input: {
       marketCapUsd: asset.marketCapUsd ?? null,
       imageUrl: asset.imageUrl ?? null,
     };
-    out.set(symbol, token);
+    out.set(asset.key, token);
   }
   const tokens = [...out.values()].sort((a, b) => candidateRank(a, profile) - candidateRank(b, profile));
   if (tokens.length === 0) {
@@ -264,7 +259,7 @@ export function buildRebalancePlan(input: {
         const notionalUsd = Math.min(available, remainingExcess, destination.deficitUsd);
         const sell = heldToken(row.coin, fromBucket, row.value);
         moves.push({
-          id: `${fromBucket}>${destination.bucket}:${sell.symbol}:${buy.symbol}:${moves.length}`,
+          id: `${fromBucket}>${destination.bucket}:${sell.coinKey}:${buy.key}:${moves.length}`,
           fromBucket,
           toBucket: destination.bucket,
           sell,

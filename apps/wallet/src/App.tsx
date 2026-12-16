@@ -275,7 +275,7 @@ export default function App() {
   // base (epoch) so data is exactly as fresh as the old replace-navigation.
   const [stack, setStack] = useState<Screen[]>([]);
   const [epoch, setEpoch] = useState(0);
-  const [swapIntent, setSwapIntent] = useState<{ sell?: string; buy?: string; amount?: string } | null>(null);
+  const [swapIntent, setSwapIntent] = useState<{ sellMint?: string; buyMint?: string; amount?: string } | null>(null);
   const push = useCallback((s: Screen) => setStack((prev) => [...prev, s]), []);
   const pop = useCallback(() => {
     setStack((prev) => prev.slice(0, -1));
@@ -283,7 +283,7 @@ export default function App() {
   }, []);
   // Swap can receive a pair from Insight's rebalance rows; Home/header opens
   // the plain flow and clears any stale intent.
-  const openSwap = useCallback((intent?: { sell?: string; buy?: string; amount?: string }) => {
+  const openSwap = useCallback((intent?: { sellMint?: string; buyMint?: string; amount?: string }) => {
     setSwapIntent(intent ?? null);
     push("swap");
   }, [push]);
@@ -413,8 +413,8 @@ export default function App() {
           <Swap
             onDone={() => { setSwapIntent(null); pop(); }}
             snapshot={insightSnapshot}
-            initialSellSymbol={swapIntent?.sell}
-            initialBuySymbol={swapIntent?.buy}
+            initialSellMint={swapIntent?.sellMint}
+            initialBuyMint={swapIntent?.buyMint}
             initialAmount={swapIntent?.amount}
           />
         );

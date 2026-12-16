@@ -1,7 +1,18 @@
-import { NotFoundException } from "@nestjs/common";
+import { BadRequestException, NotFoundException, ServiceUnavailableException } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { WalletService } from "../../../../../src/modules/money/services/wallet/wallet.service";
 import { minimalChainsStub } from "../../../../fixtures/factories";
+
+const mockRpc = {
+  getBalance: jest.fn(),
+  getTokenAccountsByOwner: jest.fn(),
+};
+jest.mock("@peridotvault/pid-solana", () => ({
+  PublicKey: class PublicKey {
+    constructor(readonly value: string) {}
+  },
+  SolanaRpc: jest.fn().mockImplementation(() => mockRpc),
+}));
 
 
 const LINKED = "linked_address";
@@ -123,5 +134,56 @@ describe("WalletService", () => {
 
     expect(wallet.address).toBe("addr-1");
     expect(prisma.chainAccount.create).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("WalletService.solanaAssets", () => {
+  const ADDRESS = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin";
+  const TOKEN = { mint: "Mint1111111111111111111111111111111111111111", amount: "5", decimals: 6, account: "Ata1111111111111111111111111111111111111111" };
+
+  beforeEach(() => {
+    mockRpc.getBalance.mockReset();
+    mockRpc.getTokenAccountsByOwner.mockReset();
+    const { SolanaRpc } = require("@peridotvault/pid-solana");
+    (SolanaRpc as jest.Mock).mockClear();
+  });
+
+  it("reads balance + SPL tokens through the server RPC list for a selected chain", async () => {
+    const { service, chains } = setup();
+    (chains.solanaChains as jest.Mock).mockResolvedValue([
+      { reference: "mainnet-ref", rpcUrls: ["https://rpc.one", "https://rpc.two"] },
+      { reference: "devnet-ref", rpcUrls: ["https://devnet.rpc"] },
+    ]);
+    mockRpc.getBalance.mockResolvedValue(12345);
+    mockRpc.getTokenAccountsByOwner.mockResolvedValue([TOKEN]);
+
+    const assets = await service.solanaAssets(ADDRESS, "mainnet-ref");
+
+    expect(assets).toEqual({ balance: 12345, tokens: [TOKEN] });
+    const { SolanaRpc } = require("@peridotvault/pid-solana");
+    expect(SolanaRpc).toHaveBeenCalledWith(["https://rpc.one", "https://rpc.two"]);
+  });
+
+  it("returns a partial result with tokensIncomplete when token discovery fails", async () => {
+    const { service, chains } = setup();
+    (chains.solanaChains as jest.Mock).mockResolvedValue([{ reference: "mainnet-ref", rpcUrls: ["https://rpc.one"] }]);
+    mockRpc.getBalance.mockResolvedValue(99);
+    mockRpc.getTokenAccountsByOwner.mockRejectedValue(new Error("Request blocked"));
+
+    await expect(service.solanaAssets(ADDRESS, "mainnet-ref")).resolves.toEqual({
+      balance: 99,
+      tokens: [],
+      tokensIncomplete: true,
+    });
+  });
+
+  it("fails closed on invalid address, unknown chain reference, and total RPC failure", async () => {
+    const { service, chains } = setup();
+    await expect(service.solanaAssets("bad-address")).rejects.toBeInstanceOf(BadRequestException);
+    (chains.solanaChains as jest.Mock).mockResolvedValue([{ reference: "mainnet-ref", rpcUrls: ["https://rpc.one"] }]);
+    await expect(service.solanaAssets(ADDRESS, "missing-ref")).rejects.toBeInstanceOf(BadRequestException);
+    mockRpc.getBalance.mockRejectedValue(new Error("rpc down"));
+    mockRpc.getTokenAccountsByOwner.mockRejectedValue(new Error("rpc down"));
+    await expect(service.solanaAssets(ADDRESS, "mainnet-ref")).rejects.toBeInstanceOf(ServiceUnavailableException);
   });
 });

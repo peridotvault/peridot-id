@@ -12,7 +12,9 @@ import { SOL_COIN_KEY, shortMint, type Coin, type InsightSnapshot } from "../uti
 import { buildSendProviders, type SendProvider } from "../utils/sendProviders";
 import { StackedLogo, CoinIcon } from "./CoinHoldings";
 import { ProviderTabs } from "./ProviderTabs";
-import { swapWithPhantom } from "../utils/externalSend";
+import { swapWithPhantom, waitForSignature } from "../utils/externalSend";
+import { toast } from "../../../shared/components/ui/Toast";
+import { notifyWalletMutated } from "../../../shared/data/walletRefresh";
 import { getCachedChains } from "../../../shared/data/selectedChains";
 import { getNetworkMode } from "../../../shared/data/networkMode";
 import { formatAmount, getCurrency, getRates, type Currency, type Rates } from "../../../shared/data/currency";
@@ -103,8 +105,7 @@ export function BuyDrawer({
   outputPriceUsd,
   mode = "buy",
   outputChoices,
-  initialPaySymbol,
-  initialBuySymbol,
+  initialPayMint,
   initialAmount,
 }: {
   visible: boolean;
@@ -119,16 +120,15 @@ export function BuyDrawer({
   /** Swap mode: selectable receive tokens (held/common Solana tokens). */
   mode?: "buy" | "swap";
   outputChoices?: SwapDrawerToken[];
-  initialPaySymbol?: string | null;
-  initialBuySymbol?: string | null;
+  /** Exact source mint to preselect (never a ticker lookup). */
+  initialPayMint?: string | null;
   initialAmount?: string | null;
 }) {
   const { peridot } = usePeridot();
-  const [chosenOutputMint, setChosenOutputMint] = useState(outputMint);
-  const chosenOutput = outputChoices?.find((token) => token.mint === chosenOutputMint)
-    ?? outputChoices?.find((token) => token.symbol.toUpperCase() === (initialBuySymbol ?? "").toUpperCase())
-    ?? outputChoices?.[0];
-  const outMint = chosenOutput?.mint ?? outputMint;
+  // The parent owns the receive token identity: only metadata for this exact
+  // mint is used; a ticker collision can never substitute another asset.
+  const chosenOutput = outputMint ? outputChoices?.find((token) => token.mint === outputMint) : undefined;
+  const outMint = outputMint;
   const outSymbol = chosenOutput?.symbol ?? outputSymbol;
   const outName = chosenOutput?.name ?? outputName;
   const outDecimals = chosenOutput?.decimals ?? outputDecimals;
@@ -148,7 +148,6 @@ export function BuyDrawer({
   const [reviewing, setReviewing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<string | null>(null);
   const gen = useRef(0);
 
   const cachedCoins = useMemo(() => heldCoins.length > 0 ? heldCoins : peekCached<InsightSnapshot>("insight.snapshot")?.coins ?? [], [heldCoins]);
@@ -211,14 +210,6 @@ export function BuyDrawer({
     return () => { alive = false; };
   }, [peridot, visible]);
 
-  useEffect(() => {
-    if (!visible) return;
-    const match = outputChoices?.find((token) => token.symbol.toUpperCase() === (initialBuySymbol ?? "").toUpperCase())
-      ?? outputChoices?.find((token) => token.mint === outputMint)
-      ?? outputChoices?.[0];
-    if (match) setChosenOutputMint(match.mint);
-  }, [visible, initialBuySymbol, outputChoices, outputMint]);
-
   const appliedInitial = useRef(false);
   useEffect(() => {
     if (!visible) {
@@ -226,14 +217,14 @@ export function BuyDrawer({
       return;
     }
     if (appliedInitial.current || !pay) return;
-    const match = initialPaySymbol
-      ? options.find((o) => o.symbol.toUpperCase() === initialPaySymbol.toUpperCase())
+    const match = initialPayMint
+      ? options.find((o) => o.mint === initialPayMint)
       : null;
-    if (initialPaySymbol && !match) return;
+    if (initialPayMint && !match) return;
     if (match) setPayMint(match.mint);
     if (initialAmount) setBuyAmount(initialAmount);
     appliedInitial.current = true;
-  }, [visible, initialPaySymbol, initialAmount, options, pay]);
+  }, [visible, initialPayMint, initialAmount, options, pay]);
 
   useEffect(() => {
     if (!visible) {
@@ -242,7 +233,6 @@ export function BuyDrawer({
       setFiatView(false);
       setQuote(null);
       setError(null);
-      setResult(null);
       setReviewing(false);
     }
   }, [visible]);
@@ -252,7 +242,6 @@ export function BuyDrawer({
     setQuote(null);
     setReviewing(false);
     setError(null);
-    setResult(null);
     if (!visible || !pay || !payBase || !outMint) { setQuoting(false); return; }
     let baseBig: bigint;
     let quoteBase: string;
@@ -295,11 +284,20 @@ export function BuyDrawer({
       if (provider?.kind === "solana" && provider.address) {
         const rpcUrl = solanaRpcUrl();
         if (!rpcUrl) throw new Error("Solana RPC is unavailable.");
-        await swapWithPhantom({ rpcUrl, from: provider.address, calls: quote.calls, lookupTables: quote.lookupTables });
-        setResult("Swap submitted");
+        const address = provider.address;
+        const signature = await swapWithPhantom({ rpcUrl, from: address, calls: quote.calls, lookupTables: quote.lookupTables });
+        notifyWalletMutated([address]);
+        onClose();
+        toast.success("Swap submitted", { description: `Receiving ${outSymbol} in ${provider.label}` });
+        // Refresh once more after the external wallet transaction confirms.
+        void waitForSignature(rpcUrl, signature).then((ok) => {
+          if (ok) notifyWalletMutated([address]);
+        });
       } else {
         const res = await peridot.wallet.executeBatch({ calls: quote.calls, quoteId: quote.quoteId });
-        setResult(res.status === "confirmed" ? "Swap confirmed" : "Swap submitted");
+        notifyWalletMutated([]);
+        onClose();
+        toast.success(res.status === "confirmed" ? "Swap confirmed" : "Swap submitted");
       }
       setQuote(null);
       setReviewing(false);
@@ -310,7 +308,7 @@ export function BuyDrawer({
     }
   };
 
-  const footer = !outMint || result ? undefined : reviewing ? (
+  const footer = !outMint ? undefined : reviewing ? (
     <div className="flex flex-col gap-2">
       <UIButton title={busy ? (provider?.kind === "solana" ? "Waiting for wallet…" : "Waiting for passkey…") : mode === "swap" ? "Approve & swap" : "Approve & buy"} variant="primary" disabled={busy} onPress={() => void confirm()} />
       <UIButton title="Cancel" onPress={() => setReviewing(false)} disabled={busy} />
@@ -328,17 +326,13 @@ export function BuyDrawer({
     <BottomSheet visible={visible} title={mode === "swap" ? "Swap" : `Buy ${outName}`} onClose={onClose} closeDisabled={busy} footer={visible ? footer : undefined}>
       {!outMint ? (
         <p className="font-sans text-sm text-muted-foreground">Buy is not available for this token on Solana yet.</p>
-      ) : result ? (
-        <div className="flex flex-col gap-3">
-          <p role="status" className="font-sans text-sm text-foreground">{result}</p>
-          <UIButton title="Done" onPress={onClose} />
-        </div>
       ) : reviewing && quote && pay ? (
         <>
           <h2 id="buy-review" tabIndex={-1} className="text-xl font-semibold text-foreground">Review purchase</h2>
           <p className="text-xs text-muted-foreground">
             Buy {displayUnits(quote.outAmount, outDecimals)} {outSymbol} with {payHuman ? `${displayUnits(humanForUnits(payHuman, pay.decimals), 0)} ${pay.symbol}` : pay.symbol}. Nothing is signed until you approve below.
           </p>
+          <p className="break-all font-sans text-[11px] text-muted-foreground">Receive token: {outName} ({outSymbol}) · {outMint}</p>
           <div className="flex flex-col gap-2 rounded-xl border border-border bg-elevated p-4">
             <div className="flex items-baseline justify-between gap-3">
               <span className="font-sans text-sm text-muted-foreground">Receive</span>

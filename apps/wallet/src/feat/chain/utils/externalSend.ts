@@ -126,6 +126,34 @@ export async function swapWithPhantom(input: {
   return base58(signature);
 }
 
+/** Poll an external-wallet signature until confirmed/finalized (best effort). */
+export async function waitForSignature(rpcUrl: string | string[], signature: string, timeoutMs = 20_000): Promise<boolean> {
+  const urls = Array.isArray(rpcUrl) ? rpcUrl : [rpcUrl];
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    for (const url of urls) {
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getSignatureStatuses", params: [[signature]] }),
+          signal: AbortSignal.timeout(4000),
+        });
+        if (!res.ok) continue;
+        const json = (await res.json()) as { result?: { value?: ({ err?: unknown; confirmationStatus?: string } | null)[] } };
+        const status = json.result?.value?.[0];
+        if (!status) continue;
+        if (status.err) return false;
+        if (status.confirmationStatus === "confirmed" || status.confirmationStatus === "finalized") return true;
+      } catch {
+        /* try the next endpoint */
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  return false;
+}
+
 const chainHex = (reference: string) => `0x${Number(reference).toString(16)}`;
 
 /** ERC-20 `transfer(address,uint256)` calldata. */

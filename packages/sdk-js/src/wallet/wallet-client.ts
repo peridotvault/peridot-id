@@ -820,18 +820,27 @@ export class PeridotWallet {
    * Read-only assets of any Solana address — the linked external wallets the
    * Home source picker shows next to the smart account. Never signs.
    *
-   * shortcut: SPL discovery fails open to [] because keyless public mainnet
-   * RPCs (publicnode) answer `getTokenAccountsByOwner` with "Request blocked";
-   * the SOL balance still loads. Point the registry row at a keyed endpoint
-   * (Helius/QuickNode/Alchemy) to get mainnet token rows.
+   * Reads go through the API so the server's registry RPC list (with server-
+   * reachable failover) answers `getTokenAccountsByOwner`; browser-facing
+   * public RPCs reject that method on mainnet.
    */
-  async solanaAssetsOf(address: string): Promise<{ balance: number; tokens: TokenBalance[] }> {
-    const solana = await this.solanaReads();
-    const [balance, tokens] = await Promise.all([
-      solana.getBalanceOf(address),
-      solana.getTokenBalancesOf(address).catch(() => [] as TokenBalance[]),
-    ]);
-    return { balance, tokens };
+  async solanaAssetsOf(address: string): Promise<{ balance: number; tokens: TokenBalance[]; tokensIncomplete?: boolean }> {
+    const reference = await this.selectedSolanaReference();
+    const params = new URLSearchParams({ address });
+    if (reference) params.set("chainReference", reference);
+    const res = await this.api.get<{ balance: number; tokens: TokenBalance[]; tokensIncomplete?: boolean }>(
+      `/v1/wallet/solana-assets?${params.toString()}`,
+    );
+    if (!res.ok || isApiError(res.data)) throw new Error("Solana assets unavailable");
+    const data = res.data as { balance?: unknown; tokens?: unknown; tokensIncomplete?: unknown };
+    if (typeof data.balance !== "number" || !Array.isArray(data.tokens)) {
+      throw new Error("Invalid Solana assets response");
+    }
+    return {
+      balance: data.balance,
+      tokens: data.tokens as TokenBalance[],
+      ...(data.tokensIncomplete === true ? { tokensIncomplete: true } : {}),
+    };
   }
 
   /**
