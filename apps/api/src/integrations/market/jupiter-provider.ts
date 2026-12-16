@@ -102,12 +102,46 @@ export function normalizeJupiterBuild(raw: any, request: JupiterBuildRequest): J
   };
 }
 
+const BUILD_CACHE_MS = 8_000;
+const BUILD_CACHE_MAX = 200;
+
 @Injectable()
 export class JupiterProvider {
   private retryAt = 0;
+  private readonly cache = new Map<string, { at: number; value: JupiterBuildResult }>();
+  private readonly inflight = new Map<string, Promise<JupiterBuildResult>>();
   constructor(private readonly config: ConfigService) {}
 
   async build(request: JupiterBuildRequest): Promise<JupiterBuildResult> {
+    const key = JSON.stringify([
+      request.inputMint,
+      request.outputMint,
+      request.amount,
+      request.slippageBps,
+      request.taker,
+      request.feeAccount ?? "",
+      request.platformFeeBps,
+    ]);
+    const hit = this.cache.get(key);
+    if (hit && Date.now() - hit.at < BUILD_CACHE_MS) return hit.value;
+    const pending = this.inflight.get(key);
+    if (pending) return pending;
+    const task = this.buildUncached(request)
+      .then((value) => {
+        const now = Date.now();
+        this.cache.set(key, { at: now, value });
+        if (this.cache.size > BUILD_CACHE_MAX) {
+          for (const [k, v] of this.cache) if (now - v.at >= BUILD_CACHE_MS) this.cache.delete(k);
+          while (this.cache.size > BUILD_CACHE_MAX) this.cache.delete(this.cache.keys().next().value as string);
+        }
+        return value;
+      })
+      .finally(() => this.inflight.delete(key));
+    this.inflight.set(key, task);
+    return task;
+  }
+
+  private async buildUncached(request: JupiterBuildRequest): Promise<JupiterBuildResult> {
     const key = this.config.get<string>("JUPITER_API_KEY");
     const baseParams = new URLSearchParams({
       inputMint: request.inputMint,

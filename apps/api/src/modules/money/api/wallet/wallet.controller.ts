@@ -135,7 +135,9 @@ export class WalletController {
     @Headers(CHAIN_REFERENCE_HEADER) chainRefHeader?: string,
     @Query(CHAIN_REFERENCE_QUERY) chainRefQuery?: string | string[],
   ) {
-    if (dto.quoteId) this.swapService.verifyQuote(user.pid, dto.quoteId, dto.calls);
+    const lookupTables = dto.quoteId
+      ? this.swapService.verifyQuote(user.pid, dto.quoteId, dto.calls)
+      : undefined;
     return this.sponsoredWithdrawService.executeBatch(
       user.pid,
       {
@@ -148,6 +150,7 @@ export class WalletController {
         assertion: dto.assertion as never,
       },
       await this.selection(chainRefHeader, chainRefQuery),
+      lookupTables,
     );
   }
 

@@ -99,3 +99,21 @@ test('rate limit cooldown follows the reset header and reports it', async () => 
     global.fetch = original;
   }
 });
+
+test('caches identical build requests briefly so the free rate limit is not burned', async () => {
+  const original = global.fetch;
+  let calls = 0;
+  global.fetch = jest.fn(async () => {
+    calls += 1;
+    return { ok: true, status: 200, headers: new Headers(), json: async () => raw };
+  }) as any;
+  try {
+    const provider = new JupiterProvider({ get: () => undefined } as any);
+    const req = { inputMint: MINT, outputMint: OUT, amount: '1000000', slippageBps: 100, taker: TAKER, feeAccount: FEE, platformFeeBps: 50 };
+    await Promise.all([provider.build(req), provider.build(req)]);
+    await provider.build(req);
+    expect(calls).toBe(1);
+  } finally {
+    global.fetch = original;
+  }
+});

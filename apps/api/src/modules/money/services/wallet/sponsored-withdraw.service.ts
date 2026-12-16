@@ -1987,6 +1987,7 @@ export class SponsoredWithdrawService {
       assertion: { id: string; signature: string; authenticatorData: string; clientDataJSON: string };
     },
     selection?: SolanaSelection,
+    lookupTables?: string[],
   ): Promise<SponsoredWithdrawResult> {
     const adapter = await this.adapter(selection);
     const { chain } = await this.resolveSmart(pid);
@@ -2074,6 +2075,7 @@ export class SponsoredWithdrawService {
             this.relayer(),
             undefined,
             await this.derivationAuthority(pid),
+            lookupTables,
           )
           .then((sig) => ({ signature: sig, result: null })),
       resolveState: () => this.resolveSvmState(adapter, pid, chain.address, chainNonce),

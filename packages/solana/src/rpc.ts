@@ -14,6 +14,7 @@ import {
   ParsedTransactionWithMeta,
   PublicKey,
   Transaction,
+  VersionedTransaction,
 } from "@solana/web3.js";
 
 export interface ParsedTx {
@@ -42,6 +43,7 @@ export interface ParsedTokenBalance {
 export interface ChainRpc {
   getLatestBlockhash(): Promise<string>;
   sendTransaction(tx: Transaction, signers?: Keypair[]): Promise<string>;
+  sendVersionedTransaction?(tx: VersionedTransaction): Promise<string>;
   getTransaction(sig: string): Promise<{ err: unknown; computeUnitsConsumed?: number; logs?: string[] } | null>;
   getParsedTransaction(sig: string): Promise<ParsedTx | null>;
   getSignaturesForAddress(address: PublicKey, limit?: number, cursor?: { before?: string; until?: string }): Promise<{ signature: string; err: unknown }[]>;
@@ -217,6 +219,10 @@ export class SolanaRpc implements ChainRpc {
     // The secp256r1 precompile does not simulate correctly; rely on real execution
     // (task 005 finding). skipPreflight avoids the flaky simulation.
     return this.withFailover((c) => c.sendTransaction(tx, signers, { skipPreflight: true }));
+  }
+
+  sendVersionedTransaction(tx: VersionedTransaction): Promise<string> {
+    return this.withFailover((c) => c.sendRawTransaction(tx.serialize(), { skipPreflight: true }));
   }
 
   async getTransaction(sig: string) {

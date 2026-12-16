@@ -36,6 +36,7 @@ function setup({ linked = true } = {}) {
       priceImpactPct: "0.01",
       routeLabels: ["Raydium"],
       calls: [{ target: JUP, metas: [{ address: OWNER, writable: true, signer: true }], data: "AAAA" }],
+      lookupTables: ["ALT1111111111111111111111111111111111111111"],
     })),
   };
   const service = new SwapService(prisma as never, config as never, chains as never, jupiter as never);
@@ -57,6 +58,9 @@ describe("SwapService external wallet quotes", () => {
     expect(quote.feeMint).toBe(USDC);
     expect(quote.feeAmount).toBe("1250");
     expect(() => service.verifyQuote("pid_01HASH", quote.quoteId, quote.calls)).toThrow(/expired/);
+    const smart = await service.quote("pid_01HASH", { inputMint: SOL, outputMint: USDC, amount: "1000000" }, undefined);
+    expect(service.verifyQuote("pid_01HASH", smart.quoteId, smart.calls)).toEqual(["ALT1111111111111111111111111111111111111111"]);
+    expect(service.verifyQuote("pid_01HASH", smart.quoteId, smart.calls)).toEqual(["ALT1111111111111111111111111111111111111111"]);
   });
 
   it("rejects an owner that is not a linked Solana wallet of the identity", async () => {

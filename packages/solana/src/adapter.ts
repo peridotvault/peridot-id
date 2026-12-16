@@ -3,7 +3,7 @@
 // Browser-safe: no Buffer / node:crypto.
 
 import { createAssociatedTokenAccountIdempotentInstruction, createTransferInstruction, getAssociatedTokenAddress } from "@solana/spl-token";
-import { Keypair, PublicKey, Transaction, TransactionInstruction } from "@solana/web3.js";
+import { AddressLookupTableAccount, ComputeBudgetProgram, Keypair, PublicKey, Transaction, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import { u64le, i64le, normalizeLowS, buildInitializePayload, buildActivatePayload, buildInitializePayloadV2, buildInitializePayloadV3, buildActivatePayloadV2, buildActivatePayloadV3, buildWithdrawPayloadV2, buildWithdrawPayloadV3, buildWithdrawTokenPayloadV2, buildWithdrawTokenPayloadV3, buildUpdateAuthorityPayloadV2, buildUpdateAuthorityPayloadV3, buildClosePayloadV2, buildClosePayloadV3 } from "@peridotvault/pid-core";
 import type { Bytes } from "@peridotvault/pid-core";
 import {
@@ -441,6 +441,7 @@ export class SolanaAdapter {
     relayer: Keypair,
     treasury: PublicKey | undefined,
     derivationAuthority?: Uint8Array,
+    lookupTables?: string[],
   ): Promise<string> {
     const claimAuthority = derivationAuthority ?? authorityCompressed;
     const smartAccount = this.getAddress(pid, claimAuthority);
@@ -458,7 +459,13 @@ export class SolanaAdapter {
       assertion.clientDataJSON,
       this.programId,
     );
-    return this.submitRelayedPasskeyTx(programIx, authorityCompressed, assertion, relayer);
+    // Swap routes carry many accounts and need >200k CU. Build a v0 message
+    // using Jupiter's lookup tables and raise the top-level compute limit;
+    // ComputeBudget itself cannot be invoked via CPI, so it goes on the outer tx.
+    return this.submitRelayedPasskeyTx(programIx, authorityCompressed, assertion, relayer, {
+      computeUnits: 1_400_000,
+      lookupTables,
+    });
   }
 
   async estimateExecuteBatchFee(
@@ -498,8 +505,14 @@ export class SolanaAdapter {
     rawTx.feePayer = dummy;
     rawTx.recentBlockhash = await this.rpc.getLatestBlockhash();
     const msg = rawTx.compileMessage();
-    const fee = await conn.getFeeForMessage(msg, "confirmed");
-    return BigInt(fee.value ?? 0);
+    // A swap batch message can exceed the legacy 1232-byte packet; the base
+    // fee is still one signature (5000 lamports), so use it as the fallback.
+    try {
+      const fee = await conn.getFeeForMessage(msg, "confirmed");
+      return BigInt(fee.value ?? 5000);
+    } catch {
+      return 5000n;
+    }
   }
 
   /**
@@ -1193,13 +1206,42 @@ export class SolanaAdapter {
     authorityCompressed: Uint8Array,
     assertion: PasskeyAssertion,
     relayer: Keypair,
+    opts?: { computeUnits?: number; lookupTables?: string[] },
   ): Promise<string> {
     const secpIx = buildSecp256r1Instruction(
       authorityCompressed,
       normalizeLowS(assertion.signature),
       await buildWebAuthnMessage(assertion.authenticatorData, assertion.clientDataJSON),
     );
-    const tx = await this.buildTx([programIx, secpIx], relayer.publicKey);
+    const instructions: TransactionInstruction[] = [];
+    if (opts?.computeUnits) {
+      instructions.push(ComputeBudgetProgram.setComputeUnitLimit({ units: opts.computeUnits }));
+    }
+    instructions.push(programIx, secpIx);
+    if (opts?.lookupTables?.length) {
+      const tables = (
+        await Promise.all(
+          opts.lookupTables.map((address) =>
+            this.rpc.connection
+              .getAddressLookupTable(new PublicKey(address))
+              .then((res) => res.value)
+              .catch(() => null),
+          ),
+        )
+      ).filter((t): t is AddressLookupTableAccount => t !== null);
+      if (tables.length > 0) {
+        const blockhash = await this.rpc.getLatestBlockhash();
+        const message = new TransactionMessage({
+          payerKey: relayer.publicKey,
+          recentBlockhash: blockhash,
+          instructions,
+        }).compileToV0Message(tables);
+        const tx = new VersionedTransaction(message);
+        tx.sign([relayer]);
+        return this.rpc.sendVersionedTransaction(tx);
+      }
+    }
+    const tx = await this.buildTx(instructions, relayer.publicKey);
     return this.send(tx, [relayer]);
   }
 

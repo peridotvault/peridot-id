@@ -1,7 +1,7 @@
 // Plain SOL/SPL transfers for an EXTERNAL (injected) wallet. Phantom signs and
 // broadcasts; this module only builds the transaction, because web3.js may live
 // behind this package (web3.js layering rule) and the wallet app may not.
-import { AddressLookupTableAccount, Connection, PublicKey, SystemProgram, Transaction, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
+import { AddressLookupTableAccount, ComputeBudgetProgram, Connection, PublicKey, SystemProgram, Transaction, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import { b64urlToBytes } from "@peridotvault/pid-core";
 import {
   createAssociatedTokenAccountIdempotentInstruction,
@@ -64,18 +64,21 @@ export async function buildExternalSwap(input: {
   const connection = new Connection(input.rpcUrl, "confirmed");
   const { blockhash } = await connection.getLatestBlockhash();
   const feePayer = new PublicKey(input.feePayer);
-  const instructions = input.calls.map(
-    (call) =>
-      new TransactionInstruction({
-        programId: new PublicKey(call.target),
-        keys: call.metas.map((m) => ({
-          pubkey: new PublicKey(m.address),
-          isSigner: m.signer,
-          isWritable: m.writable,
-        })),
-        data: Buffer.from(b64urlToBytes(call.data)) as Buffer,
-      }),
-  );
+  const instructions = [
+    ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }),
+    ...input.calls.map(
+      (call) =>
+        new TransactionInstruction({
+          programId: new PublicKey(call.target),
+          keys: call.metas.map((m) => ({
+            pubkey: new PublicKey(m.address),
+            isSigner: m.signer,
+            isWritable: m.writable,
+          })),
+          data: Buffer.from(b64urlToBytes(call.data)) as Buffer,
+        }),
+    ),
+  ];
   // Jupiter routes usually exceed the 1232-byte legacy packet without the
   // route's lookup tables; compile a v0 message when the tables are available.
   if (input.lookupTables?.length) {

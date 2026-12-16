@@ -62,6 +62,8 @@ services:
       # Optional: unlocks Blockscout's unified host so Base/Arbitrum transfers
       # are readable. The free per-chain instance (Ethereum) needs no key.
       BLOCKSCOUT_API_KEY: ${BLOCKSCOUT_API_KEY:-}
+      # Jupiter swap aggregator key (empty = lite-api with a strict shared rate limit).
+      JUPITER_API_KEY: ${JUPITER_API_KEY:-}
       # mainnet owns identity; testnet stores data for the same pid only.
       PID_NETWORK: ${PID_NETWORK:-mainnet}
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET}

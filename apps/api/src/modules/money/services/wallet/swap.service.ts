@@ -44,7 +44,7 @@ export interface SwapQuoteView {
 
 @Injectable()
 export class SwapService {
-  private quotes = new Map<string, { pid: string; callsHash: string; expiresAt: number }>();
+  private quotes = new Map<string, { pid: string; callsHash: string; expiresAt: number; lookupTables: string[] }>();
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
@@ -152,11 +152,12 @@ export class SwapService {
     const quoteId = randomUUID();
     const expiresAt = Date.now() + QUOTE_TTL_MS;
     const calls = built.calls;
+    const lookupTables = built.lookupTables ?? [];
     // Smart-account quotes are relayed through execute-batch and bound to the
     // stored call hash; an external wallet signs its own transaction, so its
     // quote is never replayed through the relayer.
     if (!owner) {
-      this.quotes.set(quoteId, { pid, callsHash: this.hashCalls(calls), expiresAt });
+      this.quotes.set(quoteId, { pid, callsHash: this.hashCalls(calls), expiresAt, lookupTables });
       if (this.quotes.size > 5000) {
         const now = Date.now();
         for (const [id, q] of this.quotes) if (q.expiresAt <= now) this.quotes.delete(id);
@@ -172,7 +173,7 @@ export class SwapService {
       slippageBps,
       priceImpactPct: built.priceImpactPct,
       routeLabels: built.routeLabels,
-      lookupTables: built.lookupTables,
+      lookupTables,
       feeBps,
       feeMint: feeMint ?? input.inputMint,
       feeAmount: (() => {
@@ -187,15 +188,20 @@ export class SwapService {
     };
   }
 
-  /** Bind execute-batch calls to the server-issued quote (no tampering/expiry). */
-  verifyQuote(pid: string, quoteId: string, calls: unknown): void {
+  /**
+   * Bind execute-batch calls to the server-issued quote (no tampering/expiry).
+   * Keeps the quote usable for the SDK's single retry (stale nonce/fee drift)
+   * and returns the lookup tables so the relayer can build a v0 transaction.
+   */
+  verifyQuote(pid: string, quoteId: string, calls: unknown): string[] {
     const quote = this.quotes.get(quoteId);
     if (!quote || quote.pid !== pid || quote.expiresAt <= Date.now()) {
+      this.quotes.delete(quoteId);
       throw new ConflictException("Swap quote expired — refresh and try again");
     }
     if (quote.callsHash !== this.hashCalls(calls)) {
       throw new BadRequestException("Swap instructions do not match the quote");
     }
-    this.quotes.delete(quoteId);
+    return quote.lookupTables;
   }
 }
