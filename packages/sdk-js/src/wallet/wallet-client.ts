@@ -349,11 +349,11 @@ export class PeridotWallet {
           throw new Error("Failed to load the chain registry");
         }
         const chain = pickSolanaChain(res.data as Chain[], this.api.networkMode?.() === "testnet");
-        const rpcUrl = chain?.rpcUrls?.[0];
+        const rpcUrls = chain?.rpcUrls ?? [];
         const program = chain?.contracts?.find((k) => k.type === "program")?.address;
-        if (!chain || !rpcUrl) throw new Error("Solana chain is not configured");
+        if (!chain || rpcUrls.length === 0) throw new Error("Solana chain is not configured");
         if (!program) throw new Error("Solana program contract is not configured");
-        return new SolanaAdapter(new SolanaRpc(rpcUrl), new PublicKey(program));
+        return new SolanaAdapter(new SolanaRpc(rpcUrls), new PublicKey(program));
       })();
     }
     return this.adapterPromise;
@@ -372,12 +372,12 @@ export class PeridotWallet {
           throw new Error("Failed to load the chain registry");
         }
         const chain = pickSolanaChain(res.data as Chain[], this.api.networkMode?.() === "testnet");
-        const rpcUrl = chain?.rpcUrls?.[0];
+        const rpcUrls = chain?.rpcUrls ?? [];
         const program = chain?.contracts?.find((k) => k.type === "program")?.address;
-        if (!chain || !rpcUrl) throw new Error("Solana chain is not configured");
+        if (!chain || rpcUrls.length === 0) throw new Error("Solana chain is not configured");
         return program
-          ? new SolanaAdapter(new SolanaRpc(rpcUrl), new PublicKey(program))
-          : new SolanaAdapter(new SolanaRpc(rpcUrl));
+          ? new SolanaAdapter(new SolanaRpc(rpcUrls), new PublicKey(program))
+          : new SolanaAdapter(new SolanaRpc(rpcUrls));
       })();
     }
     return this.readAdapterPromise;

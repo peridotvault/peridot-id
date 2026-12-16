@@ -76,10 +76,10 @@ function humanForUnits(value: number, decimals: number): string {
   return text && text !== "0" ? text : "";
 }
 
-function solanaRpcUrl(): string | null {
+function solanaRpcUrl(): string[] | null {
   const testnet = getNetworkMode() === "testnet";
   const chain = (getCachedChains() ?? []).find((c) => c.namespace === "solana" && c.isTestnet === testnet);
-  return chain?.rpcUrls?.[0] ?? null;
+  return chain?.rpcUrls?.length ? chain.rpcUrls : null;
 }
 
 export interface SwapDrawerToken {

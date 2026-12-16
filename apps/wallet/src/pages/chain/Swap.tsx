@@ -39,10 +39,10 @@ const PERCENT_STEPS = [25, 50, 75] as const;
 const quoteCache = new Map<string, { at: number; quote: SwapQuote }>();
 const SOLANA_PUBKEY = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
-function solanaRpcUrl(): string | null {
+function solanaRpcUrl(): string[] | null {
   const testnet = getNetworkMode() === "testnet";
   const chain = (getCachedChains() ?? []).find((c) => c.namespace === "solana" && c.isTestnet === testnet);
-  return chain?.rpcUrls?.[0] ?? null;
+  return chain?.rpcUrls?.length ? chain.rpcUrls : null;
 }
 
 function hasPositiveBalance(token: SwapToken): boolean {

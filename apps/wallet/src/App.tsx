@@ -15,7 +15,6 @@ import { AppColumn } from "./shared/components/shell/AppColumn";
 import { InfoRail } from "./shared/components/shell/InfoRail";
 import { useStartupGate } from "./shared/hooks/useStartupGate";
 import { useOffline } from "./shared/hooks/useOffline";
-import { UpdatePrompt } from "./shared/components/shell/UpdatePrompt";
 import { OverlayHost } from "@ui-sdk/react/overlays";
 import { ToastBody } from "./shared/components/ui/Toast";
 import { useSessionBootstrap, type Screen } from "./shared/hooks/useSessionBootstrap";
@@ -656,7 +655,6 @@ export default function App() {
             </div>
           </AppColumn>
         )}
-        <UpdatePrompt />
         <OverlayHost
           toast={{
             side: "top",

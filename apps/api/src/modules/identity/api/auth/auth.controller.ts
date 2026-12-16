@@ -4,7 +4,7 @@ import { ConfigService } from "@nestjs/config";
 import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
 import { Request, Response } from "express";
 import { LoginResponse } from "@peridotvault/pid-types";
-import { CLAIM_COOKIE, REFRESH_COOKIE, clearClaimCookie, clearOAuthStateCookie, clearScopedAuthCookies, normalizeScope, OAUTH_STATE_COOKIE, setClaimCookie } from "../../../../shared/cookies";
+import { CLAIM_COOKIE, REFRESH_COOKIE, clearAuthCookies, clearClaimCookie, clearOAuthStateCookie, clearScopedAuthCookies, normalizeScope, OAUTH_STATE_COOKIE, setClaimCookie } from "../../../../shared/cookies";
 import { AuthenticatedUser, CurrentUser } from "../../../../shared/current-user.decorator";
 import { AuthenticateFinishDto } from "../../schemas/credentials/dto/credential.dto";
 import { AuthenticateStartResult, CredentialService } from "../../services/credentials/credential.service";
@@ -618,7 +618,16 @@ export class AuthController {
   @HttpCode(HttpStatus.NO_CONTENT)
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async refresh(@Req() req: Request, @Res({ passthrough: true }) res: Response): Promise<void> {
-    await this.authService.rotateSession(req, res, normalizeScope(req.headers["x-pid-scope"]));
+    const scope = normalizeScope(req.headers["x-pid-scope"]);
+    try {
+      await this.authService.rotateSession(req, res, scope);
+    } catch (err) {
+      // A dead/rotated token must not stay in the cookie jar forever: clear it
+      // so the next page load stops firing failing refresh requests.
+      if (scope) clearScopedAuthCookies(res, this.config, scope);
+      else clearAuthCookies(res, this.config);
+      throw err;
+    }
   }
 
   @Post("logout")

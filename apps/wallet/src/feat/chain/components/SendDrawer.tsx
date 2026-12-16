@@ -101,10 +101,10 @@ function withdrawAsset(token: SendToken): string {
 }
 
 /** RPC the built Solana transfer points at (same network this wallet is on). */
-function solanaRpcUrl(): string | null {
+function solanaRpcUrl(): string[] | null {
   const testnet = getNetworkMode() === "testnet";
   const chain = (getCachedChains() ?? []).find((c) => c.namespace === "solana" && c.isTestnet === testnet);
-  return chain?.rpcUrls?.[0] ?? null;
+  return chain?.rpcUrls?.length ? chain.rpcUrls : null;
 }
 
 type Phase = "entry" | "quoting" | "review" | "sending" | "activating";

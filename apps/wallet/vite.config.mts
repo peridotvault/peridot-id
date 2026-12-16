@@ -20,9 +20,9 @@ export default defineConfig(({ mode }) => {
       // also what an offline boot reads). Google Fonts are the one cross-origin
       // asset cached, or the installed app would fall back to system fonts.
       VitePWA({
-        // A waiting build is announced by `shared/app/pwa.ts` and swapped only
-        // when the user confirms: a reload must never land mid-send.
-        registerType: "prompt",
+        // New worker activates in the background; the new build applies on the
+        // user's next reload/navigation. `shared/app/pwa.ts` registers manually.
+        registerType: "autoUpdate",
         injectRegister: null,
         manifest: {
           name: "PeridotID Wallet",
@@ -42,9 +42,10 @@ export default defineConfig(({ mode }) => {
         workbox: {
           globPatterns: ["**/*.{js,css,html,svg,woff2}"],
           navigateFallback: "/index.html",
-          // No skipWaiting/clientsClaim: the waiting worker only takes over
-          // when the update prompt is confirmed, so an open tab never has its
-          // chunks pruned underneath it while the user is still working.
+          // Activate the new worker immediately; the open page keeps its old
+          // build until reload (no self-reload).
+          skipWaiting: true,
+          clientsClaim: true,
           // The Solana vendor chunk is over workbox's 2 MiB default; without
           // this the app shell would silently miss its biggest file offline.
           maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,

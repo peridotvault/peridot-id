@@ -26,14 +26,30 @@ export interface ExternalSwapCall {
  * `mint` omitted = native SOL. `amount` is base units (lamports / token units).
  * No fee payment is added here — the wallet adds its own when it signs.
  */
+async function workingConnection(endpoint: string | string[]): Promise<Connection> {
+  const urls = Array.isArray(endpoint) ? endpoint : [endpoint];
+  let lastError: unknown = null;
+  for (const url of urls) {
+    try {
+      const connection = new Connection(url, "confirmed");
+      await connection.getLatestBlockhash();
+      return connection;
+    } catch (e) {
+      lastError = e;
+    }
+  }
+  throw lastError ?? new Error("Solana RPC is unavailable");
+}
+
 export async function buildExternalTransfer(input: {
-  rpcUrl: string;
+  rpcUrl: string | string[];
   from: string;
   to: string;
   amount: bigint;
   mint?: string;
 }): Promise<PreparedExternalTransfer> {
-  const { blockhash } = await new Connection(input.rpcUrl, "confirmed").getLatestBlockhash();
+  const connection = await workingConnection(input.rpcUrl);
+  const { blockhash } = await connection.getLatestBlockhash();
   const from = new PublicKey(input.from);
   const to = new PublicKey(input.to);
   const transaction = new Transaction({ feePayer: from, recentBlockhash: blockhash });
@@ -56,12 +72,12 @@ export async function buildExternalTransfer(input: {
  * added here — the wallet adds its own when it signs.
  */
 export async function buildExternalSwap(input: {
-  rpcUrl: string;
+  rpcUrl: string | string[];
   feePayer: string;
   calls: ExternalSwapCall[];
   lookupTables?: string[];
 }): Promise<PreparedExternalTransfer> {
-  const connection = new Connection(input.rpcUrl, "confirmed");
+  const connection = await workingConnection(input.rpcUrl);
   const { blockhash } = await connection.getLatestBlockhash();
   const feePayer = new PublicKey(input.feePayer);
   const instructions = [

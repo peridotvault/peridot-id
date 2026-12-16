@@ -60,7 +60,7 @@ function base58(signature: string | Uint8Array): string {
 
 /** Phantom: same account as the linked wallet, then sign + send the transfer. */
 export async function sendWithPhantom(input: {
-  rpcUrl: string;
+  rpcUrl: string | string[];
   from: string;
   to: string;
   /** Base units. */
@@ -96,7 +96,7 @@ export async function sendWithPhantom(input: {
 
 /** Phantom: sign + send a server-quoted swap transaction from the linked account. */
 export async function swapWithPhantom(input: {
-  rpcUrl: string;
+  rpcUrl: string | string[];
   from: string;
   calls: ExternalSwapCall[];
   lookupTables?: string[];
