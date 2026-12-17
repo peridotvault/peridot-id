@@ -8,7 +8,7 @@ import type { IdentityCredential } from "@peridotvault/pid-types";
 import { detectWallets, discoverWallets, type WalletConnector } from "@peridotvault/pid-sdk-js";
 import { UIButton } from "../../shared/components/ui/UIButton";
 import { usePeridot } from "../../shared/app/AppContext";
-import { cachedRead, invalidate } from "../../shared/data/apiCache";
+import { cachedRead, invalidate, peekCached } from "../../shared/data/apiCache";
 import { notifyWalletMutated } from "../../shared/data/walletRefresh";
 import { PushHeader } from "../../shared/components/ui/PushHeader";
 import { walletBrandIcon, walletBrandLabel } from "../../shared/data/walletBrand";
@@ -62,7 +62,7 @@ function CredentialTile({ providerCode }: { providerCode: string | null | undefi
 export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
   const { peridot } = usePeridot();
   const catalog = useProviderCatalog(peridot);
-  const [credentials, setCredentials] = useState<IdentityCredential[]>([]);
+  const [credentials, setCredentials] = useState<IdentityCredential[]>(() => peekCached<IdentityCredential[]>("identity.credentials") ?? []);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [justUnlinked, setJustUnlinked] = useState(false);

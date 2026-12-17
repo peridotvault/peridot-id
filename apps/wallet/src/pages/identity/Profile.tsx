@@ -5,6 +5,7 @@ import { ChartLine, ChevronRight, RefreshCw, Settings } from "../../shared/compo
 import type { AccountView, Profile as ProfileData } from "@peridotvault/pid-types";
 import { usePeridot } from "../../shared/app/AppContext";
 import { AccountSwitcherModal } from "../../shared/components/shell/AccountSwitcherModal";
+import { cachedRead, peekCached } from "../../shared/data/apiCache";
 import { ListRow, RowTile } from "../../shared/components/ui/ListRow";
 import { progressWidth, xpProgressLabel } from "../../feat/identity/utils/level";
 import { Avatar } from "../../shared/components/ui/Avatar";
@@ -29,7 +30,7 @@ export function Profile({
   onAddAccount: () => void;
 }) {
   const { peridot } = usePeridot();
-  const [profile, setProfile] = useState<ProfileData | null>(null);
+  const [profile, setProfile] = useState<ProfileData | null>(() => peekCached<ProfileData>("profile.me") ?? null);
 
   const [accountsOpen, setAccountsOpen] = useState(false);
   const [accounts, setAccounts] = useState<AccountView[]>([]);
@@ -37,7 +38,7 @@ export function Profile({
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    const res = await peridot.profile.me();
+    const res = await cachedRead("profile.me", { ttlMs: 60_000, tier: "device", staleOnError: true }, () => peridot.profile.me());
     if ("statusCode" in res) return;
     setProfile(res as ProfileData);
   }, [peridot]);

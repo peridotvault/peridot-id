@@ -102,7 +102,7 @@ export function Money({
           <Label>Rupiah activity</Label>
         </SectionHead>
 
-        {(history.error || history.busy) && (
+        {(history.error || (history.busy && rows.length === 0)) && (
           <div className="flex flex-col gap-2 px-6 py-3">
             {history.error && <p role="alert" className="font-sans text-sm text-foreground">{history.error}</p>}
             {history.error ? (

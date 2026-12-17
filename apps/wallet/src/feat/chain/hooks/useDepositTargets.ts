@@ -4,6 +4,7 @@ import type { PeridotClient } from "@peridotvault/pid-sdk-js";
 import { buildDepositTargets } from "../utils/depositTargets";
 import { ensureChainRows } from "../utils/chainRows";
 import { API_BASE_URL } from "../../../shared/app/config";
+import { cachedRead, peekCached } from "../../../shared/data/apiCache";
 import {
   endNetworkTransition,
   getNetworkMode,
@@ -33,11 +34,20 @@ import {
 // Rows come from the ensure call (POST), not the read: a chain registered in
 // the dashboard after this wallet was provisioned only gets its row then.
 export function useDepositTargets(peridot: PeridotClient) {
-  const [accounts, setAccounts] = useState<ChainAccount[]>([]);
+  // Seed from the same shared cache keys Home uses, so opening Receive again
+  // paints the address cards immediately while the background re-read runs.
+  const cachedAccounts = peekCached<ChainAccount[]>("wallet.me");
+  const cachedWallets = peekCached<LinkedWallet[]>("auth.wallets");
+  const seeded = useRef(Array.isArray(cachedAccounts) || Array.isArray(cachedWallets));
+  const [accounts, setAccounts] = useState<ChainAccount[]>(() =>
+    Array.isArray(cachedAccounts)
+      ? filterChainAccountsForSelection(filterChainAccountsForNetwork(cachedAccounts, getNetworkMode()), getSelection())
+      : [],
+  );
   // Linked external wallets: their own addresses receive on every network,
   // mainnet included (no PeridotID contract needed).
-  const [wallets, setWallets] = useState<LinkedWallet[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [wallets, setWallets] = useState<LinkedWallet[]>(() => (Array.isArray(cachedWallets) ? cachedWallets : []));
+  const [loading, setLoading] = useState(!seeded.current);
   const [error, setError] = useState<string | null>(null);
   const mode = useSyncExternalStore(subscribeNetworkMode, getNetworkMode, getNetworkMode);
   const solanaAvailable = useSyncExternalStore(
@@ -55,12 +65,14 @@ export function useDepositTargets(peridot: PeridotClient) {
 
   const load = useCallback(async () => {
     selectionKey.current = JSON.stringify(getSelection());
-    setLoading(true);
+    if (!seeded.current) setLoading(true);
     setError(null);
     try {
       const [acc, linked] = await Promise.all([
-        ensureChainRows(peridot),
-        peridot.auth.wallets().catch(() => []),
+        cachedRead("wallet.me", { ttlMs: 10_000, tier: "device", staleOnError: true }, () => ensureChainRows(peridot)),
+        cachedRead("auth.wallets", { ttlMs: 60_000, tier: "device", staleOnError: true }, () => peridot.auth.wallets()).catch(
+          () => peekCached<LinkedWallet[]>("auth.wallets") ?? [],
+        ),
       ]);
       setWallets(Array.isArray(linked) ? linked : []);
       if ("statusCode" in acc) {
@@ -78,6 +90,7 @@ export function useDepositTargets(peridot: PeridotClient) {
       setAccounts([]);
       setError(e instanceof Error ? e.message : String(e));
     } finally {
+      seeded.current = true;
       setLoading(false);
     }
   }, [peridot]);

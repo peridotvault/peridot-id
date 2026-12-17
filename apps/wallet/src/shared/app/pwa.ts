@@ -8,12 +8,26 @@
  */
 export function registerPwa(): void {
   if (import.meta.env.DEV || !("serviceWorker" in navigator)) return;
+  // A new worker activates in the background (skipWaiting + clientsClaim).
+  // The open page keeps the old build until a real reload, and SPA navigation
+  // never reloads — so a returning user stayed on a stale production bundle.
+  // Reload once when an EXISTING controller is replaced (skip first install).
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloading = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadController || reloading) return;
+    reloading = true;
+    window.location.reload();
+  });
   void navigator.serviceWorker
     .register("/sw.js", { scope: "/" })
     .then((r) => {
+      const check = () => void r.update().catch(() => undefined);
+      check();
       document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "visible") void r.update().catch(() => undefined);
+        if (document.visibilityState === "visible") check();
       });
+      window.addEventListener("focus", check);
     })
     .catch(() => undefined);
 }

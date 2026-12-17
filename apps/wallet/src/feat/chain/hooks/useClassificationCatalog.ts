@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { API_BASE_URL } from '../../../shared/app/config';
-import { cachedRead } from '../../../shared/data/apiCache';
+import { cachedRead, peekCached } from '../../../shared/data/apiCache';
 import { historyAsset, type Coin } from '../utils/coins';
 import { ASSET_STANDARDS, classifyStandard, type StandardKey } from '../utils/assetStandards';
 
@@ -9,17 +9,31 @@ export interface CatalogAsset {
   rank?: number | null; marketCapUsd?: number | null; imageUrl?: string | null;
 }
 
+const CATALOG_KEY = 'insight.classification-catalog.v1';
+
+function mergeCatalog(registered: CatalogAsset[], coins: Coin[]): CatalogAsset[] {
+  const merged = new Map(registered.map((a) => [a.key, a]));
+  for (const coin of coins) {
+    const key = historyAsset(coin) ?? coin.key;
+    merged.set(key, { key, symbol: coin.symbol, name: coin.name,
+      classification: classifyStandard({ ...coin, marketCapUsd: coin.market?.marketCapUsd, stale: coin.market?.stale }),
+      rank: null, marketCapUsd: coin.market?.marketCapUsd ?? null, imageUrl: coin.image ?? null });
+  }
+  return [...merged.values()].sort((a, b) => a.symbol.localeCompare(b.symbol));
+}
+
 export function useClassificationCatalog(coins: Coin[]) {
-  const [assets, setAssets] = useState<CatalogAsset[]>([]);
-  const [loading, setLoading] = useState(true);
+  const seen = peekCached<CatalogAsset[]>(CATALOG_KEY);
+  const [assets, setAssets] = useState<CatalogAsset[]>(() => (seen ? mergeCatalog(seen, coins) : []));
+  const [loading, setLoading] = useState(!seen);
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
   useEffect(() => {
     let alive = true;
-    setLoading(true);
+    if (!peekCached<CatalogAsset[]>(CATALOG_KEY)) setLoading(true);
     setError(false);
-    cachedRead('insight.classification-catalog.v1', { ttlMs: 300_000, tier: 'device', staleOnError: true }, async () => {
+    cachedRead(CATALOG_KEY, { ttlMs: 300_000, tier: 'device', staleOnError: true }, async () => {
       const res = await fetch(`${API_BASE_URL}/v1/insight/classification`, { signal: AbortSignal.timeout(12000) });
       if (!res.ok) throw new Error('Classification catalog unavailable');
       const data: { assets?: unknown } = await res.json();
@@ -41,14 +55,7 @@ export function useClassificationCatalog(coins: Coin[]) {
         }));
     }).then((registered) => {
       if (!alive) return;
-      const merged = new Map(registered.map((a) => [a.key, a]));
-      for (const coin of coins) {
-        const key = historyAsset(coin) ?? coin.key;
-        merged.set(key, { key, symbol: coin.symbol, name: coin.name,
-          classification: classifyStandard({ ...coin, marketCapUsd: coin.market?.marketCapUsd, stale: coin.market?.stale }),
-          rank: null, marketCapUsd: coin.market?.marketCapUsd ?? null, imageUrl: coin.image ?? null });
-      }
-      setAssets([...merged.values()].sort((a, b) => a.symbol.localeCompare(b.symbol)));
+      setAssets(mergeCatalog(registered, coins));
     }).catch(() => { if (alive) setError(true); }).finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
   }, [coins, attempt]);

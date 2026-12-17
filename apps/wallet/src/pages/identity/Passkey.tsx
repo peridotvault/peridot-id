@@ -4,7 +4,7 @@ import { Section, SectionHead } from "../../shared/components/ui/Section";
 import { KeyRound, Plus, Trash2 } from "../../shared/components/icons";
 import type { Authority } from "@peridotvault/pid-types";
 import { usePeridot } from "../../shared/app/AppContext";
-import { cachedRead, invalidate } from "../../shared/data/apiCache";
+import { cachedRead, invalidate, peekCached } from "../../shared/data/apiCache";
 import { ListRow, RowTile } from "../../shared/components/ui/ListRow";
 import { PushHeader } from "../../shared/components/ui/PushHeader";
 import { UIButton } from "../../shared/components/ui/UIButton";
@@ -16,7 +16,7 @@ function fmtDate(iso: string | null): string {
 
 export function Passkey({ onDone }: { onDone: () => void }) {
   const { peridot } = usePeridot();
-  const [authorities, setAuthorities] = useState<Authority[]>([]);
+  const [authorities, setAuthorities] = useState<Authority[]>(() => peekCached<Authority[]>("passkey.list") ?? []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 

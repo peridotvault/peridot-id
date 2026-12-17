@@ -124,7 +124,7 @@ export function Swap({
 }) {
   const { peridot } = usePeridot();
   const coins = useMemo(() => snapshot?.coins ?? [], [snapshot]);
-  const loading = snapshot === null || snapshot.loading === true;
+  const loading = snapshot === null || (!snapshot.complete && !snapshot.settled);
 
   const [wallets, setWallets] = useState<LinkedWallet[]>(
     () => peekCached<LinkedWallet[]>("auth.wallets") ?? [],

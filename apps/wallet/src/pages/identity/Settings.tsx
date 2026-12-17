@@ -4,7 +4,7 @@ import { ChevronRight, KeyRound, Monitor, Link2, Check, Banknote, LayoutGrid, Vo
 import { isSoundOn, play, setSoundOn } from "../../shared/sfx/player";
 import type { Authority, IdentityCredential } from "@peridotvault/pid-types";
 import { usePeridot } from "../../shared/app/AppContext";
-import { cachedRead } from "../../shared/data/apiCache";
+import { cachedRead, peekCached } from "../../shared/data/apiCache";
 import { PushHeader } from "../../shared/components/ui/PushHeader";
 import { ListRow, RowTile } from "../../shared/components/ui/ListRow";
 import { Label } from "../../shared/components/ui/Label";
@@ -28,9 +28,9 @@ interface Props {
 
 export function Settings({ goChains, goPasskeys, goSessions, goConnected, goAppConnections, goAiAssistants, onDone, onLogout }: Props) {
   const { peridot } = usePeridot();
-  const [passkeys, setPasskeys] = useState<Authority[]>([]);
-  const [credentials, setCredentials] = useState<IdentityCredential[]>([]);
-  const [sessions, setSessions] = useState<unknown[]>([]);
+  const [passkeys, setPasskeys] = useState<Authority[]>(() => peekCached<Authority[]>("passkey.list") ?? []);
+  const [credentials, setCredentials] = useState<IdentityCredential[]>(() => peekCached<IdentityCredential[]>("identity.credentials") ?? []);
+  const [sessions, setSessions] = useState<unknown[]>(() => peekCached<unknown[]>("auth.sessions") ?? []);
   const [currency, setCurrencyState] = useState<Currency>(getCurrency);
   const [soundOn, setSoundState] = useState(isSoundOn);
   const [loadError, setLoadError] = useState<string | null>(null);

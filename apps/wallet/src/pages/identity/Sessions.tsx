@@ -5,7 +5,7 @@ import { Section, SectionHead } from "../../shared/components/ui/Section";
 import { Monitor, LogOut } from "../../shared/components/icons";
 import type { Session } from "@peridotvault/pid-types";
 import { usePeridot } from "../../shared/app/AppContext";
-import { cachedRead, invalidate } from "../../shared/data/apiCache";
+import { cachedRead, invalidate, peekCached } from "../../shared/data/apiCache";
 import { PushHeader } from "../../shared/components/ui/PushHeader";
 import { UIButton } from "../../shared/components/ui/UIButton";
 
@@ -22,7 +22,7 @@ function scopeLabel(scope?: string | null): string {
 
 export function Sessions({ onDone }: { onDone: () => void }) {
   const { peridot } = usePeridot();
-  const [sessions, setSessions] = useState<Session[]>([]);
+  const [sessions, setSessions] = useState<Session[]>(() => peekCached<Session[]>("auth.sessions") ?? []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 

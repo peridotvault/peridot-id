@@ -6,7 +6,7 @@ import { Section, SectionHead } from "../../shared/components/ui/Section";
 import { Link2 } from "../../shared/components/icons";
 import type { SsoGrant } from "@peridotvault/pid-types";
 import { usePeridot } from "../../shared/app/AppContext";
-import { cachedRead, invalidate } from "../../shared/data/apiCache";
+import { cachedRead, invalidate, peekCached } from "../../shared/data/apiCache";
 import { PushHeader } from "../../shared/components/ui/PushHeader";
 
 function hostOf(origin: string): string {
@@ -23,7 +23,7 @@ function fmtDate(iso: string): string {
 
 export function AppConnections({ onDone }: { onDone: () => void }) {
   const { peridot } = usePeridot();
-  const [grants, setGrants] = useState<SsoGrant[]>([]);
+  const [grants, setGrants] = useState<SsoGrant[]>(() => peekCached<SsoGrant[]>("auth.grants") ?? []);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [justRevoked, setJustRevoked] = useState(false);

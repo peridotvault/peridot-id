@@ -6,14 +6,18 @@ import { cachedRead, cachedIdentity, invalidate, peekCached } from "../../../sha
 type Feed = { rows: FiatLedgerEntry[]; nextCursor: string | null };
 const merge = (older: FiatLedgerEntry[], newer: FiatLedgerEntry[]) => [...new Map([...older, ...newer].map((r) => [r.id, r])).values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 export function useFiatHistory(peridot: PeridotClient) {
-  const [deposits, setDeposits] = useState<FiatDepositView[]>([]);
-  const [entries, setEntries] = useState<FiatLedgerEntry[]>([]);
+  const initialPid = cachedIdentity();
+  const initialFeed = initialPid ? peekCached<Feed>(`fiat.activity:${initialPid}`) : null;
+  const initialDeposits = initialPid ? peekCached<FiatDepositView[]>(`fiat.deposits:${initialPid}`) : null;
+  const nextCursorInit = initialFeed?.nextCursor ?? null;
+  const [deposits, setDeposits] = useState<FiatDepositView[]>(() => initialDeposits ?? []);
+  const [entries, setEntries] = useState<FiatLedgerEntry[]>(() => initialFeed?.rows ?? []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [nextCursor, setNextCursor] = useState<string | null>(nextCursorInit);
   const generation = useRef(0);
-  const loaded = useRef<FiatLedgerEntry[]>([]);
-  const owner = useRef<string | null>(null);
+  const loaded = useRef<FiatLedgerEntry[]>(initialFeed?.rows ?? []);
+  const owner = useRef<string | null>(initialPid);
   const load = useCallback(async (before?: string) => {
     const current = ++generation.current;
     setBusy(true); setError(null);

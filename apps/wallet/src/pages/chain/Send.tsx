@@ -97,7 +97,7 @@ export function Send({
   // Skeleton while the portfolio is being read: Home flags the fetch itself
   // (`loading`), because a cached snapshot is non-null long before it is done.
   // A failed read clears the flag, so the page cannot pin on the skeleton.
-  if (snapshot === null || snapshot.loading === true || !walletsReady) {
+  if (snapshot === null || (!snapshot.complete && !snapshot.settled) || !walletsReady) {
     return (
       <SkeletonStatus label="Loading your tokens" className="flex flex-1 flex-col">
         <Section className="border-t-0">
