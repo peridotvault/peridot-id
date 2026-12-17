@@ -209,6 +209,8 @@ export class PeridotAuth {
           return res.data as { ok: boolean; pidCode?: string };
         },
       });
+      // A fresh session: drop reads cached while signed out (or as another account).
+      clearCache();
       return finish;
     } catch (e) {
       if (e instanceof PasskeyHostedRequiredError && this.client.popupBaseUrl) {
@@ -379,6 +381,8 @@ export class PeridotAuth {
       const msg = (res.data as ApiError)?.message;
       throw new Error(Array.isArray(msg) ? msg.join(" ") : (msg ?? "Email sign-in failed"));
     }
+    // A fresh session (or claim ticket): drop reads cached while signed out.
+    clearCache();
     return res.data as { ok: boolean; pidCode?: string; pendingClaim?: boolean };
   }
 

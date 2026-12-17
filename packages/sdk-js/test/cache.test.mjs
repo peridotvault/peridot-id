@@ -210,3 +210,31 @@ test("starting a login drops the cached identity", async () => {
     cap.restore();
   }
 });
+
+test("completing email sign-in drops the signed-out accounts list", async () => {
+  withBrowserGlobals();
+  const saved = globalThis.fetch;
+  let accountsCalls = 0;
+  let signedIn = false;
+  globalThis.fetch = async (url) => {
+    const path = String(url);
+    let body = { ok: true };
+    if (path.endsWith("/v1/auth/accounts")) {
+      accountsCalls += 1;
+      body = signedIn ? [{ pid: "kupuakz@pid", displayName: null, avatarUrl: null, isActive: true, method: "email" }] : [];
+    } else if (path.endsWith("/v1/auth/email/verify")) {
+      signedIn = true;
+    }
+    return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  try {
+    const peridot = freshClient({ baseUrl: "http://localhost:3301" });
+    assert.deepEqual(await peridot.auth.accounts(), []);
+    await peridot.auth.emailVerify("a@b.example", "123456");
+    const after = await peridot.auth.accounts();
+    assert.equal(accountsCalls, 2, "email sign-in must not leave the signed-out list cached");
+    assert.equal(after[0]?.pid, "kupuakz@pid");
+  } finally {
+    globalThis.fetch = saved;
+  }
+});

@@ -43,6 +43,9 @@ export function usePopupRequest(
   const [approvingPid, setApprovingPid] = useState<string | null>(null);
   const [expectedPid, setExpectedPid] = useState<string | null>(null);
   const [switched, setSwitched] = useState(false);
+  // The expected account isn't signed in this browser: offer a fresh sign-in
+  // instead of dead-ending on Close → wrong_account.
+  const [accountMismatch, setAccountMismatch] = useState(false);
 
   // Handlers close over per-render fiat state — the handshake effect must not
   // re-subscribe, so it reads through a ref (same reason as the old
@@ -79,15 +82,17 @@ export function usePopupRequest(
         if (cancelled) return;
         setAction(req.action);
         setPayload(req.payload);
-        // Best-effort active pid via /v1/auth/* (never fires onUnauthorized —
-        // the client only calls it off that namespace). Null when signed out.
-        const activePid = async (): Promise<string | null> => {
+        // Best-effort signed-in identities via /v1/auth/* (never fires
+        // onUnauthorized — the client only calls it off that namespace).
+        // Always reads fresh: the login card caches accounts() too, and a stale
+        // empty list cached before sign-in must not bounce the popup to login.
+        const readAccounts = async (): Promise<AccountView[]> => {
+          peridotRef.current.cache.invalidate("auth.accounts");
           try {
             const res = await peridotRef.current.auth.accounts();
-            if (!Array.isArray(res)) return null;
-            return (res as AccountView[]).find((a) => a.isActive)?.pid ?? null;
+            return Array.isArray(res) ? (res as AccountView[]) : [];
           } catch {
-            return null;
+            return [];
           }
         };
         // Bind the approval to the dapp's account (REQUEST wins, URL param is
@@ -96,13 +101,20 @@ export function usePopupRequest(
         // account by accident. Without a binding, just label the approver.
         const expected = req.expectedPid ?? popup.expectedPid ?? null;
         if (expected) setExpectedPid(expected);
-        let approver = await activePid();
+        let accounts = await readAccounts();
+        let approver = accounts.find((a) => a.isActive)?.pid ?? null;
+        let expectedKnown = expected ? accounts.some((a) => a.pid === expected) : false;
         if (expected) {
-          if (!approver) {
-            if (await tryRefreshOnce()) approver = await activePid();
-            else return; // refresh failed: onNeedAuth already fired
+          if (!approver && !expectedKnown) {
+            if (await tryRefreshOnce()) {
+              accounts = await readAccounts();
+              approver = accounts.find((a) => a.isActive)?.pid ?? null;
+              expectedKnown = accounts.some((a) => a.pid === expected);
+            } else {
+              return; // refresh failed: onNeedAuth already fired
+            }
           }
-          if (!approver) {
+          if (!approver && !expectedKnown) {
             optsRef.current.onNeedAuth?.("login");
             return;
           }
@@ -126,8 +138,9 @@ export function usePopupRequest(
             }
             if (!ok) {
               if (!cancelled) {
+                setAccountMismatch(true);
                 setError(
-                  `This request is for ${expected}, which isn't signed in here (this window is ${approver}). Deny it, add ${expected} on the wallet, then retry from the app.`,
+                  `This request is for ${expected}, which isn't signed in here (this window is ${approver ?? "signed out"}). Deny it, add ${expected} on the wallet, then retry from the app.`,
                 );
                 setPhase("failed");
               }
@@ -274,5 +287,5 @@ export function usePopupRequest(
   // Recomputed each render so the review screen and approve() agree.
   const gate = useMemo(() => getExecuteGate(action, payload), [action, payload]);
 
-  return { phase, action, summary, error, approve, deny, approvingPid, expectedPid, switched, gate };
+  return { phase, action, summary, error, approve, deny, approvingPid, expectedPid, switched, accountMismatch, gate };
 }

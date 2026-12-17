@@ -579,6 +579,10 @@ export default function App() {
               // round-trip by readPopupParams).
               <Login
                 onLoggedIn={() => {
+                  // The login card reads/caches accounts() while signed out; a
+                  // stale empty list makes the approval see no approver and
+                  // bounce straight back here. Drop cached reads first.
+                  peridot.cache.clear();
                   session.setStepUp(false);
                   session.setAuthed(true);
                 }}

@@ -106,6 +106,9 @@ export function Approve({ popup, onNeedAuth }: { popup: PopupParams; onNeedAuth?
       ) : req.phase === "failed" ? (
         <>
           <h1 className="self-start text-left text-xl font-semibold text-foreground">Approve request</h1>
+          {req.accountMismatch && onNeedAuth && (
+            <UIButton title="Sign in as another account" sfx="action" onPress={() => onNeedAuth("login")} />
+          )}
           <UIButton title="Close" sfx="action" onPress={() => void req.deny(req.expectedPid ? "wrong_account" : "access_denied")} />
         </>
       ) : (
