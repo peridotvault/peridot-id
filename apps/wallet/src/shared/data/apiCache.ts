@@ -184,11 +184,16 @@ export async function hydrateCache(): Promise<void> {
   }
 }
 
+/** Per-document id: BroadcastChannel echoes a message to other channel instances
+ *  in the same document, so the listener must drop its own sends (an echo would
+ *  bump a key version mid-refetch and surface "Cache scope changed"). */
+const SENDER = Math.random().toString(36).slice(2);
+
 /** Broadcast a drop to other tabs. */
 function broadcastInvalidate(key: string | null): void {
   try {
     const channel = new BroadcastChannel(CHANNEL);
-    channel.postMessage({ key });
+    channel.postMessage({ key, from: SENDER });
     channel.close();
   } catch {
     // No BroadcastChannel — same-tab behavior is unaffected.
@@ -197,7 +202,8 @@ function broadcastInvalidate(key: string | null): void {
 
 if (typeof window !== "undefined" && typeof BroadcastChannel !== "undefined") {
   const channel = new BroadcastChannel(CHANNEL);
-  channel.onmessage = (e: MessageEvent<{ key: string | null }>) => {
+  channel.onmessage = (e: MessageEvent<{ key: string | null; from?: string }>) => {
+    if (e.data?.from === SENDER) return;
     const key = e.data?.key;
     if (key === null) {
       clearPrivate(false);
