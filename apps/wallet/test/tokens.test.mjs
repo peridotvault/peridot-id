@@ -36,9 +36,11 @@ describe("buildCoins", () => {
     assert.equal(coins[1].name, "USD Coin");
   });
 
-  it("hides anonymous SPL tokens no source can name", () => {
-    const coins = buildCoins([sol(1), holding({ amount: "5", decimals: 0 })]);
-    assert.deepEqual(coins.map((c) => c.symbol), ["SOL"]);
+  it("falls back to short mint for unknown tokens", () => {
+    const [, coin] = buildCoins([sol(1), holding({ amount: "5", decimals: 0 })]);
+    assert.equal(coin.symbol, shortMint(UNKNOWN));
+    assert.equal(coin.name, shortMint(UNKNOWN));
+    assert.equal(coin.image, undefined);
   });
 
   it("prefers enriched registry symbol", () => {
@@ -154,6 +156,7 @@ describe("spam tokens", () => {
     assert.equal(isSpamToken(SOL_COIN_KEY, false, spamQuote), false, "native coins are never spam");
     assert.equal(isSpamToken("solana:spam", true, spamQuote), false, "pinned registry rows are never spam");
     assert.equal(isSpamToken("solana:new", false, undefined), false, "no market data means unknown");
+    assert.equal(isSpamToken("solana:new", false, { marketIndexed: true, verified: false }), true, "provider answered no market: spam by the same calculation");
     assert.equal(isSpamToken("solana:new", false, { marketIndexed: true, liquidityUsd: SPAM_MARKET_USD }), false, "a real pool passes");
     assert.equal(isSpamToken("solana:new", false, { marketIndexed: true, liquidityUsd: 2400, volumeUsd24h: 0.13 }), true, "dust trades are not a market");
     assert.equal(isSpamToken("solana:new", false, { marketIndexed: true, liquidityUsd: 2400, volumeUsd24h: SPAM_VOLUME_USD }), false, "real volume passes");

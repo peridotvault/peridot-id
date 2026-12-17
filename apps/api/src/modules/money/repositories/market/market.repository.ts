@@ -13,9 +13,6 @@ export class MarketRepository {
     const data = { value: JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue, fetchedAt: new Date(at) };
     await this.db.marketCache.upsert({ where: { key }, create: { key, ...data }, update: data });
   }
-  async delete(key: string) {
-    await this.db.marketCache.deleteMany({ where: { key } });
-  }
   async points(asset: string, resolution: number, from: number, to: number): Promise<[number, number][]> {
     const rows = await this.db.marketPricePoint.findMany({ where: { asset, resolution, at: { gte: new Date(from), lte: new Date(to) } }, orderBy: { at: "asc" }, take: 10000 });
     return rows.map((r) => [r.at.getTime(), Number(r.priceUsd)]);

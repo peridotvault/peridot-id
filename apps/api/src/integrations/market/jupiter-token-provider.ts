@@ -59,8 +59,9 @@ export class JupiterTokenProvider {
       name: name || symbol,
       symbol: symbol || name,
       image: typeof token.icon === "string" && /^https:\/\//.test(token.icon) ? token.icon : undefined,
-      // Metadata fallback is not a market index: a held token must remain
-      // visible even when neither source has liquidity/volume data.
+      // Not a market index on its own: once CoinGecko Onchain has answered
+      // without indexing the mint, MarketService marks the final quote
+      // marketIndexed so the spam calculation decides visibility.
       marketIndexed: false,
       verified: token.isVerified === true || tags.includes("verified") || tags.includes("moonshot-verified"),
       source: "jupiter-token",

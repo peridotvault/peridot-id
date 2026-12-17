@@ -71,21 +71,18 @@ export class MarketService {
       stale: false,
     }));
   }
-  /** A cached/persisted quote is only usable when it identifies the asset or prices it. */
+  /** A cached/persisted quote is usable when it identifies/prices the asset, or
+   *  is the authoritative "market answered and does not know this mint" marker. */
   private usableQuote(asset: string, q: Partial<ProviderQuote & MarketQuote> | null | undefined): boolean {
     if (!q || q.asset !== asset) return false;
+    if (asset.startsWith("solana:")) {
+      if (typeof q.address === "string" && q.address && q.address !== asset.slice(7)) return false;
+      if (q.marketIndexed === true) return true;
+    }
     const name = typeof q.name === "string" ? q.name.trim() : "";
     const symbol = typeof q.symbol === "string" ? q.symbol.trim() : "";
     const priced = typeof q.priceUsd === "number" && Number.isFinite(q.priceUsd) && q.priceUsd > 0;
-    if (!name && !symbol && !priced) return false;
-    if (asset.startsWith("solana:") && typeof q.address === "string" && q.address && q.address !== asset.slice(7)) return false;
-    return true;
-  }
-  /** Drop a persisted quote the provider no longer backs (DB is only a cache). */
-  private async dropQuote(asset: string): Promise<void> {
-    const key = `quote:${asset}`;
-    this.memory.delete(key);
-    if (typeof this.repo.delete === "function") await this.repo.delete(key).catch(() => undefined);
+    return Boolean(name || symbol || priced);
   }
   private remember(key: string, value: unknown, at: number) {
     if (this.memory.size >= 1000) this.memory.delete(this.memory.keys().next().value!);
@@ -141,7 +138,7 @@ export class MarketService {
               const extraRaw = byAsset.get(a);
               const extra = extraRaw && this.usableQuote(a, extraRaw) ? extraRaw : undefined;
               const nonEmpty = (value: unknown) => value !== undefined && value !== null && !(typeof value === "string" && value.trim() === "");
-              const quote = primary && extra
+              let quote = primary && extra
                 ? {
                     ...extra,
                     ...Object.fromEntries(Object.entries(primary).filter(([, value]) => nonEmpty(value))),
@@ -152,12 +149,22 @@ export class MarketService {
                     verified: primary.verified === true || extra.verified === true,
                   } as ProviderQuote
                 : primary ?? extra;
-              if (!quote || !this.usableQuote(a, quote)) {
-                // Both sources answered and neither has an identity for this
-                // mint: remove any stale row instead of serving wrong metadata.
-                await this.dropQuote(a);
-                queue.get(a)!.resolve();
-                continue;
+              if (a.startsWith("solana:")) {
+                // CoinGecko Onchain answered this chunk. Absence from its
+                // response is meaningful: the market does not index the mint.
+                // Keep the calculation meaningful by marking the fallback (or
+                // an unidentifiable mint) marketIndexed so spam rules apply.
+                if (!quote || !this.usableQuote(a, quote)) {
+                  const now = Date.now();
+                  quote = {
+                    asset: a, address: a.slice(7), priceUsd: null, marketIndexed: true, verified: false,
+                    source: "coingecko-onchain", observedAt: now, stale: false,
+                  } as ProviderQuote;
+                } else {
+                  quote = { ...quote, marketIndexed: true };
+                }
+              } else if (!quote || !this.usableQuote(a, quote)) {
+                queue.get(a)!.reject(new Error("Quote unavailable")); continue;
               }
               try {
                 const now = Date.now();
@@ -175,9 +182,12 @@ export class MarketService {
     const unique = [...new Set(assets)];
     const hits = await Promise.all(unique.map((a) => this.read(`quote:${a}`)));
     const badHit = unique.map((asset, i) => !!hits[i] && !this.usableQuote(asset, hits[i]!.value as MarketQuote));
+    // Old Solana rows predate the authoritative marketIndexed marker (Jupiter
+    // fallback stored false); re-read them before serving so spam rules apply.
+    const staleShape = unique.map((asset, i) => asset.startsWith("solana:") && !!hits[i] && (hits[i]!.value as MarketQuote).marketIndexed !== true);
     const due = unique.filter((asset, i) => {
       const hit = hits[i];
-      if (!hit || badHit[i] || Date.now() - hit.at >= QUOTE_TTL) return true;
+      if (!hit || badHit[i] || staleShape[i] || Date.now() - hit.at >= QUOTE_TTL) return true;
       // One-time refresh for old SPL quote rows stored before the verified flag
       // existed (otherwise a low-liquidity token stays hidden until TTL).
       return asset.startsWith("solana:") && (hit.value as MarketQuote).verified === undefined;
@@ -185,7 +195,7 @@ export class MarketService {
     if (due.length) {
       const update = Promise.allSettled(due.map((asset) => this.refreshQuote(asset)));
       // Existing users get their last quote immediately; cold or invalid rows wait once.
-      if (hits.every(Boolean) && !badHit.some(Boolean)) void update.catch(() => undefined);
+      if (hits.every(Boolean) && !badHit.some(Boolean) && !staleShape.some(Boolean)) void update.catch(() => undefined);
       else await update.catch(() => undefined);
     }
     const quotes: MarketQuote[] = [];

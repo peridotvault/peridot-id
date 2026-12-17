@@ -191,19 +191,12 @@ export function buildCoins(
     const units = Number(h.amount) / 10 ** h.decimals;
     let group = groups.get(h.coinKey);
     if (!group) {
-      const qSymbol = quote?.symbol?.trim();
-      const qName = quote?.name?.trim();
-      const symbol = qSymbol || h.symbol?.trim() || "";
-      const name = qName || h.name?.trim() || symbol;
-      // An SPL mint no source can identify (no name/symbol from CoinGecko,
-      // Jupiter, the registry or chain metadata) is an anonymous airdrop, not
-      // an asset row — do not invent a short-mint ticker for it.
-      if (h.coinKey.startsWith("solana:") && h.coinKey !== SOL_COIN_KEY && !h.pinned && !symbol && !name && priceUsd === undefined) continue;
-      const label = symbol || shortMint(h.mint);
+      const symbol = quote?.symbol?.trim() || h.symbol?.trim() || shortMint(h.mint);
+      const name = quote?.name?.trim() || h.name?.trim() || symbol;
       group = {
         key: h.coinKey,
-        symbol: label,
-        name: name || shortMint(h.mint),
+        symbol,
+        name,
         image: quote?.image ?? h.image,
         amount: "0",
         raw: "0",

@@ -45,7 +45,9 @@ function requestQuote(asset: string): Promise<Quote> {
               if (q.asset !== a || !Number.isFinite(q.observedAt)) return false;
               const priced = typeof q.priceUsd === "number" && Number.isFinite(q.priceUsd) && q.priceUsd > 0;
               const named = (typeof q.name === "string" && q.name.length > 0) || (typeof q.symbol === "string" && q.symbol.length > 0);
-              return priced || named;
+              // A market-indexed quote with no metadata/price is the provider's
+              // "no market behind this mint" answer; keep it so the spam rule runs.
+              return priced || named || q.marketIndexed === true;
             });
             for (const waiter of batch.get(a) ?? []) q ? waiter.resolve(q) : waiter.reject(new Error("Quote unavailable"));
           }
@@ -57,7 +59,7 @@ function requestQuote(asset: string): Promise<Quote> {
 export async function getQuotes(assets: string[]): Promise<Map<string, Quote>> {
   const pairs = await Promise.all([...new Set(assets.map(marketAsset))].map(async (asset) => {
     try {
-      const q = await cachedRead<Quote>(`market.quote:${asset}`, { ttlMs: 300_000, tier: "local", staleOnError: true, shouldCache: (q: Quote) => !q.stale }, () => requestQuote(asset));
+      const q = await cachedRead<Quote>(`market.quote:v2:${asset}`, { ttlMs: 300_000, tier: "local", staleOnError: true, shouldCache: (q: Quote) => !q.stale }, () => requestQuote(asset));
       const stale = q.stale || Date.now() - q.observedAt >= 300_000;
       record(asset, stale, q.observedAt);
       return [asset, { ...q, stale }] as const;
