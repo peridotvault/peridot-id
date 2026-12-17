@@ -20,7 +20,6 @@ import {
   type EvmSwapQuote,
 } from "../../../shared/data/swap";
 import { notifyWalletMutated } from "../../../shared/data/walletRefresh";
-import { cn } from "../../../shared/styles/cn";
 import { CoinIcon, type CoinBadge } from "./CoinHoldings";
 import { ProviderTabs } from "./ProviderTabs";
 import { ArrowDownUp, ChevronDown } from "../../../shared/components/icons";
@@ -138,8 +137,6 @@ export function EvmSwap({
     setAmount("");
     setQuote(null);
     setError(null);
-    setPicker(null);
-    setPickerOpen(false);
   }, [chain?.reference]);
 
   const catalog = useMemo(
@@ -300,33 +297,6 @@ export function EvmSwap({
       <Section className="border-t-0">
         <SectionHead className="flex flex-col gap-4 pt-0 pb-4">
           <PushHeader onBack={onDone} title="Swap" />
-          {providers.length > 1 && (
-            <ProviderTabs providers={providers} activeKey={activeKey} onSelect={onSelectProvider} a11yPrefix="Swap from" />
-          )}
-          <div className="flex flex-wrap gap-1.5">
-            {chains.map((c) => (
-              <Pressable
-                key={c.reference}
-                onPress={() => {
-                  if (c.reference !== chain.reference) setChainRef(c.reference);
-                }}
-                accessibilityLabel={`Use ${c.name}`}
-                accessibilityState={{ selected: c.reference === chain.reference }}
-                className="rounded-md"
-              >
-                <span
-                  className={cn(
-                    "flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-sans text-xs font-medium",
-                    c.reference === chain.reference
-                      ? "border-border bg-elevated text-foreground"
-                      : "border-line text-muted-foreground hover:bg-hover",
-                  )}
-                >
-                  {c.name}
-                </span>
-              </Pressable>
-            ))}
-          </div>
         </SectionHead>
       </Section>
 
@@ -431,14 +401,35 @@ export function EvmSwap({
       </Section>
 
       <BottomSheet visible={pickerOpen} title={picker === "sell" ? "Select token to sell" : "Select token to buy"} onClose={() => setPickerOpen(false)}>
-        <TextField
-          aria-label="Search tokens"
-          value={query}
-          onChangeText={setQuery}
-          placeholder="Search token or contract"
-          autoCapitalize="none"
-          autoCorrect={false}
-        />
+        {providers.length > 0 && (
+          <ProviderTabs providers={providers} activeKey={activeKey} onSelect={onSelectProvider} a11yPrefix="Swap from" />
+        )}
+        <div className="flex items-center gap-2">
+          <TextField
+            aria-label="Search tokens"
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Search token or contract"
+            autoCapitalize="none"
+            autoCorrect={false}
+            className="min-w-0 flex-1"
+          />
+          <label htmlFor="evm-swap-chain" className="sr-only">Chain</label>
+          <div className="relative shrink-0">
+            <select
+              id="evm-swap-chain"
+              aria-label="Chain"
+              value={chain.reference}
+              onChange={(event) => setChainRef(event.target.value)}
+              className="h-12 appearance-none rounded-md border border-border bg-elevated pl-3 pr-8 font-sans text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {chains.map((c) => (
+                <option key={c.reference} value={c.reference}>{c.name}</option>
+              ))}
+            </select>
+            <ChevronDown size={16} aria-hidden="true" className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          </div>
+        </div>
         <p className="pb-2 pl-1 font-sans text-xs text-muted-foreground">
           Trading on {chain.name} — only {chain.nativeSymbol} and {chain.name} tokens are listed.
         </p>

@@ -582,14 +582,6 @@ export function Swap({
       <Section className="border-t-0">
         <SectionHead className="flex flex-col gap-4 pt-0 pb-4">
           <PushHeader onBack={onDone} title="Swap" />
-          {providerChoices.length > 0 && (
-            <ProviderTabs
-              providers={providerChoices.map((c) => c.provider)}
-              activeKey={provider?.key}
-              onSelect={selectProvider}
-              a11yPrefix="Swap from"
-            />
-          )}
         </SectionHead>
       </Section>
 
@@ -764,14 +756,38 @@ export function Swap({
         title={picker === "sell" ? "Select token to sell" : "Select token to buy"}
         onClose={closePicker}
       >
-        <TextField
-          aria-label="Search tokens"
-          value={query}
-          onChangeText={setQuery}
-          placeholder="Search tokens"
-          autoCapitalize="none"
-          autoCorrect={false}
-        />
+        {providerChoices.length > 0 && (
+          <ProviderTabs
+            providers={providerChoices.map((c) => c.provider)}
+            activeKey={provider?.key}
+            onSelect={selectProvider}
+            a11yPrefix="Swap from"
+          />
+        )}
+        <div className="flex items-center gap-2">
+          <TextField
+            aria-label="Search tokens"
+            value={query}
+            onChangeText={setQuery}
+            placeholder="Search tokens"
+            autoCapitalize="none"
+            autoCorrect={false}
+            className="min-w-0 flex-1"
+          />
+          <label htmlFor="solana-swap-chain" className="sr-only">Chain</label>
+          <div className="relative shrink-0">
+            <select
+              id="solana-swap-chain"
+              aria-label="Chain"
+              value={solanaChainRow?.reference ?? "solana"}
+              onChange={() => {}}
+              className="h-12 appearance-none rounded-md border border-border bg-elevated pl-3 pr-8 font-sans text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <option value={solanaChainRow?.reference ?? "solana"}>{solanaBadge.label}</option>
+            </select>
+            <ChevronDown size={16} aria-hidden="true" className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          </div>
+        </div>
         <p className="pb-2 pl-1 font-sans text-xs text-muted-foreground">
           Trading on {solanaBadge.label} — only Solana tokens are listed.
         </p>

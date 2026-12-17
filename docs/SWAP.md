@@ -64,8 +64,10 @@ EVM) on the chains KyberSwap Aggregator serves: `1` Ethereum, `56` BSC,
   key. Missing recipient while fee > 0 fails closed (`503`).
 - Chain-scoped picker: both the Solana and EVM swap pickers show the chain logo
   as a badge on the token icon, state which chain the trade runs on, and only
-  list/accept the opposite token from that same chain (EVM chain chips scope
-  the whole pair; Solana is single-chain).
+  list/accept the opposite token from that same chain. Provider tabs live
+  inside the picker modal (not on the swap screen), next to the search field's
+  chain dropdown; switching provider/chain in the modal keeps the list scoped
+  to that provider and chain.
 - Client: `swapWithEvmWallet` switches the injected wallet to the chain, checks
   ERC-20 allowance and sends an exact `approve` transaction (waiting for it)
   when needed, then sends the router transaction. Success closes the screen,
