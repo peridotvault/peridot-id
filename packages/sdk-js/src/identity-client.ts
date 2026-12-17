@@ -19,7 +19,10 @@ export class PeridotIdentity {
 
   async unlinkCredential(id: string): Promise<boolean> {
     const res = await this.client.delete(`/v1/identity/credentials/${id}`);
-    if (res.ok) invalidateCache("identity.");
+    if (res.ok) {
+      invalidateCache("identity.");
+      invalidateCache("auth.");
+    }
     return res.ok;
   }
 

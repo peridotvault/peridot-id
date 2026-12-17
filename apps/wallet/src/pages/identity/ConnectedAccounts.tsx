@@ -9,6 +9,7 @@ import { detectWallets, discoverWallets, type WalletConnector } from "@peridotva
 import { UIButton } from "../../shared/components/ui/UIButton";
 import { usePeridot } from "../../shared/app/AppContext";
 import { cachedRead, invalidate } from "../../shared/data/apiCache";
+import { notifyWalletMutated } from "../../shared/data/walletRefresh";
 import { PushHeader } from "../../shared/components/ui/PushHeader";
 import { walletBrandIcon, walletBrandLabel } from "../../shared/data/walletBrand";
 import { useProviderCatalog } from "../../shared/hooks/useProviderCatalog";
@@ -141,6 +142,8 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
         await peridot.auth.walletLink(ret.challengeId, ret.signature, { move: true });
       }
       invalidate("identity.credentials");
+      invalidate("auth.wallets");
+      notifyWalletMutated();
       await load();
     } catch (e) {
       clearPhantomFlow();
@@ -219,6 +222,8 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
         await peridot.auth.walletLink(challenge.challengeId, signature, { move: true });
       }
       invalidate("identity.credentials");
+      invalidate("auth.wallets");
+      notifyWalletMutated();
       await load();
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
@@ -263,6 +268,8 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
     try {
       await peridot.identity.unlinkCredential(id);
       invalidate("identity.credentials");
+      invalidate("auth.wallets");
+      notifyWalletMutated();
       setJustUnlinked(true);
       await load();
     } catch (e) {

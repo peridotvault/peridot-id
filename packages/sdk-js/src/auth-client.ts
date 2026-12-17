@@ -321,6 +321,7 @@ export class PeridotAuth {
       throw new Error(Array.isArray(msg) ? msg.join(" ") : (msg ?? "Wallet linking failed"));
     }
     invalidateCache("identity.");
+    invalidateCache("auth.");
     return res.data as LinkedWallet;
   }
 
