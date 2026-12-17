@@ -31,6 +31,7 @@ import { coinSlug, type Coin, type InsightSnapshot } from "./feat/chain/utils/co
 import { pages } from "./pages/route";
 import { coinHistoryPath, coinPath, coinRouteOf, isTopLevelScreen, isTabRootScreen, pathOf, screenOf } from "./shared/app/routes";
 import { installInteractionSounds, installSoundUnlock, play, stopAllSounds } from "./shared/sfx/player";
+import { dispatchRevalidate } from "./shared/hooks/useRevalidate";
 
 // The shell renders pages; the registry owns which page is which screen.
 const {
@@ -83,8 +84,13 @@ function baseTabOf(screen: Screen): Screen {
   return "home";
 }
 
+const TAB_ROOT_LIST: readonly TabKey[] = ["home", "money", "explore", "insight", "profile"];
+
 export default function App() {
   const [screen, setScreen] = useState<Screen>("login");
+  // Tab roots mount once on first visit and then stay mounted (hidden when
+  // inactive), so switching tabs back never replays their loading screens.
+  const [visitedTabs, setVisitedTabs] = useState<ReadonlySet<Screen>>(() => new Set());
   // Third-party SSO request (?redirect_uri=…): Login handles it even when logged
   // in (consent flow) — otherwise a logged-in user landing here would sit on Home
   // with the request silently ignored.
@@ -148,6 +154,13 @@ export default function App() {
   });
   const gate = useStartupGate();
   const offline = useOffline();
+  useEffect(() => {
+    if (!isTabRootScreen(screen)) return;
+    setVisitedTabs((prev) => (prev.has(screen) ? prev : new Set(prev).add(screen)));
+  }, [screen]);
+  useEffect(() => {
+    if (!session.authed) setVisitedTabs(new Set());
+  }, [session.authed]);
   // Web Audio starts on the first real gesture; StrictMode remounts re-attach
   // the listeners without ever creating a second player.
   useEffect(() => {
@@ -275,11 +288,15 @@ export default function App() {
   // base (epoch) so data is exactly as fresh as the old replace-navigation.
   const [stack, setStack] = useState<Screen[]>([]);
   const [epoch, setEpoch] = useState(0);
+  const [chromeEpoch, setChromeEpoch] = useState(0);
   const [swapIntent, setSwapIntent] = useState<{ sellMint?: string; buyMint?: string; amount?: string } | null>(null);
   const push = useCallback((s: Screen) => setStack((prev) => [...prev, s]), []);
+  // Closing an overlay no longer remounts the base screen (that replayed every
+  // loader); it refreshes chrome and lets retained screens revalidate in place.
   const pop = useCallback(() => {
     setStack((prev) => prev.slice(0, -1));
-    setEpoch((n) => n + 1);
+    setChromeEpoch((n) => n + 1);
+    dispatchRevalidate();
   }, []);
   // Swap can receive a pair from Insight's rebalance rows; Home/header opens
   // the plain flow and clears any stale intent.
@@ -510,6 +527,7 @@ export default function App() {
   // identity's cached profile.
   const switchDone = useCallback(() => {
     setStack([]);
+    setVisitedTabs(new Set());
     setEpoch((n) => n + 1);
     forgetApiCache();
     session.reloadSession();
@@ -588,14 +606,14 @@ export default function App() {
                   current={screen}
                   go={goTab}
                   variant={three ? "rail" : "auto"}
-                  refreshKey={`${screen}-${epoch}`}
+                  refreshKey={`${screen}-${epoch}-${chromeEpoch}`}
                   onSwitched={switchDone}
                 />
               ) : undefined
             }
             info={
               isTabRoot && three ? (
-                <InfoRail onProfile={() => goTab("profile")} onSwitched={switchDone} refreshKey={`${screen}-${epoch}`} />
+                <InfoRail onProfile={() => goTab("profile")} onSwitched={switchDone} refreshKey={`${screen}-${epoch}-${chromeEpoch}`} />
               ) : undefined
             }
             overlay={isTabRoot ? renderOverlay() : undefined}
@@ -608,48 +626,56 @@ export default function App() {
                   stepUp={session.stepUp}
                 />
               )}
-              {screen === "home" && (
-                <Home
-                  goSend={() => push("send")}
-                  goReceive={() => push("receive")}
-                  goSwap={() => openSwap()}
-                  goInsight={() => goTab("insight")}
-                  goTokens={() => push("tokens")}
-                  onSnapshot={publishSnapshot}
-                  goPasskeys={openPasskey}
-                  goAddProvider={() => push("connected")}
-                  onOpenCoin={openCoin}
-                  pendingCoinSlug={pendingCoinSlug}
-                  pendingCoinScreen={pendingCoinScreen}
-                  onCoinOpened={() => setPendingCoinSlug(null)}
-                />
-              )}
-              {screen === "money" && (
-                <Money
-                  goSend={() => push("fiat-transfer")}
-                  goTopup={() => push("topup")}
-                  onSelectFiat={openFiatDetail}
-                  onSelectLedger={openLedgerDetail}
-                />
-              )}
-              {screen === "explore" && <Explore onOpenCoin={openCoin} onOpenStocks={() => push("stocks")} onOpenEtfs={() => push("etfs")} />}
-              {screen === "insight" && (
-                <Insight
-                  snapshot={insightSnapshot}
-                  onGoHome={() => goTab("home")}
-                  onOpenClassification={() => push("asset-classification")}
-                  onSwap={openSwap}
-                />
-              )}
-              {screen === "profile" && (
-                <Profile
-                  onLogout={logout}
-                  goEditProfile={() => push("edit-profile")}
-                  goSettings={() => push("settings")}
-                  goInsight={() => goTab("insight")}
-                  onSwitched={switchDone}
-                  onAddAccount={() => setScreen("login")}
-                />
+              {TAB_ROOT_LIST.map((tab) =>
+                visitedTabs.has(tab) || screen === tab ? (
+                  <div key={tab} style={{ display: screen === tab ? undefined : "none" }} className="flex flex-col">
+                    {tab === "home" && (
+                      <Home
+                        active={screen === "home"}
+                        goSend={() => push("send")}
+                        goReceive={() => push("receive")}
+                        goSwap={() => openSwap()}
+                        goInsight={() => goTab("insight")}
+                        goTokens={() => push("tokens")}
+                        onSnapshot={publishSnapshot}
+                        goPasskeys={openPasskey}
+                        goAddProvider={() => push("connected")}
+                        onOpenCoin={openCoin}
+                        pendingCoinSlug={pendingCoinSlug}
+                        pendingCoinScreen={pendingCoinScreen}
+                        onCoinOpened={() => setPendingCoinSlug(null)}
+                      />
+                    )}
+                    {tab === "money" && (
+                      <Money
+                        active={screen === "money"}
+                        goSend={() => push("fiat-transfer")}
+                        goTopup={() => push("topup")}
+                        onSelectFiat={openFiatDetail}
+                        onSelectLedger={openLedgerDetail}
+                      />
+                    )}
+                    {tab === "explore" && <Explore onOpenCoin={openCoin} onOpenStocks={() => push("stocks")} onOpenEtfs={() => push("etfs")} />}
+                    {tab === "insight" && (
+                      <Insight
+                        snapshot={insightSnapshot}
+                        onGoHome={() => goTab("home")}
+                        onOpenClassification={() => push("asset-classification")}
+                        onSwap={openSwap}
+                      />
+                    )}
+                    {tab === "profile" && (
+                      <Profile
+                        onLogout={logout}
+                        goEditProfile={() => push("edit-profile")}
+                        goSettings={() => push("settings")}
+                        goInsight={() => goTab("insight")}
+                        onSwitched={switchDone}
+                        onAddAccount={() => setScreen("login")}
+                      />
+                    )}
+                  </div>
+                ) : null,
               )}
               {screen === "provisioning" && <Provisioning onContinue={() => goTab("home")} />}
             </div>

@@ -1,7 +1,7 @@
 // Public market reads use the Peridot API; provider IDs and credentials stay server-side.
 // The wallet persists individual quotes and history windows in IndexedDB.
 
-import { getQuotes, priceHistory, peekPriceHistory } from "./marketApi.ts";
+import { getQuotes, peekQuote, priceHistory, peekPriceHistory, type Quote } from "./marketApi.ts";
 import type { Currency, Rates } from "./currency.ts";
 
 export interface TokenMarket {
@@ -28,29 +28,42 @@ export interface TokenMarket {
   verified?: boolean;
 }
 
+function toTokenMarket(quote: Quote): TokenMarket {
+  const priceUsd = typeof quote.priceUsd === "number" && Number.isFinite(quote.priceUsd) && quote.priceUsd > 0 ? quote.priceUsd : undefined;
+  return {
+    name: quote.name,
+    symbol: quote.symbol,
+    image: quote.image,
+    address: quote.address,
+    ...(priceUsd === undefined ? {} : { priceUsd }),
+    observedAt: quote.observedAt,
+    stale: quote.stale,
+    source: quote.source,
+    marketCapUsd: quote.marketCapUsd,
+    fdvUsd: quote.fdvUsd,
+    volumeUsd24h: quote.volumeUsd24h,
+    liquidityUsd: quote.liquidityUsd,
+    marketIndexed: quote.marketIndexed,
+    verified: quote.verified,
+  };
+}
+
+/** Sync seed from cached quotes: a remounted Home paints priced rows at once. */
+export function peekTokenMarket(mints: string[]): Map<string, TokenMarket> {
+  const out = new Map<string, TokenMarket>();
+  for (const mint of new Set(mints)) {
+    if (!mint) continue;
+    const quote = peekQuote(`solana:${mint}`);
+    if (quote) out.set(mint, toTokenMarket(quote));
+  }
+  return out;
+}
+
 /** Only requested assets are returned; freshness is tracked independently per mint. */
 export async function getTokenMarket(mints: string[]): Promise<Map<string, TokenMarket>> {
   const quotes = await getQuotes(mints.map((m) => `solana:${m}`));
   const out = new Map<string, TokenMarket>();
-  for (const [asset, quote] of quotes) {
-    const priceUsd = typeof quote.priceUsd === "number" && Number.isFinite(quote.priceUsd) && quote.priceUsd > 0 ? quote.priceUsd : undefined;
-    out.set(asset.slice(7), {
-      name: quote.name,
-      symbol: quote.symbol,
-      image: quote.image,
-      address: quote.address,
-      ...(priceUsd === undefined ? {} : { priceUsd }),
-      observedAt: quote.observedAt,
-      stale: quote.stale,
-      source: quote.source,
-      marketCapUsd: quote.marketCapUsd,
-      fdvUsd: quote.fdvUsd,
-      volumeUsd24h: quote.volumeUsd24h,
-      liquidityUsd: quote.liquidityUsd,
-      marketIndexed: quote.marketIndexed,
-      verified: quote.verified,
-    });
-  }
+  for (const [asset, quote] of quotes) out.set(asset.slice(7), toTokenMarket(quote));
   return out;
 }
 

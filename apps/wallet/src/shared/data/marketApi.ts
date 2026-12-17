@@ -56,6 +56,10 @@ function requestQuote(asset: string): Promise<Quote> {
     }, 10);
   });
 }
+/** Last cached quote for painting before a revalidation finishes (no fetch). */
+export function peekQuote(asset: string): Quote | null {
+  return peekCached<Quote>(`market.quote:v2:${marketAsset(asset)}`) ?? null;
+}
 export async function getQuotes(assets: string[]): Promise<Map<string, Quote>> {
   const pairs = await Promise.all([...new Set(assets.map(marketAsset))].map(async (asset) => {
     try {

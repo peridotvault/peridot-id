@@ -1,15 +1,16 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Section, SectionHead } from "../../shared/components/ui/Section";
 import { Label } from "../../shared/components/ui/Label";
 import { UIButton } from "../../shared/components/ui/UIButton";
 import { usePeridot } from "../../shared/app/AppContext";
-import { cachedRead } from "../../shared/data/apiCache";
+import { cachedRead, peekCached } from "../../shared/data/apiCache";
 import type { FiatItem, FiatLedgerItem } from "../../shared/data/fiat";
 import { FiatAccountActions } from "../../feat/fiat/components/FiatAccountActions";
 import { FiatSection } from "../../feat/fiat/components/FiatSection";
 import { FiatRow } from "../../feat/fiat/components/FiatRow";
 import { LedgerRow } from "../../feat/fiat/components/LedgerRow";
 import { useFiatHistory } from "../../feat/fiat/hooks/useFiatHistory";
+import { useRevalidate } from "../../shared/hooks/useRevalidate";
 import { selectFiatItems, selectLedgerItems } from "../../feat/fiat/utils/history";
 
 // Money tab: the fiat (IDR) rail on its own — tokens live on Home. Balance +
@@ -20,17 +21,25 @@ export function Money({
   goTopup,
   onSelectFiat,
   onSelectLedger,
+  active = true,
 }: {
   goSend: () => void;
   goTopup: () => void;
   onSelectFiat: (item: FiatItem) => void;
   onSelectLedger: (item: FiatLedgerItem) => void;
+  /** False while another tab is shown; the page stays mounted. */
+  active?: boolean;
 }) {
   const { peridot } = usePeridot();
   const history = useFiatHistory(peridot);
-  const [balanceIdr, setBalanceIdr] = useState<string | null>(null);
+  const historyReload = useRef(history.reload);
+  historyReload.current = history.reload;
+  const [balanceIdr, setBalanceIdr] = useState<string | null>(() => {
+    const cached = peekCached<{ balanceIdr: string }>("fiat.balance");
+    return cached?.balanceIdr ?? null;
+  });
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(true);
+  const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
     setBusy(true);
@@ -55,8 +64,22 @@ export function Money({
   }, [peridot]);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
+
+  const wasActive = useRef(active);
+  useEffect(() => {
+    if (active && !wasActive.current) {
+      void load();
+      historyReload.current();
+    }
+    wasActive.current = active;
+  }, [active, load]);
+  useRevalidate(() => {
+    if (!active) return;
+    void load();
+    historyReload.current();
+  });
 
   const rows = [
     ...selectFiatItems(history.deposits).map((item) => ({ kind: "fiat" as const, item })),

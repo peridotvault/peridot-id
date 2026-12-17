@@ -11,6 +11,7 @@ import {
   formatTotalParts,
   getCurrency,
   getRates,
+  peekRates,
   type Currency,
   type Rates,
 } from "../../shared/data/currency";
@@ -49,6 +50,7 @@ import {
   estimateHistory,
   getTokenMarket,
   mergePortfolioHistory,
+  peekTokenMarket,
   priceInCurrency,
   RANGE_STEP,
   type HistoryPoint,
@@ -58,6 +60,7 @@ import {
 } from "../../shared/data/market";
 import { chainLabel, nativeCoinId, readEvmWalletAssets, type WalletAssets } from "../../feat/chain/utils/evmAssets";
 import { useWideLayout } from "../../shared/hooks/useWideLayout";
+import { useRevalidate } from "../../shared/hooks/useRevalidate";
 import { ProviderSelect } from "../../shared/components/shell/ProviderSelect";
 import { TopBar } from "../../shared/components/shell/TopBar";
 import { Card } from "../../shared/components/ui/Card";
@@ -132,16 +135,33 @@ function evmHolding(token: TokenBalance, chain: Chain, contract: string | undefi
   };
 }
 
-// First paint from the last cached read (same values buildCoins painted before);
-// the load below replaces them with per-source holdings.
+// First paint from the last cached reads (same values buildCoins painted
+// before); the load below replaces them in the background with fresh ones, so
+// switching tabs back to Home never sits on an empty skeleton.
 function seedHoldings(): AssetHolding[] {
-  const lamports = peekCached<number>("wallet.balance") ?? 0;
-  const tokens = peekCached<TokenInfo[]>("wallet.tokens") ?? [];
-  const sol = solHolding(lamports, PERIDOT_PROVIDER, SOL_IMAGE);
-  return [
-    ...(sol ? [sol] : []),
-    ...tokens.map((t) => solTokenHolding(t, PERIDOT_PROVIDER, SOL_IMAGE)),
-  ];
+  const source = getAssetSource();
+  const holdings: AssetHolding[] = [];
+  if (source.kind !== "wallet") {
+    const lamports = peekCached<number>("wallet.balance") ?? 0;
+    const tokens = peekCached<TokenInfo[]>("wallet.tokens") ?? [];
+    const sol = solHolding(lamports, PERIDOT_PROVIDER, SOL_IMAGE);
+    if (sol) holdings.push(sol);
+    holdings.push(...tokens.map((t) => solTokenHolding(t, PERIDOT_PROVIDER, SOL_IMAGE)));
+  }
+  if (source.kind !== "account") {
+    const wallets = peekCached<LinkedWallet[]>("auth.wallets") ?? [];
+    for (const w of wallets) {
+      if (w.namespace !== "solana") continue;
+      if (source.kind === "wallet" && (source.namespace !== "solana" || source.address !== w.address)) continue;
+      const cached = peekCached<{ balance: number; tokens: TokenBalance[]; tokensIncomplete?: boolean }>(`wallet.assets:${w.address}`);
+      if (!cached || typeof cached.balance !== "number" || !Array.isArray(cached.tokens)) continue;
+      const tag = walletProvider(w.providerCode, "solana");
+      const sol = solHolding(cached.balance, tag, SOL_IMAGE);
+      if (sol) holdings.push(sol);
+      holdings.push(...cached.tokens.map((t) => solTokenHolding(t, tag, SOL_IMAGE)));
+    }
+  }
+  return holdings;
 }
 
 // Assets of one linked external wallet (top-bar source picker). Read-only —
@@ -165,6 +185,13 @@ async function readWalletAssets(
   return read && typeof read === "object" && "balance" in read ? read : null;
 }
 
+type LinkedSolAssets = { balance: number; tokens: TokenBalance[]; tokensIncomplete?: boolean };
+type WalletExtras = {
+  wallets: LinkedWallet[];
+  solExtras: Array<{ tag: ProviderTag; a: LinkedSolAssets | null }>;
+  evmExtras: Array<{ tag: ProviderTag; a: WalletAssets | null }>;
+};
+
 interface HomeProps {
   goSend: () => void;
   goReceive: () => void;
@@ -184,6 +211,8 @@ interface HomeProps {
   pendingCoinSlug: string | null;
   pendingCoinScreen: "coin-detail" | "coin-history";
   onCoinOpened: () => void;
+  /** False while another tab is shown: kept mounted so returning never reloads from scratch. */
+  active?: boolean;
 }
 
 export function Home({
@@ -199,9 +228,10 @@ export function Home({
   pendingCoinSlug,
   pendingCoinScreen,
   onCoinOpened,
+  active = true,
 }: HomeProps) {
   const { peridot } = usePeridot();
-  const d = useHomeData(peridot);
+  const d = useHomeData(peridot, active);
   const wide = useWideLayout();
   // ANT-625 FR2: read-only selection chip (no toggle on Home — Settings is
   // the single place). Links to the Chains group in Settings.
@@ -364,7 +394,7 @@ export function Home({
 // Request budget (per-IP 300/min): slow-changing reads go through cachedRead
 // (see shared/apiCache.ts) and NTFs load only when the Items tab is opened,
 // so revisiting Home costs 3 requests (balance, tokens, fiat) instead of 9.
-function useHomeData(peridot: PeridotClient) {
+function useHomeData(peridot: PeridotClient, active = true) {
   const generation = useRef(0);
   const recoveries = useRef(0);
   const [reloadEpoch, setReloadEpoch] = useState(0);
@@ -373,15 +403,23 @@ function useHomeData(peridot: PeridotClient) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [pid, setPid] = useState<string | null>(null);
   // Seed from this network's last cached read so a reload/switch paints the
-  // previous balance immediately; the load below then refreshes it.
-  const [holdings, setHoldings] = useState<AssetHolding[]>(seedHoldings);
+  // previous portfolio immediately; the load below then refreshes it.
+  const seeded = useRef<{ holdings: AssetHolding[]; market: Map<string, TokenMarket> } | null>(null);
+  if (!seeded.current) {
+    const seededHoldings = seedHoldings();
+    seeded.current = {
+      holdings: seededHoldings,
+      market: peekTokenMarket(seededHoldings.filter((h) => h.amount !== "0" || h.pinned).map((h) => h.mint)),
+    };
+  }
+  const [holdings, setHoldings] = useState<AssetHolding[]>(seeded.current.holdings);
   // Balance = the fiat ledger. null = failed load (error shown separately).
   const [balanceIdr, setBalanceIdr] = useState<string | null>(
     () => peekCached<{ balanceIdr: string }>("fiat.balance")?.balanceIdr ?? null,
   );
   const [balanceError, setBalanceError] = useState<string | null>(null);
   // name/symbol/logo/price per mint (any SPL token, not only the registry).
-  const [market, setMarket] = useState<Map<string, TokenMarket>>(() => new Map());
+  const [market, setMarket] = useState<Map<string, TokenMarket>>(seeded.current.market);
   const [nfts, setNfts] = useState<NftItem[]>([]);
   const [nftsLoaded, setNftsLoaded] = useState(false);
   const [passkeys, setPasskeys] = useState<Authority[]>([]);
@@ -389,7 +427,7 @@ function useHomeData(peridot: PeridotClient) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [currency, setCurrency] = useState<Currency>(getCurrency);
-  const [rates, setRates] = useState<Rates | null>(null);
+  const [rates, setRates] = useState<Rates | null>(peekRates);
   // ANT-625 FR6: custom selection with no smart-account row in the selected
   // set — the screen renders the defined empty state instead of asset lists.
   const [emptySelection, setEmptySelection] = useState(false);
@@ -427,11 +465,65 @@ function useHomeData(peridot: PeridotClient) {
         if (!res.ok || "statusCode" in res.data) throw new Error("Please sign in again.");
         setCacheIdentity((res.data as Identity).pid);
       }
+      // Independent reads start together: chain rows, profile, identity, fiat
+      // balance, passkeys and linked-wallet assets never wait on each other.
       // POST /v1/account is the per-chain row setup; a chain registered in the
-      // dashboard after provisioning only gets its row through it.
-      // Smart-account setup is one provider, not a gate: a backend failure
-      // here must not block Home — linked wallets still render below.
-      const acc = await cachedRead("wallet.me", { ttlMs: 10_000, tier: "device", staleOnError: true }, () => ensureChainRows(peridot));
+      // dashboard after provisioning only gets its row through it. It is one
+      // provider, not a gate: a backend failure must not block Home.
+      const accP = cachedRead("wallet.me", { ttlMs: 10_000, tier: "device", staleOnError: true }, () => ensureChainRows(peridot));
+      const profileP = cachedRead("profile.me", { ttlMs: 60_000, tier: "device", staleOnError: true }, () => peridot.profile.me());
+      const identityP = cachedRead("identity.me", { ttlMs: 60_000, tier: "device", staleOnError: true }, () => peridot.identity.me());
+      const fiatP = cachedRead("fiat.balance", { ttlMs: 10_000, tier: "device", staleOnError: true }, () => peridot.fiat.balance());
+      const passkeysP = cachedRead("passkey.list", { ttlMs: 60_000, tier: "device", staleOnError: true }, () => peridot.passkey.list());
+      const allChains = getCachedChains() ?? [];
+      const evmChains = filterChainAccountsForNetwork(allChains, getNetworkMode());
+      const solanaRow = allChains.find(
+        (c) => c.namespace === "solana" && c.isTestnet === (getNetworkMode() === "testnet"),
+      );
+      const solanaLogo = solanaRow?.logoUrl ?? SOL_IMAGE;
+      const src = source;
+      const linkedP: Promise<LinkedWallet[]> =
+        src.kind === "account"
+          ? Promise.resolve([])
+          : cachedRead("auth.wallets", { ttlMs: 60_000, tier: "device", staleOnError: true }, () => peridot.auth.wallets())
+              .then((rows) => (Array.isArray(rows) ? (rows as LinkedWallet[]) : []))
+              .catch(() => []);
+      // Wallet assets depend only on the linked-wallet list; they run in
+      // parallel with the smart-account reads below instead of after them.
+      const walletExtrasP: Promise<WalletExtras> = linkedP.then(async (wallets): Promise<WalletExtras> => {
+        if (src.kind === "wallet") {
+          const wallet = wallets.find((w) => w.namespace === src.namespace && w.address === src.address);
+          const tag = walletProvider(wallet?.providerCode, src.namespace);
+          if (src.namespace === "solana" && solanaSelected) {
+            const a = await readWalletAssets(peridot, src.address);
+            return { wallets, solExtras: a ? [{ tag, a }] : [], evmExtras: [] };
+          }
+          if (src.namespace === "evm") {
+            const a = await readEvmWalletAssets(src.address, evmChains).catch(() => null);
+            return { wallets, solExtras: [], evmExtras: a ? [{ tag, a }] : [] };
+          }
+          return { wallets, solExtras: [], evmExtras: [] };
+        }
+        if (src.kind === "all") {
+          const [solExtras, evmExtras] = await Promise.all([
+            solanaSelected
+              ? Promise.all(
+                  wallets
+                    .filter((w) => w.namespace === "solana")
+                    .map(async (w) => ({ tag: walletProvider(w.providerCode, "solana"), a: await readWalletAssets(peridot, w.address) })),
+                )
+              : Promise.resolve([] as Array<{ tag: ProviderTag; a: LinkedSolAssets | null }>),
+            Promise.all(
+              wallets
+                .filter((w) => w.namespace === "evm")
+                .map(async (w) => ({ tag: walletProvider(w.providerCode, "evm"), a: await readEvmWalletAssets(w.address, evmChains).catch(() => null) })),
+            ),
+          ]);
+          return { wallets, solExtras, evmExtras };
+        }
+        return { wallets, solExtras: [], evmExtras: [] };
+      });
+      const acc = await accP;
       if (!active()) return;
       const seenRows = filterChainAccountsForNetwork(
         Array.isArray(acc) ? (acc as ChainAccount[]) : [],
@@ -467,18 +559,19 @@ function useHomeData(peridot: PeridotClient) {
       const activationP: Promise<unknown> = solanaOn
         ? cachedRead("wallet.activation", { ttlMs: 60_000, tier: "device", staleOnError: true }, () => peridot.wallet.activation())
         : Promise.resolve(null);
-      const [p, me, lamports, tok, fiat, creds, act] = await Promise.allSettled([
-        cachedRead("profile.me", { ttlMs: 60_000, tier: "device", staleOnError: true }, () => peridot.profile.me()),
-        cachedRead("identity.me", { ttlMs: 60_000, tier: "device", staleOnError: true }, () => peridot.identity.me()),
+      const [p, me, lamports, tok, fiat, creds, act, extras] = await Promise.allSettled([
+        profileP,
+        identityP,
         balanceP,
         tokensP,
-        cachedRead("fiat.balance", { ttlMs: 10_000, tier: "device", staleOnError: true }, () => peridot.fiat.balance()),
-        cachedRead("passkey.list", { ttlMs: 60_000, tier: "device", staleOnError: true }, () => peridot.passkey.list()),
+        fiatP,
+        passkeysP,
         activationP,
+        walletExtrasP,
       ]);
 
       if (!active()) return;
-      const cancelled = [p, me, lamports, tok, fiat, creds, act].find((result) => result.status === "rejected" && isCacheScopeChange(result.reason));
+      const cancelled = [p, me, lamports, tok, fiat, creds, act, extras].find((result) => result.status === "rejected" && isCacheScopeChange(result.reason));
       if (cancelled?.status === "rejected") throw cancelled.reason;
       if (p.status === "fulfilled" && !("statusCode" in p.value)) setProfile(p.value as Profile);
       if (me.status === "fulfilled" && !("statusCode" in me.value)) setPid((me.value as Identity).pid);
@@ -489,7 +582,6 @@ function useHomeData(peridot: PeridotClient) {
       // record and the fiat ledger stay account-level. An external wallet is
       // read straight from the registry RPCs: its own assets never depend on
       // the PeridotID program or factory.
-      const src = source;
       const balances = lamports.status === "fulfilled" ? lamports.value : 0;
       const smartTokens: TokenBalance[] =
         tok.status === "fulfilled" && Array.isArray(tok.value) ? tok.value : [];
@@ -498,25 +590,7 @@ function useHomeData(peridot: PeridotClient) {
       // assets never depend on the PeridotID program, so the "mainnet isn't
       // live" state only speaks for the smart account.
       let externalSource = src.kind === "wallet";
-      const evmChains = filterChainAccountsForNetwork(getCachedChains() ?? [], getNetworkMode());
-      const allChains = getCachedChains() ?? [];
-      const solanaRow = allChains.find(
-        (c) => c.namespace === "solana" && c.isTestnet === (getNetworkMode() === "testnet"),
-      );
-      const solanaLogo = solanaRow?.logoUrl ?? SOL_IMAGE;
-      // Brand (Phantom/MetaMask) of a linked wallet; SOL rows fall back to the
-      // smart account's own provider.
-      const linked =
-        src.kind === "account"
-          ? []
-          : await cachedRead("auth.wallets", { ttlMs: 60_000, tier: "device", staleOnError: true }, () =>
-              peridot.auth.wallets(),
-            ).catch(() => []);
-      const wallets: LinkedWallet[] = Array.isArray(linked) ? linked : [];
-      const tagOf = (namespace: "solana" | "evm", address: string): ProviderTag => {
-        const wallet = wallets.find((w) => w.namespace === namespace && w.address === address);
-        return walletProvider(wallet?.providerCode, namespace);
-      };
+      const wallets: LinkedWallet[] = extras.status === "fulfilled" ? extras.value.wallets : [];
       const holdings: AssetHolding[] = [];
       const addSol = (amount: number, tag: ProviderTag) => {
         const h = solHolding(amount, tag, solanaLogo);
@@ -538,36 +612,14 @@ function useHomeData(peridot: PeridotClient) {
         addSol(balances, PERIDOT_PROVIDER);
         addSolTokens(smartTokens, PERIDOT_PROVIDER);
       }
-      if (src.kind === "wallet" && src.namespace === "solana" && solanaSelected) {
-        const a = await readWalletAssets(peridot, src.address);
-        if (a) {
-          addSol(a.balance, tagOf("solana", src.address));
-          addSolTokens(a.tokens, tagOf("solana", src.address));
-        }
-      } else if (src.kind === "wallet" && src.namespace === "evm") {
-        addEvm(await readEvmWalletAssets(src.address, evmChains), tagOf("evm", src.address));
-      } else if (src.kind === "all") {
-        externalSource = wallets.length > 0;
-        const [solExtras, evmExtras] = await Promise.all([
-          solanaSelected
-            ? Promise.all(
-                wallets
-                  .filter((w) => w.namespace === "solana")
-                  .map(async (w) => ({ tag: walletProvider(w.providerCode, "solana"), a: await readWalletAssets(peridot, w.address) })),
-              )
-            : Promise.resolve([]),
-          Promise.all(
-            wallets
-              .filter((w) => w.namespace === "evm")
-              .map(async (w) => ({ tag: walletProvider(w.providerCode, "evm"), a: await readEvmWalletAssets(w.address, evmChains) })),
-          ),
-        ]);
-        for (const { tag, a } of solExtras) {
+      if (src.kind === "all") externalSource = wallets.length > 0;
+      if (extras.status === "fulfilled") {
+        for (const { tag, a } of extras.value.solExtras) {
           if (!a) continue;
           addSol(a.balance, tag);
           addSolTokens(a.tokens, tag);
         }
-        for (const { tag, a } of evmExtras) addEvm(a, tag);
+        for (const { tag, a } of extras.value.evmExtras) if (a) addEvm(a, tag);
       }
       if (!active()) return;
       setHoldings(holdings);
@@ -662,6 +714,15 @@ function useHomeData(peridot: PeridotClient) {
     void load();
     return () => { generation.current++; };
   }, [load, reloadEpoch]);
+
+  // Returning to a retained Home revalidates in the background: cached
+  // holdings stay painted, so this never shows a loading page.
+  const wasActive = useRef(active);
+  useEffect(() => {
+    if (active && !wasActive.current) void load();
+    wasActive.current = active;
+  }, [active, load]);
+  useRevalidate(() => { if (active) void load(); });
 
   // NFTs are their own section on Home, so they load with the page (60s memo).
   // Strict: skipped entirely while Solana is unselected.

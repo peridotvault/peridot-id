@@ -10,7 +10,7 @@ const B = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 let calls;
 beforeEach(() => {
   calls = [];
-  for (const a of [`solana:${A}`, `solana:${B}`, "coin:eth", "coin:bnb"]) invalidate(`market.quote:${a}`);
+  for (const a of [`solana:${A}`, `solana:${B}`, "coin:eth", "coin:bnb"]) invalidate(`market.quote:v2:${a}`);
   globalThis.fetch = async (url) => {
     calls.push(String(url));
     const assets = new URL(url).searchParams.get("assets").split(",");
@@ -24,7 +24,7 @@ test("batches independent callers through our API and caches each mint", async (
   await getTokenMarket([A, B]); assert.equal(calls.length, 1);
 });
 test("metadata-only quotes without a price still populate token metadata", async () => {
-  invalidate(`market.quote:solana:${A}`);
+  invalidate(`market.quote:v2:solana:${A}`);
   globalThis.fetch = async () => ({
     ok: true,
     json: async () => ({ quotes: [{
@@ -47,7 +47,7 @@ test("a new EVM asset never reuses another coin's response", async () => {
 });
 test("provider failure keeps old observation time and last price", async () => {
   const observedAt = Date.now() - 600_000;
-  await pidDb().cache.put({ key: CACHE_PREFIX + `market.quote:solana:${A}`, at: observedAt, v: CACHE_VERSION, tier: "local", tab: null, value: { asset: `solana:${A}`, priceUsd: 7, observedAt, source: "test", stale: false } });
+  await pidDb().cache.put({ key: CACHE_PREFIX + `market.quote:v2:solana:${A}`, at: observedAt, v: CACHE_VERSION, tier: "local", tab: null, value: { asset: `solana:${A}`, priceUsd: 7, observedAt, source: "test", stale: false } });
   globalThis.fetch = async () => { throw new Error("offline"); };
   const q = (await getTokenMarket([A])).get(A);
   assert.equal(q.priceUsd, 7); assert.equal(q.observedAt, observedAt); assert.equal(q.stale, true);

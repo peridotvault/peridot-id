@@ -8,7 +8,7 @@
 
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
-import { getQuotes } from "./marketApi.ts";
+import { getQuotes, peekQuote } from "./marketApi.ts";
 import { readPref, removePref, writePref } from "./db.ts";
 
 export type Currency = "IDR" | "USD";
@@ -62,10 +62,10 @@ export interface Rates {
   solVolumeUsd24h?: number;
 }
 
-export async function getRates(): Promise<Rates | null> {
-  const quotes = await getQuotes(["coin:sol", "coin:usdc"]);
-  const sol = quotes.get("coin:sol");
-  const usdc = quotes.get("coin:usdc");
+function ratesOf(
+  sol: { priceIdr?: number; priceUsd: number | null; stale: boolean; observedAt: number; marketCapUsd?: number; volumeUsd24h?: number } | null | undefined,
+  usdc: { priceIdr?: number; priceUsd: number | null; stale: boolean; observedAt: number } | null | undefined,
+): Rates | null {
   if (!sol || !usdc || !sol.priceIdr || !usdc.priceIdr || !sol.priceUsd || !usdc.priceUsd || sol.priceUsd <= 0 || usdc.priceUsd <= 0) return null;
   return {
     stale: sol.stale || usdc.stale, observedAt: Math.min(sol.observedAt, usdc.observedAt),
@@ -74,6 +74,16 @@ export async function getRates(): Promise<Rates | null> {
     idrPerUsd: usdc.priceIdr / usdc.priceUsd,
     solMarketCapUsd: sol.marketCapUsd, solVolumeUsd24h: sol.volumeUsd24h,
   };
+}
+
+/** Sync seed for the first frame so a remounted Home does not flash a blank total. */
+export function peekRates(): Rates | null {
+  return ratesOf(peekQuote("coin:sol"), peekQuote("coin:usdc"));
+}
+
+export async function getRates(): Promise<Rates | null> {
+  const quotes = await getQuotes(["coin:sol", "coin:usdc"]);
+  return ratesOf(quotes.get("coin:sol"), quotes.get("coin:usdc"));
 }
 
 /** Whole-IDR string → display in the selected currency. */
