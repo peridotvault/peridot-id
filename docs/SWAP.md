@@ -42,3 +42,29 @@ Buy action until compliance review.
 `execute_batch` is a new additive instruction (disc 36). Mainnet go-live still
 requires deploying/auditing the Solana smart-account program and seeding the
 `solana-mainnet` program contract.
+
+
+## EVM / BSC swaps
+
+The `/swap` screen also supports linked external EVM wallets (MetaMask / Phantom
+EVM) on the chains KyberSwap Aggregator serves: `1` Ethereum, `56` BSC,
+`8453` Base, `42161` Arbitrum, `137` Polygon, `10` Optimism (mainnet rows only).
+
+- Quote endpoint: `POST /v1/wallet/swap/evm/quote` (`chainReference`, `tokenIn`,
+  `tokenOut`, `amountIn`, `owner`). The owner must be a linked `evm` credential
+  of the authenticated PID. The API calls KyberSwap `/routes` + `/route/build`
+  server-side and returns normalized router calldata (`routerAddress`, `data`,
+  `transactionValue`) plus expected/min output.
+- Fee: the same `PID_SWAP_FEE_BPS` (default `50` = 0.5%) is applied in the
+  input token via KyberSwap `feeAmount` + `isInBps=true` + `chargeFeeBy=currency_in`.
+  The API verifies the provider response actually applied the requested fee
+  receiver and bps before returning a quote.
+- Fee recipient: `PID_EVM_SWAP_FEE_RECIPIENT` if set and valid; otherwise the
+  address of `RELAYER_EVM_PRIVATE_KEY`, else the chain's dashboard EVM relayer
+  key. Missing recipient while fee > 0 fails closed (`503`).
+- Client: `swapWithEvmWallet` switches the injected wallet to the chain, checks
+  ERC-20 allowance and sends an exact `approve` transaction (waiting for it)
+  when needed, then sends the router transaction. Success closes the screen,
+  toasts, and invalidates the EVM balance/token caches for that chain + address.
+- Not yet wired: Peridot EVM smart-account swaps (only linked external EVM
+  wallets); the EVM smart account currently has activation/first-action paths.

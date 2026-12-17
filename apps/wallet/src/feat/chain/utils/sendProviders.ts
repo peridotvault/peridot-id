@@ -15,6 +15,8 @@ export interface SendProvider {
   kind: "peridot" | "solana" | "evm";
   /** Linked wallet address (external kinds only). */
   address?: string;
+  /** Linked wallet brand ("phantom" | "metamask"); null when legacy/unknown. */
+  providerCode?: string | null;
   match: (holding: CoinHolding) => boolean;
 }
 
@@ -54,6 +56,7 @@ export function buildSendProviders(coins: Coin[], wallets: LinkedWalletRef[]): S
       image: walletBrandIcon(wallet.providerCode),
       kind: wallet.namespace,
       address: wallet.address,
+      providerCode: wallet.providerCode ?? null,
       // shortcut: a leg carries the brand label, not the address, so two wallets
       // of one brand share a tab. Add the address to AssetHolding when one
       // identity can link two wallets of the same brand.

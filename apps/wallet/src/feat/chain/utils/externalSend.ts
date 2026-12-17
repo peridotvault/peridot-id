@@ -2,6 +2,7 @@
 // the transfer (pid-solana) or the calldata, the injected provider signs and
 // broadcasts. A request the user rejects arrives as the provider's own error.
 import { buildExternalSwap, buildExternalTransfer, type ExternalSwapCall } from "@peridotvault/pid-solana";
+import { EVM_NATIVE_TOKEN } from "../../../shared/data/swap.ts";
 
 interface InjectedSolana {
   connect(opts?: { onlyIfTrusted?: boolean }): Promise<{ publicKey?: { toString(): string } }>;
@@ -21,7 +22,7 @@ interface InjectedEvm {
 
 const page = () =>
   window as unknown as {
-    phantom?: { solana?: InjectedSolana };
+    phantom?: { solana?: InjectedSolana; ethereum?: InjectedEvm };
     solana?: InjectedSolana;
     ethereum?: InjectedEvm;
   };
@@ -40,6 +41,12 @@ function evmProvider(): InjectedEvm | null {
   const ethereum = page().ethereum;
   const list = ethereum?.providers?.length ? ethereum.providers : [ethereum];
   return list.find((p): p is InjectedEvm => p?.isMetaMask === true && p.isPhantom !== true && p.isBraveWallet !== true) ?? null;
+}
+
+/** The injected provider for a linked wallet brand (MetaMask fallback for legacy rows). */
+function evmProviderFor(providerCode?: string | null): InjectedEvm | null {
+  if (providerCode === "phantom") return page().phantom?.ethereum ?? null;
+  return evmProvider();
 }
 
 export function couldSignWith(namespace: "solana" | "evm"): boolean {
@@ -152,6 +159,129 @@ export async function waitForSignature(rpcUrl: string | string[], signature: str
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
   return false;
+}
+
+export function erc20ApproveData(spender: string, amount: string): string {
+  const clean = spender.toLowerCase().replace(/^0x/, "");
+  if (!/^[0-9a-f]{40}$/.test(clean)) throw new Error("Invalid spender address");
+  const padded = clean.padStart(64, "0");
+  const value = BigInt(amount).toString(16).padStart(64, "0");
+  return `0x095ea7b3${padded}${value}`;
+}
+
+async function readEvmAllowance(rpcUrl: string, token: string, owner: string, spender: string): Promise<bigint> {
+  const ownerWord = owner.toLowerCase().replace(/^0x/, "").padStart(64, "0");
+  const spenderWord = spender.toLowerCase().replace(/^0x/, "").padStart(64, "0");
+  const res = await fetch(rpcUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "eth_call",
+      params: [{ to: token, data: `0xdd62ed3e${ownerWord}${spenderWord}` }, "latest"],
+    }),
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!res.ok) throw new Error(`RPC HTTP ${res.status}`);
+  const json = (await res.json()) as { result?: unknown };
+  if (typeof json.result !== "string" || !/^0x[0-9a-fA-F]+$/.test(json.result)) throw new Error("Invalid allowance response");
+  return BigInt(json.result);
+}
+
+export async function waitForEvmTransaction(rpcUrl: string, hash: string, timeoutMs = 60_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(rpcUrl, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getTransactionReceipt", params: [hash] }),
+        signal: AbortSignal.timeout(4000),
+      });
+      if (res.ok) {
+        const json = (await res.json()) as { result?: { status?: unknown } | null };
+        if (json.result) return json.result.status === "0x1";
+      }
+    } catch {
+      /* transient RPC error — poll again */
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  return false;
+}
+
+/** MetaMask / Phantom EVM: approve ERC-20 when required, then send the quoted swap. */
+export async function swapWithEvmWallet(input: {
+  chainReference: string;
+  rpcUrl: string;
+  providerCode?: string | null;
+  from: string;
+  tokenIn: string;
+  tokenOut: string;
+  amountIn: string;
+  routerAddress: string;
+  data: string;
+  transactionValue: string;
+}): Promise<string> {
+  const provider = evmProviderFor(input.providerCode);
+  if (!provider) {
+    throw new Error(input.providerCode === "phantom" ? "Phantom EVM isn't available in this browser." : "MetaMask isn't installed in this browser.");
+  }
+  const accounts = await provider.request({ method: "eth_requestAccounts" }).catch((e: unknown) => {
+    throw new Error(message(e, "Wallet refused the connection."));
+  });
+  const active = Array.isArray(accounts) ? String(accounts[0] ?? accounts?.[0] ?? "") : "";
+  if (active && active.toLowerCase() !== input.from.toLowerCase()) {
+    throw new Error(`Wallet is on ${active.slice(0, 6)}… — switch it to the linked account.`);
+  }
+  await provider
+    .request({ method: "wallet_switchEthereumChain", params: [{ chainId: chainHex(input.chainReference) }] })
+    .catch((e: unknown) => {
+      throw new Error(message(e, "Switch the wallet to this token's chain, then try again."));
+    });
+  if (input.tokenIn.toLowerCase() !== EVM_NATIVE_TOKEN) {
+    let allowance: bigint | null = null;
+    try {
+      allowance = await readEvmAllowance(input.rpcUrl, input.tokenIn, input.from, input.routerAddress);
+    } catch {
+      allowance = null;
+    }
+    if (allowance === null || allowance < BigInt(input.amountIn)) {
+      const approveHash = await provider
+        .request({
+          method: "eth_sendTransaction",
+          params: [{
+            from: input.from,
+            to: input.tokenIn,
+            value: "0x0",
+            data: erc20ApproveData(input.routerAddress, input.amountIn),
+          }],
+        })
+        .catch((e: unknown) => {
+          throw new Error(message(e, "Wallet refused the token approval."));
+        });
+      if (typeof approveHash !== "string") throw new Error("Wallet returned no approval transaction hash.");
+      const approved = await waitForEvmTransaction(input.rpcUrl, approveHash, 90_000);
+      if (!approved) throw new Error("Token approval is still pending — confirm it in your wallet and try the swap again.");
+    }
+  }
+  let value = "0x0";
+  try {
+    value = `0x${BigInt(input.transactionValue || "0").toString(16)}`;
+  } catch {
+    throw new Error("Invalid transaction value");
+  }
+  const hash = await provider
+    .request({
+      method: "eth_sendTransaction",
+      params: [{ from: input.from, to: input.routerAddress, value, data: input.data }],
+    })
+    .catch((e: unknown) => {
+      throw new Error(message(e, "Wallet refused the swap."));
+    });
+  if (typeof hash !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error("Wallet returned no transaction hash.");
+  return hash;
 }
 
 const chainHex = (reference: string) => `0x${Number(reference).toString(16)}`;

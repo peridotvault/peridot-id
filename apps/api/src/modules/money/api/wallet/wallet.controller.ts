@@ -10,7 +10,9 @@ import { RotateAuthorityDto, RotateAuthorityResult } from "../../schemas/wallet/
 import { RotateService } from "../../services/wallet/rotate.service";
 import { SponsoredWithdrawDto, SponsoredWithdrawResult, WithdrawQuoteDto } from "../../schemas/wallet/dto/sponsored-withdraw.dto";
 import { ExecuteBatchQuoteDto, ExecuteQuoteDto, SponsoredExecuteBatchDto, SponsoredExecuteDto, SwapQuoteDto } from "../../schemas/wallet/dto/execute.dto";
+import { EvmSwapQuoteDto } from "../../schemas/wallet/dto/evm-swap.dto";
 import { SwapService } from "../../services/wallet/swap.service";
+import { EvmSwapService } from "../../services/wallet/evm-swap.service";
 import { SponsoredWithdrawService, WithdrawQuote } from "../../services/wallet/sponsored-withdraw.service";
 import { WalletService, WalletView } from "../../services/wallet/wallet.service";
 import { RebalancePreferenceDto, RiskProfileDto } from "../../schemas/wallet/dto/rebalance.dto";
@@ -25,6 +27,7 @@ export class WalletController {
     private readonly rotateService: RotateService,
     private readonly chains: ChainRegistryService,
     private readonly swapService: SwapService,
+    private readonly evmSwapService: EvmSwapService,
     private readonly rebalancePreference: RebalancePreferenceService,
   ) {}
 
@@ -209,6 +212,24 @@ export class WalletController {
       await this.selection(chainRefHeader, chainRefQuery),
       dto.owner,
     );
+  }
+
+  @Post("swap/evm/quote")
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
+  @UseGuards(JwtAuthGuard, UserTokenGuard)
+  async evmSwapQuote(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: EvmSwapQuoteDto,
+  ) {
+    return this.evmSwapService.quote(user.pid, {
+      chainReference: dto.chainReference,
+      tokenIn: dto.tokenIn,
+      tokenOut: dto.tokenOut,
+      amountIn: dto.amountIn,
+      slippageBps: dto.slippageBps,
+      owner: dto.owner,
+    });
   }
 
   @Post("execute-batch/quote")

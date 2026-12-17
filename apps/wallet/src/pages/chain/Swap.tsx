@@ -10,6 +10,7 @@ import { ListRow } from "../../shared/components/ui/ListRow";
 import { Pressable } from "../../shared/components/ui/Pressable";
 import { UIButton } from "../../shared/components/ui/UIButton";
 import { CoinIcon } from "../../feat/chain/components/CoinHoldings";
+import { EvmSwap } from "../../feat/chain/components/EvmSwap";
 import { ProviderTabs } from "../../feat/chain/components/ProviderTabs";
 import { ArrowDownUp, ChevronDown, LoaderCircle } from "../../shared/components/icons";
 import { toast } from "../../shared/components/ui/Toast";
@@ -157,13 +158,22 @@ export function Swap({
     };
   }, [peridot]);
 
-  // Swap runs from one Solana provider: the smart account or a linked external
-  // wallet (Phantom). Providers with no positive Solana balance are not offered.
+  // Swap runs from one provider: smart account or a linked external wallet
+  // (Phantom Solana / MetaMask or Phantom EVM). EVM providers need a positive
+  // EVM leg; Solana providers need a positive Solana leg.
   const providerChoices = useMemo(() => {
+    const hasPositive = (raw: string) => {
+      try { return BigInt(raw) > 0n; } catch { return false; }
+    };
     return buildSendProviders(coins, wallets)
-      .filter((p) => p.kind === "peridot" || p.kind === "solana")
-      .map((p) => ({ provider: p, sellable: sellableSwapTokens(swapTokensFor(coins, p.match)) }))
-      .filter((choice) => choice.sellable.length > 0);
+      .filter((p) => p.kind === "peridot" || p.kind === "solana" || p.kind === "evm")
+      .map((p) => ({
+        provider: p,
+        sellable: p.kind === "evm"
+          ? coins.some((coin) => coin.holdings.some((h) => p.match(h) && h.mint.startsWith("eip155:") && hasPositive(h.raw)))
+          : sellableSwapTokens(swapTokensFor(coins, p.match)).length > 0,
+      }))
+      .filter((choice) => choice.sellable);
   }, [coins, wallets]);
 
   const [providerKey, setProviderKey] = useState("");
@@ -223,7 +233,7 @@ export function Swap({
     buyOptions.find((t) => t.mint === SOL_MINT) ??
     buyOptions[0] ??
     null;
-  const canSwap = !loading && !!active && sellable.length > 0;
+  const canSwap = !loading && !!active;
   const canFlip = canSwap && !!buy && hasPositiveBalance(
     catalogWithHeld.find((t) => t.mint === buy.mint) ?? { raw: "0" } as SwapToken,
   );
@@ -541,6 +551,19 @@ export function Swap({
       setBusy(false);
     }
   };
+
+  if (provider?.kind === "evm") {
+    return (
+      <EvmSwap
+        provider={provider}
+        coins={coins}
+        providers={providerChoices.map((choice) => choice.provider)}
+        activeKey={provider.key}
+        onSelectProvider={selectProvider}
+        onDone={onDone}
+      />
+    );
+  }
 
   const feeDecimals = quote ? (quote.feeMint === quote.outputMint ? (buy?.decimals ?? 0) : (sell?.decimals ?? 0)) : 0;
   const feeSymbol = quote ? (quote.feeMint === quote.outputMint ? (buy?.symbol ?? "") : (sell?.symbol ?? "")) : "";

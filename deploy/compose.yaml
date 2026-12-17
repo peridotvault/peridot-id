@@ -64,6 +64,12 @@ services:
       BLOCKSCOUT_API_KEY: ${BLOCKSCOUT_API_KEY:-}
       # Jupiter swap aggregator key (empty = lite-api with a strict shared rate limit).
       JUPITER_API_KEY: ${JUPITER_API_KEY:-}
+      # Swap integrator fee (shared Solana + EVM, default 50 bps = 0.5%).
+      PID_SWAP_FEE_BPS: ${PID_SWAP_FEE_BPS:-50}
+      # EVM fee recipient (EVM address). Empty = derive from RELAYER_EVM_PRIVATE_KEY
+      # below (or the chain's dashboard relayer key when configured).
+      PID_EVM_SWAP_FEE_RECIPIENT: ${PID_EVM_SWAP_FEE_RECIPIENT:-}
+      RELAYER_EVM_PRIVATE_KEY: ${RELAYER_EVM_PRIVATE_KEY:-}
       # mainnet owns identity; testnet stores data for the same pid only.
       PID_NETWORK: ${PID_NETWORK:-mainnet}
       JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET}
