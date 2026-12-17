@@ -29,6 +29,15 @@ const KEY = "pid_login_ctx";
 /** This tab's session was created by an explicit login here (survives OAuth). */
 const EXPLICIT_KEY = "pid_login_explicit";
 
+/** Browser sessionStorage via the window global (works in Node test fakes too). */
+function loginStorage(): Storage | null {
+  try {
+    return typeof window !== "undefined" ? window.sessionStorage ?? null : null;
+  } catch {
+    return null;
+  }
+}
+
 export function readLoginContext(): LoginContext | null {
   if (typeof window === "undefined") return null;
   const p = readPopupParams();
@@ -46,14 +55,14 @@ export function readLoginContext(): LoginContext | null {
       ...(p.sessionScope ? { sessionScope: p.sessionScope } : {}),
     };
     try {
-      sessionStorage.setItem(KEY, JSON.stringify(ctx));
+      loginStorage()?.setItem(KEY, JSON.stringify(ctx));
     } catch {
       // private mode / storage disabled — delivery still works this load
     }
     return ctx;
   }
   try {
-    const raw = sessionStorage.getItem(KEY);
+    const raw = loginStorage()?.getItem(KEY);
     if (raw) return JSON.parse(raw) as LoginContext;
   } catch {
     // ignore
@@ -63,7 +72,7 @@ export function readLoginContext(): LoginContext | null {
 
 export function clearLoginContext(): void {
   try {
-    sessionStorage.removeItem(KEY);
+    loginStorage()?.removeItem(KEY);
   } catch {
     // ignore
   }
@@ -78,7 +87,7 @@ export function clearLoginContext(): void {
  */
 export function markExplicitLogin(): void {
   try {
-    sessionStorage.setItem(EXPLICIT_KEY, "1");
+    loginStorage()?.setItem(EXPLICIT_KEY, "1");
   } catch {
     // private mode / storage disabled — worst case one extra consent tap
   }
@@ -86,7 +95,7 @@ export function markExplicitLogin(): void {
 
 export function isExplicitLogin(): boolean {
   try {
-    return sessionStorage.getItem(EXPLICIT_KEY) === "1";
+    return loginStorage()?.getItem(EXPLICIT_KEY) === "1";
   } catch {
     return false;
   }
@@ -94,7 +103,7 @@ export function isExplicitLogin(): boolean {
 
 export function clearExplicitLogin(): void {
   try {
-    sessionStorage.removeItem(EXPLICIT_KEY);
+    loginStorage()?.removeItem(EXPLICIT_KEY);
   } catch {
     // ignore
   }
