@@ -123,3 +123,19 @@ test('trending keeps upstream order and losers rank the largest assets ascending
     expect(markets).toBe(2);
   } finally { global.fetch = original; }
 });
+
+test('explore detail carries per-platform contract decimals', () => {
+  const row = {
+    ...detail,
+    platforms: { solana: 'MintSolana', 'binance-smart-chain': '0x1111111111111111111111111111111111111111' },
+    detail_platforms: {
+      solana: { decimal_place: 8 },
+      'binance-smart-chain': { decimal_place: 18 },
+    },
+  };
+  const coin = exploreDetail(row, raw.id);
+  expect(coin.contracts).toEqual([
+    { network: 'solana', address: 'MintSolana', decimals: 8 },
+    { network: 'binance-smart-chain', address: '0x1111111111111111111111111111111111111111', decimals: 18 },
+  ]);
+});

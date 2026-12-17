@@ -271,7 +271,7 @@ export function SendDrawer({
       } else {
         const [, reference, contract] = (mint ?? "").split(":");
         if (!reference) throw new Error("This token has no chain — reload and try again.");
-        signature = await sendWithMetaMask({ reference, from: from.address, to: to.trim(), amount: baseUnits, contract });
+        signature = await sendWithMetaMask({ reference, from: from.address, to: to.trim(), amount: baseUnits, contract, providerCode: from.providerCode });
       }
       closeDrawer(`Sent ${human} from ${from.label}.\nTransaction: ${signature}`);
       play("sent");

@@ -73,9 +73,14 @@ export function exploreDetail(row: any, id: string): ExploreDetail {
   const labels = categories.join(' ').toLowerCase();
   const isXstock = /xstocks/.test(labels);
   const instrument = /tokenized.*(?:etf|exchange.traded.fund)/.test(labels) ? 'tokenized-etf' : /tokenized.*stock/.test(labels) || isXstock ? 'tokenized-stock' : 'crypto';
+  const detailPlatforms = row.detail_platforms && typeof row.detail_platforms === 'object' ? row.detail_platforms : {};
+  const contractDecimals = (network: string): number | null => {
+    const place = detailPlatforms[network]?.decimal_place;
+    return Number.isInteger(place) && place >= 0 && place <= 36 ? place : null;
+  };
   return {
     id, name: row.name.slice(0, 200), symbol: row.symbol.slice(0, 30), image: safeHttps(row.image), decimals: exploreDecimals(row), categories, isXstock, instrument,
-    contracts: Object.entries(row.platforms ?? {}).filter(([network, address]) => network && typeof address === 'string' && address.length > 0 && address.length <= 128).slice(0, 50).map(([network, address]) => ({ network, address: address as string })),
+    contracts: Object.entries(row.platforms ?? {}).filter(([network, address]) => network && typeof address === 'string' && address.length > 0 && address.length <= 128).slice(0, 50).map(([network, address]) => ({ network, address: address as string, decimals: contractDecimals(network) })),
     website: safeHttps(row.links?.homepage?.[0]), coingeckoUrl: `https://www.coingecko.com/en/coins/${encodeURIComponent(id)}`,
     priceUsd: nonnegative(row.market_data?.current_price?.usd), marketCapUsd: nonnegative(row.market_data?.market_cap?.usd), volumeUsd24h: nonnegative(row.market_data?.total_volume?.usd),
     change24h: finite(row.market_data?.price_change_percentage_24h), change7d: finite(row.market_data?.price_change_percentage_7d),

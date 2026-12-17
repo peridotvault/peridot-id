@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { coinSlug, contractOf, historyAsset, shortMint, SOL_COIN_KEY, type Coin } from "../../feat/chain/utils/coins";
 import { BuyDrawer } from "../../feat/chain/components/BuyDrawer";
-import { SOL_MINT } from "../../shared/data/swap";
+import { SOL_MINT, SUPPORTED_EVM_SWAP_REFERENCES } from "../../shared/data/swap";
 import { CoinIcon, HoldingRow } from "../../feat/chain/components/CoinHoldings";
 import { useCopyAddress } from "../../feat/chain/hooks/useCopyAddress";
 import { PushHeader } from "../../shared/components/ui/PushHeader";
@@ -85,11 +85,15 @@ export function CoinDetail({
   // contracts, instrument type) comes from the CoinGecko detail endpoint.
   const exploreId = coin.key.startsWith("explore:") ? coin.key.slice("explore:".length) : null;
   const [marketDetail, setMarketDetail] = useState<ExploreDetail | null>(null);
+  const [marketDetailError, setMarketDetailError] = useState(false);
   const [chainLogos, setChainLogos] = useState<Record<string, string>>({});
   useEffect(() => {
-    if (exploreId === null) { setMarketDetail(null); return; }
+    if (exploreId === null) { setMarketDetail(null); setMarketDetailError(false); return; }
     let alive = true;
-    exploreDetail(exploreId).then((detail) => { if (alive) setMarketDetail(detail); }).catch(() => {});
+    setMarketDetailError(false);
+    exploreDetail(exploreId)
+      .then((detail) => { if (alive) setMarketDetail(detail); })
+      .catch(() => { if (alive) setMarketDetailError(true); });
     return () => { alive = false; };
   }, [exploreId]);
   useEffect(() => {
@@ -251,9 +255,40 @@ export function CoinDetail({
   });
 
   const [buyOpen, setBuyOpen] = useState(false);
+  const detailLoading = exploreId !== null && marketDetail === null && !marketDetailError;
   const solanaMint = contracts.find((c) => c.network === "solana")?.address
     ?? contractOf(coin.key)
     ?? (coin.key === SOL_COIN_KEY ? SOL_MINT : null);
+  const cachedChainRows = getCachedChains() ?? [];
+  const evmChainName = (network: string, reference: string) =>
+    cachedChainRows.find((row) => row.namespace === "eip155" && row.reference === reference && !row.isTestnet)?.name
+    ?? exploreNetworkLabel(network);
+  const evmContracts = contracts.flatMap((c) => {
+    const ref = NETWORK_CHAIN_REF[c.network];
+    if (!ref || ref.namespace !== "eip155" || !ref.reference || !SUPPORTED_EVM_SWAP_REFERENCES.has(ref.reference)) return [];
+    if (!/^0x[0-9a-fA-F]{40}$/.test(c.address)) return [];
+    return [{
+      chainReference: ref.reference,
+      chainName: evmChainName(c.network, ref.reference),
+      tokenAddress: c.address.toLowerCase(),
+      decimals: c.decimals ?? (marketDetail?.decimals && marketDetail.decimals > 0 ? marketDetail.decimals : 18),
+    }];
+  });
+  const evmTargets = evmContracts.length > 0
+    ? evmContracts
+    : coin.holdings.flatMap((holding) => {
+        const match = /^eip155:(\d+)(?::(0x[0-9a-fA-F]{40}))?$/.exec(holding.mint);
+        if (!match) return [];
+        const reference = match[1];
+        const tokenAddress = match[2]?.toLowerCase();
+        if (!tokenAddress || !SUPPORTED_EVM_SWAP_REFERENCES.has(reference)) return [];
+        return [{
+          chainReference: reference,
+          chainName: evmChainName("", reference),
+          tokenAddress,
+          decimals: holding.decimals,
+        }];
+      });
   const { copy, isCopied } = useCopyAddress();
   const m = marketQuote;
   const toDisplay = (usd: number) => priceInCurrency(usd, currency, rates);
@@ -432,9 +467,10 @@ export function CoinDetail({
 
       <div className="sticky bottom-0 z-20 mt-auto border-t border-line bg-background px-6 py-4">
         <UIButton
-          title={`Buy ${coin.symbol.toUpperCase()}`}
+          title={detailLoading ? "Loading…" : `Buy ${coin.symbol.toUpperCase()}`}
           variant="primary"
           className="w-full"
+          disabled={detailLoading}
           onPress={() => setBuyOpen(true)}
         />
       </div>
@@ -444,9 +480,10 @@ export function CoinDetail({
         onClose={() => setBuyOpen(false)}
         heldCoins={heldCoins}
         outputMint={solanaMint ?? ""}
+        evmTargets={evmTargets}
         outputSymbol={coin.symbol.toUpperCase()}
         outputName={displayName}
-        outputDecimals={marketDetail?.decimals ?? coin.decimals}
+        outputDecimals={marketDetail?.decimals && marketDetail.decimals > 0 ? marketDetail.decimals : (solanaMint ? 9 : 18)}
         outputImage={displayImage}
         outputPriceUsd={priceUsd ?? null}
       />

@@ -11,7 +11,7 @@ export interface ExplorePage {
 export interface ExploreDetail {
   id: string; name: string; symbol: string; image: string | null; decimals: number | null; categories: string[];
   isXstock: boolean; instrument: 'tokenized-stock' | 'tokenized-etf' | 'crypto';
-  contracts: { network: string; address: string }[];
+  contracts: { network: string; address: string; decimals?: number | null }[];
   website: string | null; coingeckoUrl: string; priceUsd: number | null;
   marketCapUsd: number | null; volumeUsd24h: number | null;
   change24h: number | null; change7d: number | null; description: string;

@@ -66,5 +66,12 @@ EVM) on the chains KyberSwap Aggregator serves: `1` Ethereum, `56` BSC,
   ERC-20 allowance and sends an exact `approve` transaction (waiting for it)
   when needed, then sends the router transaction. Success closes the screen,
   toasts, and invalidates the EVM balance/token caches for that chain + address.
+- Explore / token detail `BuyDrawer`: `ExploreDetail.contracts` carries the
+  per-network contract decimals; a token's Solana and supported EVM contracts
+  become selectable targets. Solana targets use the Jupiter/Peridot path; EVM
+  targets use the Kyber quote flow and linked MetaMask / Phantom EVM tabs, with
+  a chain selector when the token exists on multiple supported EVM chains.
+  Unpriced tokens accept a direct pay-token amount instead of requiring a USD
+  conversion. Buy is disabled only while Explore detail is still loading.
 - Not yet wired: Peridot EVM smart-account swaps (only linked external EVM
   wallets); the EVM smart account currently has activation/first-action paths.

@@ -48,7 +48,7 @@ export class MarketService {
   }
   async exploreAsset(id: string): Promise<ExploreDetail> {
     if (!this.provider.exploreDetail) throw new ServiceUnavailableException('Asset metadata unavailable');
-    return this.catalogRead(`explore-detail:v1:${id}`, 3_600_000, () => this.provider.exploreDetail!(id));
+    return this.catalogRead(`explore-detail:v2:${id}`, 3_600_000, () => this.provider.exploreDetail!(id));
   }
   async rwaList(page: number): Promise<RwaMarketPage> {
     if (!this.provider.rwaMarkets) throw new ServiceUnavailableException('RWA data unavailable');

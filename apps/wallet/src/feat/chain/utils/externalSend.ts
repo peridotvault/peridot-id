@@ -303,9 +303,13 @@ export async function sendWithMetaMask(input: {
   amount: string;
   /** ERC-20 contract; omitted = the chain's native coin. */
   contract?: string;
+  /** Linked wallet brand ("phantom" uses Phantom's EVM provider). */
+  providerCode?: string | null;
 }): Promise<string> {
-  const provider = evmProvider();
-  if (!provider) throw new Error("MetaMask isn't installed in this browser.");
+  const provider = evmProviderFor(input.providerCode);
+  if (!provider) {
+    throw new Error(input.providerCode === "phantom" ? "Phantom EVM isn't available in this browser." : "MetaMask isn't installed in this browser.");
+  }
   await provider
     .request({ method: "wallet_switchEthereumChain", params: [{ chainId: chainHex(input.reference) }] })
     .catch(() => {

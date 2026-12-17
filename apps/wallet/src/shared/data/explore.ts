@@ -38,7 +38,7 @@ export function swapMarketTokens() {
 }
 
 export function exploreDetail(id: string) {
-  return cachedRead<ExploreDetail>(`explore-detail:${id}`, { ttlMs: 3_600_000, tier: 'device', staleOnError: true }, async () => {
+  return cachedRead<ExploreDetail>(`explore-detail:v2:${id}`, { ttlMs: 3_600_000, tier: 'device', staleOnError: true }, async () => {
     const result = await read<ExploreDetail>(`explore/${encodeURIComponent(id)}`);
     if (result.id !== id || !Array.isArray(result.contracts) || !Array.isArray(result.categories)) throw new Error('Invalid asset metadata');
     return result;
