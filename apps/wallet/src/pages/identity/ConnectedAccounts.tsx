@@ -189,6 +189,15 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
         ? "Google"
         : c.provider;
 
+  // Same brand can hold several accounts (e.g. two Phantom addresses): append
+  // the masked address so the rows stay distinguishable.
+  const displayLabel = (c: Pick<IdentityCredential, "provider" | "providerCode" | "providerUserId">): string => {
+    const key = c.providerCode ?? c.provider;
+    const dup = credentials.filter((x) => (x.providerCode ?? x.provider) === key).length > 1;
+    const addr = c.providerUserId;
+    return dup && addr ? `${walletLabel(c)} (${addr.length > 12 ? `${addr.slice(0, 4)}…${addr.slice(-4)}` : addr})` : walletLabel(c);
+  };
+
   /** Link a discovered wallet to this PID. The signature proves control; keys never leave the extension. */
   const link = async (wallet: WalletConnector) => {
     setBusy(true);
@@ -240,10 +249,10 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
     }
   };
 
-  const unlink = async (id: string, credential: Pick<IdentityCredential, "provider" | "providerCode">) => {
+  const unlink = async (id: string, credential: Pick<IdentityCredential, "provider" | "providerCode" | "providerUserId">) => {
     if (
       !(await confirm({
-        title: `Unlink ${walletLabel(credential)}?`,
+        title: `Unlink ${displayLabel(credential)}?`,
         description: "Google works as a recovery login. Unlinking it means you rely on your passkeys to sign in.",
         confirmLabel: "Unlink",
       }))
@@ -333,7 +342,7 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
               <ListRow>
                 <CredentialTile providerCode={c.providerCode} />
                 <div className="flex flex-1 flex-col gap-0.5">
-                  <span className="font-sans text-base font-semibold text-foreground">{walletLabel(c)}</span>
+                  <span className="font-sans text-base font-semibold text-foreground">{displayLabel(c)}</span>
                   <span className="font-sans text-xs text-muted-foreground">
                     {c.email ??
                       (c.providerUserId && c.providerUserId.length > 20
