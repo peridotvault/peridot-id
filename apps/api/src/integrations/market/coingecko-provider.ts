@@ -275,9 +275,9 @@ export class CoinGeckoProvider implements MarketProvider {
         if (!a || !mints.includes(`solana:${a.address}`)) continue;
         const usd = number(a.price_usd);
         const priceUsd = usd !== undefined && usd > 0 ? usd : null;
-        const name = typeof a.name === "string" ? a.name : undefined;
-        const symbol = typeof a.symbol === "string" ? a.symbol : undefined;
-        const image = typeof a.image_url === "string" ? a.image_url : undefined;
+        const name = typeof a.name === "string" && a.name.trim() ? a.name : undefined;
+        const symbol = typeof a.symbol === "string" && a.symbol.trim() ? a.symbol : undefined;
+        const image = typeof a.image_url === "string" && a.image_url.trim() ? a.image_url : undefined;
         // A token the onchain index knows but cannot price is still useful as
         // metadata (name/symbol/logo); never drop it just because price is null.
         if (priceUsd === null && !name && !symbol) continue;

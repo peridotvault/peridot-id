@@ -574,7 +574,10 @@ function useHomeData(peridot: PeridotClient) {
       // Market data (CoinGecko onchain) for every listed Solana mint — priced
       // tokens, unregistered tokens and pinned rows alike. EVM native coins
       // carry their own price from evmAssets; SOL is priced from the FX rates.
-      const mints = [...new Set(holdings.map((h) => h.mint))].filter(
+      // Only tokens that can actually render (nonzero or pinned) are quoted:
+      // a wallet's empty token accounts are dust, not assets, and quoting them
+      // persisted metadata for dozens of unheld mints.
+      const mints = [...new Set(holdings.filter((h) => h.pinned || h.amount !== "0").map((h) => h.mint))].filter(
         (m) => m !== SOL_COIN_KEY && !evmMarket.has(m),
       );
       const chainMarket = mints.length ? await getTokenMarket(mints) : new Map<string, TokenMarket>();

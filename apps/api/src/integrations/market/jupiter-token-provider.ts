@@ -45,14 +45,19 @@ export class JupiterTokenProvider {
 
   private quoteOf(mint: string, token: JupiterToken | undefined): ProviderQuote | null {
     if (!token || typeof token.symbol !== "string" || typeof token.name !== "string") return null;
+    const name = token.name.trim().slice(0, 200);
+    const symbol = token.symbol.trim().slice(0, 30);
+    // A mint Jupiter cannot name is not a token listing — never persist a
+    // blank placeholder as metadata (a held token with no identity is noise).
+    if (!name && !symbol) return null;
     const price = typeof token.usdPrice === "number" && Number.isFinite(token.usdPrice) && token.usdPrice > 0 ? token.usdPrice : null;
     const tags = Array.isArray(token.tags) ? token.tags.filter((t): t is string => typeof t === "string") : [];
     return {
       asset: `solana:${mint}`,
       address: mint,
       priceUsd: price,
-      name: token.name.slice(0, 200),
-      symbol: token.symbol.slice(0, 30),
+      name: name || symbol,
+      symbol: symbol || name,
       image: typeof token.icon === "string" && /^https:\/\//.test(token.icon) ? token.icon : undefined,
       // Metadata fallback is not a market index: a held token must remain
       // visible even when neither source has liquidity/volume data.

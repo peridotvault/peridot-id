@@ -17,6 +17,7 @@ function setup() {
   const repo = {
     get: jest.fn(async (key: string) => cache.get(key) ?? null),
     put: jest.fn(async (key: string, value: unknown, at: number) => { cache.set(key, { value, at }); }),
+    delete: jest.fn(async (key: string) => { cache.delete(key); }),
     points: jest.fn(async (asset: string, resolution: number, from: number, to: number) => (points.get(`${asset}:${resolution}`) ?? []).filter(([t]) => t >= from && t <= to)),
     savePoints: jest.fn(async (asset: string, resolution: number, _source: string, fresh: [number, number][]) => {
       const key = `${asset}:${resolution}`;
@@ -414,6 +415,20 @@ test("MarketService falls back to Jupiter token metadata for Solana mints CoinGe
     asset: `solana:${mint}`, priceUsd: 696.18, name: "iShares Core S&P 500 ETF (Ondo Tokenized)", symbol: "IVVon",
     source: "jupiter-token", marketIndexed: false, verified: true,
   })]);
+});
+
+test("MarketService drops a persisted quote no provider can identify (DB is only a cache)", async () => {
+  const { repo, provider, transfers, cache } = setup();
+  const mint = "GQuWniZTy4kJca88NzVM2bxtjvkorTQjX29FBcGQcnkM";
+  const asset = `solana:${mint}`;
+  cache.set(`quote:${asset}`, { at: Date.now(), value: { asset, address: mint, priceUsd: null, name: "", symbol: "", source: "jupiter-token", observedAt: Date.now() } });
+  provider.quotes.mockImplementation(async (assets: string[]) => assets.includes(asset) ? [] : assets.map(quote));
+  const jupiter = { quotes: jest.fn(async () => []) };
+  const service = new MarketService(repo as any, provider, transfers, transfers, jupiter as any);
+  const result = await service.quotes([asset, "coin:sol"]);
+  expect(result.missing).toEqual([asset]);
+  expect(cache.has(`quote:${asset}`)).toBe(false);
+  expect(result.quotes.map((q) => q.asset)).toEqual(["coin:sol"]);
 });
 
 test("MarketService fills an unpriced CoinGecko SPL quote from Jupiter", async () => {

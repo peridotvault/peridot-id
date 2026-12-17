@@ -36,11 +36,9 @@ describe("buildCoins", () => {
     assert.equal(coins[1].name, "USD Coin");
   });
 
-  it("falls back to short mint for unknown tokens", () => {
-    const [, coin] = buildCoins([sol(1), holding({ amount: "5", decimals: 0 })]);
-    assert.equal(coin.symbol, shortMint(UNKNOWN));
-    assert.equal(coin.name, shortMint(UNKNOWN));
-    assert.equal(coin.image, undefined);
+  it("hides anonymous SPL tokens no source can name", () => {
+    const coins = buildCoins([sol(1), holding({ amount: "5", decimals: 0 })]);
+    assert.deepEqual(coins.map((c) => c.symbol), ["SOL"]);
   });
 
   it("prefers enriched registry symbol", () => {
