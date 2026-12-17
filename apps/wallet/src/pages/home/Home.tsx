@@ -44,7 +44,7 @@ import { exploreCoinFromDetail } from "../../feat/explore/utils/coin";
 import { walletBrandIcon, walletBrandLabel } from "../../shared/data/walletBrand";
 import { AssetSection } from "../../feat/chain/components/AssetSection";
 import { getAssetSource, subscribeAssetSource } from "../../shared/data/assetSource";
-import { subscribeWalletRefresh } from "../../shared/data/walletRefresh";
+import { notifyWalletMutated, subscribeWalletRefresh } from "../../shared/data/walletRefresh";
 import {
   estimateHistory,
   getTokenMarket,
@@ -722,6 +722,23 @@ function useHomeData(peridot: PeridotClient) {
       void load();
     });
   }, [load]);
+
+  // Returning from an external wallet (Phantom tab/extension) or refocusing
+  // the app re-reads the selected source so tokens added outside PeridotID
+  // appear without a full reload.
+  useEffect(() => {
+    const refresh = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      const linked = peekCached<LinkedWallet[]>("auth.wallets") ?? [];
+      notifyWalletMutated(linked.filter((w) => w.namespace === "solana").map((w) => w.address));
+    };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, []);
 
   const st = activation?.status;
   return {

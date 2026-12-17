@@ -5,6 +5,7 @@ import { OnchainTokens } from "../../../../integrations/chain/onchain-tokens-pro
 import { OnchainTransfers, TRANSFER_PROVIDER } from "../../../../integrations/chain/onchain-transfers-provider";
 import { TOKEN_PROVIDER } from "../../../../integrations/chain/token-provider";
 import { CoinGeckoProvider } from "../../../../integrations/market/coingecko-provider";
+import { JupiterTokenProvider } from "../../../../integrations/market/jupiter-token-provider";
 import { MARKET_PROVIDER } from "../../../../integrations/market/market-provider";
 import { MarketRepository } from "../../repositories/market/market.repository";
 import { MarketService } from "./market.service";
@@ -12,6 +13,7 @@ import { MarketService } from "./market.service";
   providers: [
     MarketRepository,
     MarketService,
+    JupiterTokenProvider,
     { provide: MARKET_PROVIDER, useClass: CoinGeckoProvider },
     // Wallet trades and transfers come only from the onchain index
     // (chains 1/56/8453/42161). No Pro key means the feed is off, not that

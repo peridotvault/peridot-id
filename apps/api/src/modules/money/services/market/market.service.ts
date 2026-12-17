@@ -1,9 +1,10 @@
 import type { ExploreQuery } from '../../schemas/market/market.dto';
 import type { ExplorePage, ExploreDetail } from '../../../../integrations/market/explore-provider';
-import { BadRequestException, Inject, Injectable, ServiceUnavailableException } from "@nestjs/common";
+import { BadRequestException, Inject, Injectable, Optional, ServiceUnavailableException } from "@nestjs/common";
 import { TRANSFER_PROVIDER, type TransferProvider } from "../../../../integrations/chain/onchain-transfers-provider";
 import { TOKEN_PROVIDER, type TokenProvider } from "../../../../integrations/chain/token-provider";
-import { MARKET_PROVIDER, type MarketProvider } from "../../../../integrations/market/market-provider";
+import { MARKET_PROVIDER, type MarketProvider, type ProviderQuote } from "../../../../integrations/market/market-provider";
+import { JupiterTokenProvider } from "../../../../integrations/market/jupiter-token-provider";
 import { MarketRepository } from "../../repositories/market/market.repository";
 import type { MarketHistory, MarketQuote, MarketWalletToken, MarketWalletTradePage, MarketWalletTransferPage } from "../../schemas/market/market.dto";
 import type { RwaDetail, RwaMarketPage, SolanaTokenMarket } from "@peridotvault/pid-types";
@@ -21,6 +22,7 @@ export class MarketService {
     @Inject(MARKET_PROVIDER) private readonly provider: MarketProvider,
     @Inject(TRANSFER_PROVIDER) private readonly transfers: TransferProvider,
     @Inject(TOKEN_PROVIDER) private readonly tokens: TokenProvider,
+    @Optional() private readonly jupiterTokens?: JupiterTokenProvider,
   ) {}
   private async catalogRead<T extends { fetchedAt: number; stale: boolean }>(key: string, ttl: number, load: () => Promise<T>): Promise<T> {
     const hit = await this.read(key);
@@ -106,8 +108,31 @@ export class MarketService {
         }
         for (const chunk of chunks) {
           void this.provider.quotes(chunk).then(async (quotes) => {
-            for (const a of chunk) {
+            // Solana mints CoinGecko Onchain did not answer (or left unpriced)
+            // fall back to the Jupiter token directory for metadata/price.
+            const unresolved = chunk.filter((a) => {
+              if (!a.startsWith("solana:")) return false;
               const quote = quotes.find((q) => q.asset === a);
+              return !quote || quote.verified !== true || quote.priceUsd === null || !quote.name || !quote.symbol || !quote.image;
+            });
+            const fallback = unresolved.length && this.jupiterTokens
+              ? await this.jupiterTokens.quotes(unresolved).catch(() => [] as ProviderQuote[])
+              : [];
+            const byAsset = new Map(fallback.map((q) => [q.asset, q]));
+            for (const a of chunk) {
+              const primary = quotes.find((q) => q.asset === a);
+              const extra = byAsset.get(a);
+              const quote = primary && extra
+                ? {
+                    ...extra,
+                    ...Object.fromEntries(Object.entries(primary).filter(([, value]) => value !== undefined && value !== null)),
+                    priceUsd: primary.priceUsd ?? extra.priceUsd,
+                    name: primary.name ?? extra.name,
+                    symbol: primary.symbol ?? extra.symbol,
+                    image: primary.image ?? extra.image,
+                    verified: primary.verified === true || extra.verified === true,
+                  } as ProviderQuote
+                : primary ?? extra;
               if (!quote) { queue.get(a)!.reject(new Error("Quote unavailable")); continue; }
               try {
                 const now = Date.now();
@@ -124,7 +149,13 @@ export class MarketService {
   async quotes(assets: string[]): Promise<{ quotes: MarketQuote[]; missing: string[] }> {
     const unique = [...new Set(assets)];
     const hits = await Promise.all(unique.map((a) => this.read(`quote:${a}`)));
-    const due = unique.filter((_, i) => !hits[i] || Date.now() - hits[i]!.at >= QUOTE_TTL);
+    const due = unique.filter((asset, i) => {
+      const hit = hits[i];
+      if (!hit || Date.now() - hit.at >= QUOTE_TTL) return true;
+      // One-time refresh for old SPL quote rows stored before the verified flag
+      // existed (otherwise a low-liquidity token stays hidden until TTL).
+      return asset.startsWith("solana:") && (hit.value as MarketQuote).verified === undefined;
+    });
     if (due.length) {
       const update = Promise.allSettled(due.map((asset) => this.refreshQuote(asset)));
       // Existing users get their last quote immediately; cold misses wait once.

@@ -113,10 +113,11 @@ export class MarketHistoryQuery {
   days = 1;
 }
 export interface MarketQuote {
-  asset: string; priceUsd: number; priceIdr?: number;
+  asset: string; /** Null = metadata-only row for a held token without a price. */
+  priceUsd: number | null; priceIdr?: number;
   name?: string; symbol?: string; image?: string; address?: string;
   marketCapUsd?: number; fdvUsd?: number; volumeUsd24h?: number;
-  liquidityUsd?: number; marketIndexed?: boolean;
+  liquidityUsd?: number; marketIndexed?: boolean; verified?: boolean;
   source: string; observedAt: number; stale: boolean;
 }
 export interface MarketHistory {

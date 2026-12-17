@@ -31,7 +31,27 @@ export interface TokenMarket {
 /** Only requested assets are returned; freshness is tracked independently per mint. */
 export async function getTokenMarket(mints: string[]): Promise<Map<string, TokenMarket>> {
   const quotes = await getQuotes(mints.map((m) => `solana:${m}`));
-  return new Map([...quotes].map(([asset, quote]) => [asset.slice(7), quote]));
+  const out = new Map<string, TokenMarket>();
+  for (const [asset, quote] of quotes) {
+    const priceUsd = typeof quote.priceUsd === "number" && Number.isFinite(quote.priceUsd) && quote.priceUsd > 0 ? quote.priceUsd : undefined;
+    out.set(asset.slice(7), {
+      name: quote.name,
+      symbol: quote.symbol,
+      image: quote.image,
+      address: quote.address,
+      ...(priceUsd === undefined ? {} : { priceUsd }),
+      observedAt: quote.observedAt,
+      stale: quote.stale,
+      source: quote.source,
+      marketCapUsd: quote.marketCapUsd,
+      fdvUsd: quote.fdvUsd,
+      volumeUsd24h: quote.volumeUsd24h,
+      liquidityUsd: quote.liquidityUsd,
+      marketIndexed: quote.marketIndexed,
+      verified: quote.verified,
+    });
+  }
+  return out;
 }
 
 // --- portfolio history (Total Balance graph) --------------------------------

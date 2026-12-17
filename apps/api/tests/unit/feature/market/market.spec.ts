@@ -364,3 +364,77 @@ test("an Explore-only CoinGecko id charts through the coin market_chart path", a
     expect(points.map(([, price]) => price)).toEqual([10, 12, 14]);
   } finally { global.fetch = original; }
 });
+
+test("CoinGecko keeps metadata-only SPL quotes and propagates verified", async () => {
+  const original = global.fetch;
+  const mint = "CqW2pd6dCPG9xKZfAsTovzDsMmAGKJSDBNcwM96ondo";
+  global.fetch = (async (url: string) => {
+    const u = String(url);
+    if (u.includes("/onchain/networks/solana/tokens/multi/")) {
+      return {
+        ok: true, status: 200,
+        json: async () => ({ data: [{ attributes: {
+          address: mint, name: "iShares Core S&P 500 ETF (Ondo Tokenized)", symbol: "IVVon",
+          image_url: "https://img.test/ivvon.png", price_usd: null,
+          coingecko_coin_id: "ishares-core-s-p-500-etf-ondo-tokenized-etf",
+          total_reserve_in_usd: "0", volume_usd: { h24: "0" }, market_cap_usd: null, fdv_usd: null,
+        } }] }),
+      } as any;
+    }
+    throw new Error(`unexpected ${u}`);
+  }) as any;
+  try {
+    const provider = new CoinGeckoProvider({ get: (k: string) => (k === "COINGECKO_PRO_API_KEY" ? "pro-key" : undefined) } as any);
+    const rows = await provider.quotes([`solana:${mint}`]);
+    expect(rows).toEqual([expect.objectContaining({
+      asset: `solana:${mint}`, address: mint, priceUsd: null,
+      name: "iShares Core S&P 500 ETF (Ondo Tokenized)", symbol: "IVVon",
+      image: "https://img.test/ivvon.png", marketIndexed: true, verified: true,
+    })]);
+  } finally {
+    global.fetch = original;
+  }
+});
+
+test("MarketService falls back to Jupiter token metadata for Solana mints CoinGecko misses", async () => {
+  const { repo, provider, transfers } = setup();
+  const mint = "CqW2pd6dCPG9xKZfAsTovzDsMmAGKJSDBNcwM96ondo";
+  provider.quotes.mockResolvedValueOnce([]);
+  const jupiter = {
+    quotes: jest.fn(async (assets: string[]) => assets.map((asset) => ({
+      asset, priceUsd: 696.18, name: "iShares Core S&P 500 ETF (Ondo Tokenized)", symbol: "IVVon",
+      image: "https://img.test/ivvon.webp", address: mint, marketIndexed: false, verified: true,
+      source: "jupiter-token", observedAt: Date.now(), stale: false,
+    }))),
+  };
+  const service = new MarketService(repo as any, provider, transfers, transfers, jupiter as any);
+  const result = await service.quotes([`solana:${mint}`]);
+  expect(jupiter.quotes).toHaveBeenCalledWith([`solana:${mint}`]);
+  expect(result.quotes).toEqual([expect.objectContaining({
+    asset: `solana:${mint}`, priceUsd: 696.18, name: "iShares Core S&P 500 ETF (Ondo Tokenized)", symbol: "IVVon",
+    source: "jupiter-token", marketIndexed: false, verified: true,
+  })]);
+});
+
+test("MarketService fills an unpriced CoinGecko SPL quote from Jupiter", async () => {
+  const { repo, provider, transfers } = setup();
+  const mint = "CqW2pd6dCPG9xKZfAsTovzDsMmAGKJSDBNcwM96ondo";
+  const quote = (priceUsd: number | null) => ({
+    asset: `solana:${mint}`, address: mint, priceUsd,
+    name: "iShares Core S&P 500 ETF (Ondo Tokenized)", symbol: "IVVon",
+    image: "https://img.test/ivvon.png", marketIndexed: true, verified: true,
+    source: "coingecko-onchain", observedAt: Date.now(), stale: false,
+  });
+  provider.quotes.mockResolvedValueOnce([quote(null)] as any);
+  const jupiter = {
+    quotes: jest.fn(async (assets: string[]) => assets.map((asset) => ({
+      ...quote(696.18), asset, source: "jupiter-token", marketIndexed: false,
+    }))),
+  };
+  const service = new MarketService(repo as any, provider, transfers, transfers, jupiter as any);
+  const result = await service.quotes([`solana:${mint}`]);
+  expect(jupiter.quotes).toHaveBeenCalledWith([`solana:${mint}`]);
+  expect(result.quotes[0]).toMatchObject({
+    asset: `solana:${mint}`, priceUsd: 696.18, symbol: "IVVon", verified: true,
+  });
+});

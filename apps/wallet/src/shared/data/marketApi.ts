@@ -3,9 +3,10 @@ import { API_BASE_URL } from "../app/config.ts";
 import { cachedRead, peekCached } from "./apiCache.ts";
 
 export interface Quote {
-  asset: string; priceUsd: number; priceIdr?: number; name?: string; symbol?: string;
+  asset: string; /** Null = metadata-only quote for a held token without a price. */
+  priceUsd: number | null; priceIdr?: number; name?: string; symbol?: string;
   image?: string; address?: string; marketCapUsd?: number; fdvUsd?: number; volumeUsd24h?: number;
-  liquidityUsd?: number; marketIndexed?: boolean;
+  liquidityUsd?: number; marketIndexed?: boolean; verified?: boolean;
   source: string; observedAt: number; stale: boolean;
 }
 export interface PriceHistory {
@@ -40,7 +41,12 @@ function requestQuote(asset: string): Promise<Quote> {
         void get<{ quotes: Quote[] }>(`quotes?assets=${encodeURIComponent(chunk.join(","))}`).then((result) => {
           if (!Array.isArray(result.quotes)) throw new Error("Invalid quotes");
           for (const a of chunk) {
-            const q = result.quotes.find((q) => q.asset === a && Number.isFinite(q.priceUsd) && q.priceUsd > 0 && Number.isFinite(q.observedAt));
+            const q = result.quotes.find((q) => {
+              if (q.asset !== a || !Number.isFinite(q.observedAt)) return false;
+              const priced = typeof q.priceUsd === "number" && Number.isFinite(q.priceUsd) && q.priceUsd > 0;
+              const named = (typeof q.name === "string" && q.name.length > 0) || (typeof q.symbol === "string" && q.symbol.length > 0);
+              return priced || named;
+            });
             for (const waiter of batch.get(a) ?? []) q ? waiter.resolve(q) : waiter.reject(new Error("Quote unavailable"));
           }
         }).catch((e) => { for (const a of chunk) for (const waiter of batch.get(a) ?? []) waiter.reject(e); });

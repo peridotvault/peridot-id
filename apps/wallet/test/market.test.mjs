@@ -23,6 +23,23 @@ test("batches independent callers through our API and caches each mint", async (
   assert.equal(calls.length, 1); assert.ok(calls[0].includes("/v1/market/quotes"));
   await getTokenMarket([A, B]); assert.equal(calls.length, 1);
 });
+test("metadata-only quotes without a price still populate token metadata", async () => {
+  invalidate(`market.quote:solana:${A}`);
+  globalThis.fetch = async () => ({
+    ok: true,
+    json: async () => ({ quotes: [{
+      asset: `solana:${A}`, priceUsd: null, name: "iShares Core S&P 500 ETF", symbol: "IVVon",
+      image: "https://img.test/ivvon.webp", marketIndexed: false, verified: true,
+      source: "jupiter-token", observedAt: Date.now(), stale: false,
+    }] }),
+  });
+  const q = (await getTokenMarket([A])).get(A);
+  assert.equal(q.name, "iShares Core S&P 500 ETF");
+  assert.equal(q.symbol, "IVVon");
+  assert.equal(q.priceUsd, undefined);
+  assert.equal(q.verified, true);
+});
+
 test("a new EVM asset never reuses another coin's response", async () => {
   assert.ok((await getQuotes(["ethereum"])).has("coin:eth"));
   assert.ok((await getQuotes(["binancecoin"])).has("coin:bnb"));

@@ -272,9 +272,22 @@ export class CoinGeckoProvider implements MarketProvider {
       if (!Array.isArray(json?.data)) throw new Error("Invalid market response");
       for (const item of json.data) {
         const a = item?.attributes;
-        const usd = number(a?.price_usd);
-        if (!a || usd === undefined || usd <= 0 || !mints.includes(`solana:${a.address}`)) continue;
-        result.push({ asset: `solana:${a.address}`, address: a.address, priceUsd: usd, name: typeof a.name === "string" ? a.name : undefined, symbol: typeof a.symbol === "string" ? a.symbol : undefined, image: typeof a.image_url === "string" ? a.image_url : undefined, marketCapUsd: number(a.market_cap_usd), fdvUsd: number(a.fdv_usd), volumeUsd24h: number(a.volume_usd?.h24), liquidityUsd: number(a.total_reserve_in_usd), marketIndexed: true, source: "coingecko-onchain", observedAt: Date.now(), stale: false });
+        if (!a || !mints.includes(`solana:${a.address}`)) continue;
+        const usd = number(a.price_usd);
+        const priceUsd = usd !== undefined && usd > 0 ? usd : null;
+        const name = typeof a.name === "string" ? a.name : undefined;
+        const symbol = typeof a.symbol === "string" ? a.symbol : undefined;
+        const image = typeof a.image_url === "string" ? a.image_url : undefined;
+        // A token the onchain index knows but cannot price is still useful as
+        // metadata (name/symbol/logo); never drop it just because price is null.
+        if (priceUsd === null && !name && !symbol) continue;
+        result.push({
+          asset: `solana:${a.address}`, address: a.address, priceUsd, name, symbol, image,
+          marketCapUsd: number(a.market_cap_usd), fdvUsd: number(a.fdv_usd), volumeUsd24h: number(a.volume_usd?.h24),
+          liquidityUsd: number(a.total_reserve_in_usd), marketIndexed: true,
+          verified: typeof a.coingecko_coin_id === "string" && a.coingecko_coin_id.length > 0,
+          source: "coingecko-onchain", observedAt: Date.now(), stale: false,
+        });
       }
     }
     return result;

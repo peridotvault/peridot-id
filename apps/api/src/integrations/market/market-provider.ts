@@ -1,12 +1,15 @@
 import type { ExploreOrder, ExploreScope, ExplorePage, ExploreDetail } from './explore-provider';
 import type { RwaDetail, RwaMarketPage, SolanaTokenMarket } from '@peridotvault/pid-types';
 export interface ProviderQuote {
-  asset: string; priceUsd: number; priceIdr?: number; name?: string; symbol?: string;
+  asset: string; /** Null = metadata-only row (held token the source cannot price). */
+  priceUsd: number | null; priceIdr?: number; name?: string; symbol?: string;
   image?: string; address?: string; marketCapUsd?: number; fdvUsd?: number; volumeUsd24h?: number;
   /** Pool liquidity (USD) behind the quoted price. */
   liquidityUsd?: number;
   /** True when the source indexes this token's market (absence of data is then meaningful). */
   marketIndexed?: boolean;
+  /** Provider maps this contract to a known coin / verified token. */
+  verified?: boolean;
   source: string; observedAt: number; stale: boolean;
 }
 export interface ProviderTrade {

@@ -66,7 +66,7 @@ export async function getRates(): Promise<Rates | null> {
   const quotes = await getQuotes(["coin:sol", "coin:usdc"]);
   const sol = quotes.get("coin:sol");
   const usdc = quotes.get("coin:usdc");
-  if (!sol || !usdc || !sol.priceIdr || !usdc.priceIdr || usdc.priceUsd <= 0) return null;
+  if (!sol || !usdc || !sol.priceIdr || !usdc.priceIdr || !sol.priceUsd || !usdc.priceUsd || sol.priceUsd <= 0 || usdc.priceUsd <= 0) return null;
   return {
     stale: sol.stale || usdc.stale, observedAt: Math.min(sol.observedAt, usdc.observedAt),
     solIdr: sol.priceIdr, solUsd: sol.priceUsd,

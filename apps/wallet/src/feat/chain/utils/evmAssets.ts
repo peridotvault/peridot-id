@@ -168,7 +168,12 @@ export function buildEvmRows(
 async function nativeQuotes(references: string[]): Promise<Record<string, TokenMarket>> {
   const ids = [...new Set(references.map((r) => PRICE_IDS[r]).filter(Boolean))];
   const quotes = await getQuotes(ids);
-  return Object.fromEntries(ids.flatMap((id) => { const quote = quotes.get(marketAsset(id)); return quote ? [[id, quote]] : []; }));
+  return Object.fromEntries(ids.flatMap((id) => {
+    const quote = quotes.get(marketAsset(id));
+    if (!quote) return [];
+    const priceUsd = typeof quote.priceUsd === "number" && quote.priceUsd > 0 ? quote.priceUsd : undefined;
+    return [[id, { ...quote, priceUsd } as TokenMarket]];
+  }));
 }
 
 async function nativeBalance(rpcUrl: string, address: string): Promise<string | null> {
