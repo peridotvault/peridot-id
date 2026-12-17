@@ -5,6 +5,8 @@
 export type NetworkMode = "mainnet" | "testnet";
 
 export const NETWORK_MODE_KEY = "pid_network_mode";
+/** Popup/login-tab network override: survives the OAuth return in THIS tab only. */
+export const POPUP_NETWORK_MODE_KEY = "pid_popup_network_mode";
 
 /** Persist the selection — the boot mode of the NEXT page load. */
 export function persistNetworkMode(mode: NetworkMode): NetworkMode {
@@ -18,15 +20,24 @@ export function persistNetworkMode(mode: NetworkMode): NetworkMode {
 
 /**
  * Boot mode. A `?env=testnet|mainnet` param (popup/embed opened by a dapp)
- * wins for THIS page load so that window talks to the dapp's own network —
- * but it is not persisted: a dapp's popup must not flip the wallet tab's
- * stored mode for later loads.
+ * wins and is remembered in sessionStorage so the SAME tab stays on the dapp's
+ * network across an OAuth return (which lands on the bare wallet origin) —
+ * without overwriting the wallet's stored `pid_network_mode` for other tabs.
  */
 export function readBootNetworkMode(): NetworkMode {
   try {
     if (typeof window !== "undefined") {
       const param = new URLSearchParams(window.location.search).get("env");
-      if (param === "testnet" || param === "mainnet") return param;
+      if (param === "testnet" || param === "mainnet") {
+        try {
+          window.sessionStorage.setItem(POPUP_NETWORK_MODE_KEY, param);
+        } catch {
+          /* private mode — still use the param for this load */
+        }
+        return param;
+      }
+      const tabMode = window.sessionStorage.getItem(POPUP_NETWORK_MODE_KEY);
+      if (tabMode === "mainnet" || tabMode === "testnet") return tabMode;
       const raw = window.localStorage.getItem(NETWORK_MODE_KEY);
       if (raw === "mainnet" || raw === "testnet") return raw;
     }

@@ -88,6 +88,8 @@ export function setNetworkMode(mode: NetworkMode): void {
   // synchronously at import to pick the API origin, before any async boot work.
   try {
     window.localStorage.setItem(NETWORK_MODE_KEY, mode);
+    // A manual switch overrides any dapp popup's tab-scoped network override.
+    window.sessionStorage.removeItem("pid_popup_network_mode");
   } catch {
     /* non-fatal */
   }
