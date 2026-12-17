@@ -151,6 +151,7 @@ export default function App() {
     loginContext,
     setScreen,
     paused: !!embedParams && !embed.bearer,
+    expectedPid: popupRequest?.expectedPid ?? null,
   });
   const gate = useStartupGate();
   const offline = useOffline();

@@ -30,7 +30,10 @@ export function warnOnLegacyHost(_url: string | undefined): void {
  * everything else (unset, `development`, `staging`, `test`, …) → sandbox.
  */
 export function detectEnv(override?: PeridotEnv): PeridotEnv {
-  if (override === "production" || override === "sandbox") return override;
+  // Empty/whitespace overrides are "unset" (apps often pass env: "" from an
+  // unconfigured variable); otherwise they would skip the NODE_ENV fallback.
+  const explicit = typeof override === "string" ? override.trim() : "";
+  if (explicit === "production" || explicit === "sandbox") return explicit;
   const nodeEnv = typeof process !== "undefined" ? process.env?.NODE_ENV : undefined;
   return nodeEnv === "production" ? "production" : "sandbox";
 }

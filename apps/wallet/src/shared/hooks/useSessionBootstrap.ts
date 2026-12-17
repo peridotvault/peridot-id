@@ -5,6 +5,7 @@ import { landingScreen } from "../app/landing";
 import { refreshSession } from "../app/sessionRefresh";
 import { cachedRead, cachedIdentity, clearApiCache, setCacheIdentity } from "../data/apiCache";
 import { isOffline } from "../app/offline";
+import { restoreSessionFromAccounts } from "../app/sessionRecovery";
 
 // Shell screen map. Owned here (not in App.tsx) so the session hooks and the
 // shell share one vocabulary; the router JSX stays in App.
@@ -49,9 +50,11 @@ export function useSessionBootstrap(
     setScreen: (s: Screen) => void;
     /** Hold bootstrap until true (embedded wallet waits for the parent's bearer). */
     paused?: boolean;
+    /** Approval popup: the account the dapp expects (preferred recovery target). */
+    expectedPid?: string | null;
   },
 ) {
-  const { loginContext, setScreen, paused = false } = opts;
+  const { loginContext, setScreen, paused = false, expectedPid = null } = opts;
   const [bootstrapping, setBootstrapping] = useState(true);
   // True when the session family aged out (365d) — the login screen then asks
   // for passkey confirmation instead of silently dying.
@@ -106,7 +109,7 @@ export function useSessionBootstrap(
       }
     }
     setScreen(landingScreen({ authInNewTab: false, pendingClaim: pending, needsSetup: need }));
-  }, [peridot, loginContext, setScreen, hasPendingClaim]);
+  }, [peridot, loginContext, setScreen, hasPendingClaim, expectedPid]);
 
   const handleLoggedIn = useCallback(() => {
     // A login or a claim can land a different identity than the one whose data
@@ -133,18 +136,35 @@ export function useSessionBootstrap(
       console.warn("[startup] bootstrap timed out after 10s — continuing logged-out");
       setBootstrapping(false);
     }, 10000);
+    let refreshResult: true | "step-up" | false | "none" = "none";
+    let recovered = false;
+    let meStatus: number | null = null;
+    let signedIn = false;
     try {
       // Shared with Home's first load (5s) — same row, same second.
       let me = await peridot.identity.me();
       if (typeof me === "object" && me !== null && "statusCode" in me) {
+        meStatus = typeof (me as { statusCode?: unknown }).statusCode === "number" ? (me as { statusCode: number }).statusCode : 0;
         const refreshed = await refreshSession(() => peridot.auth.refresh());
+        refreshResult = refreshed;
         if (refreshed === "step-up") {
           if (alive) setStepUp(true);
         } else if (refreshed === true) {
           me = await peridot.identity.me();
         }
+        // Active wallet cookies gone (e.g. a failed cookie-less refresh wiped
+        // pid_access/pid_refresh) but an account refresh cookie survives: use
+        // accounts/switch to restore the session instead of asking to sign in.
+        if (refreshed !== "step-up" && typeof me === "object" && me !== null && "statusCode" in me) {
+          const restored = await restoreSessionFromAccounts(peridot, expectedPid);
+          if (restored) {
+            recovered = true;
+            me = await peridot.identity.me();
+          }
+        }
       }
       if (alive && me && !("statusCode" in me)) {
+        signedIn = true;
         setCacheIdentity(me.pid);
         setAuthed(true);
         if (loginContext) {
@@ -172,12 +192,18 @@ export function useSessionBootstrap(
       // failure stays logged out, and the popup/log-in flows always do.
       const pid = cachedIdentity();
       if (alive && pid && !loginContext && (isOffline() || e instanceof TypeError)) {
+        signedIn = true;
         setAuthed(true);
         setScreen("home");
       } else {
         setAuthed(false);
       }
     } finally {
+      if (!loginContext && !signedIn) {
+        // No tokens/PII: just enough to tell a missing cookie from a failed refresh.
+        // eslint-disable-next-line no-console
+        console.warn("[startup] no wallet session", { meStatus, refresh: refreshResult, recovered });
+      }
       // Drop a spent ?pid_code= so it can't be re-read on re-render (web only).
       if (typeof window !== "undefined") {
         try {
@@ -193,7 +219,7 @@ export function useSessionBootstrap(
       clearTimeout(timer);
       if (alive) setBootstrapping(false);
     }
-  }, [peridot, loginContext, setScreen, hasPendingClaim]);
+  }, [peridot, loginContext, setScreen, hasPendingClaim, expectedPid]);
 
   useEffect(() => {
     if (paused) return;

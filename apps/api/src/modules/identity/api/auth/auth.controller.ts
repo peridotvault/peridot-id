@@ -4,7 +4,7 @@ import { ConfigService } from "@nestjs/config";
 import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
 import { Request, Response } from "express";
 import { LoginResponse } from "@peridotvault/pid-types";
-import { CLAIM_COOKIE, REFRESH_COOKIE, clearAuthCookies, clearClaimCookie, clearOAuthStateCookie, clearScopedAuthCookies, normalizeScope, OAUTH_STATE_COOKIE, setClaimCookie } from "../../../../shared/cookies";
+import { CLAIM_COOKIE, REFRESH_COOKIE, clearAuthCookies, clearClaimCookie, clearOAuthStateCookie, clearScopedAuthCookies, normalizeScope, OAUTH_STATE_COOKIE, scopeRefreshCookie, setClaimCookie } from "../../../../shared/cookies";
 import { AuthenticatedUser, CurrentUser } from "../../../../shared/current-user.decorator";
 import { AuthenticateFinishDto } from "../../schemas/credentials/dto/credential.dto";
 import { AuthenticateStartResult, CredentialService } from "../../services/credentials/credential.service";
@@ -619,13 +619,20 @@ export class AuthController {
   @Throttle({ default: { limit: 10, ttl: 60000 } })
   async refresh(@Req() req: Request, @Res({ passthrough: true }) res: Response): Promise<void> {
     const scope = normalizeScope(req.headers["x-pid-scope"]);
+    const cookies = (req as Request & { cookies?: Record<string, string> }).cookies ?? {};
+    const presented = !!(cookies[scope ? scopeRefreshCookie(scope) : REFRESH_COOKIE] ?? "").trim();
     try {
       await this.authService.rotateSession(req, res, scope);
     } catch (err) {
-      // A dead/rotated token must not stay in the cookie jar forever: clear it
-      // so the next page load stops firing failing refresh requests.
-      if (scope) clearScopedAuthCookies(res, this.config, scope);
-      else clearAuthCookies(res, this.config);
+      // Clear a dead/rotated token so the next page load stops firing failing
+      // refresh requests — but only when the request actually presented one.
+      // A cookie-less refresh (cross-site/dapp origin, stale tab) must never
+      // wipe a valid wallet session: the clear is Domain=.peridot.id and
+      // deletes the browser's cookies even though none were sent.
+      if (presented) {
+        if (scope) clearScopedAuthCookies(res, this.config, scope);
+        else clearAuthCookies(res, this.config);
+      }
       throw err;
     }
   }

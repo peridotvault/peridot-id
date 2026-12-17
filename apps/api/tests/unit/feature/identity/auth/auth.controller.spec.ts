@@ -1,4 +1,4 @@
-import { BadRequestException, Logger } from "@nestjs/common";
+import { BadRequestException, Logger, UnauthorizedException } from "@nestjs/common";
 import { Request } from "express";
 import { AuthController } from "../../../../../src/modules/identity/api/auth/auth.controller";
 import { OAUTH_STATE_COOKIE } from "../../../../../src/shared/cookies";
@@ -162,5 +162,59 @@ describe("AuthController.rpRefresh (POST /v1/auth/rp/refresh)", () => {
     );
     await expect(controller.rpRefresh({ refreshToken: "rp.refresh.jwt.token" })).resolves.toEqual(rotated);
     expect(refreshRpSession).toHaveBeenCalledWith("rp.refresh.jwt.token");
+  });
+});
+
+/** A cookie-less refresh must not clear the browser's wallet cookies: the
+ *  clear carries Domain=.peridot.id and deletes them even when none were sent. */
+describe("AuthController.refresh (POST /v1/auth/refresh) cookie clearing", () => {
+  const config = { get: (_k: string, def?: string) => def ?? "" } as never;
+  const make = (rotateSession: jest.Mock): AuthController =>
+    new AuthController(
+      { rotateSession } as never, {} as never, {} as never, {} as never, {} as never,
+      {} as never, {} as never, {} as never, config, {} as never,
+    );
+
+  it("401s without clearing cookies when no refresh cookie was presented", async () => {
+    const rotateSession = jest.fn(async () => {
+      throw new UnauthorizedException("Missing refresh token");
+    });
+    const res = { clearCookie: jest.fn() } as never;
+    const req = { headers: {}, cookies: {} } as never;
+    await expect(make(rotateSession).refresh(req, res)).rejects.toBeInstanceOf(UnauthorizedException);
+    expect((res as unknown as { clearCookie: jest.Mock }).clearCookie).not.toHaveBeenCalled();
+  });
+
+  it("clears the wallet cookies when a dead refresh cookie was presented", async () => {
+    const rotateSession = jest.fn(async () => {
+      throw new UnauthorizedException("Refresh token revoked");
+    });
+    const res = { clearCookie: jest.fn() } as never;
+    const req = { headers: {}, cookies: { pid_refresh: "dead-token" } } as never;
+    await expect(make(rotateSession).refresh(req, res)).rejects.toBeInstanceOf(UnauthorizedException);
+    const calls = (res as unknown as { clearCookie: jest.Mock }).clearCookie.mock.calls.map(([n]) => n);
+    expect(calls).toEqual(expect.arrayContaining(["pid_access", "pid_refresh"]));
+  });
+
+  it("only clears the scoped pair for a scoped dead cookie", async () => {
+    const rotateSession = jest.fn(async () => {
+      throw new UnauthorizedException("Refresh token revoked");
+    });
+    const res = { clearCookie: jest.fn() } as never;
+    const req = { headers: { "x-pid-scope": "web" }, cookies: { pid_refresh_web: "dead" } } as never;
+    await expect(make(rotateSession).refresh(req, res)).rejects.toBeInstanceOf(UnauthorizedException);
+    const calls = (res as unknown as { clearCookie: jest.Mock }).clearCookie.mock.calls.map(([n]) => n);
+    expect(calls).toEqual(expect.arrayContaining(["pid_access_web", "pid_refresh_web"]));
+    expect(calls).not.toContain("pid_access");
+  });
+
+  it("does not clear a scoped pair when the scoped cookie was absent", async () => {
+    const rotateSession = jest.fn(async () => {
+      throw new UnauthorizedException("Missing refresh token");
+    });
+    const res = { clearCookie: jest.fn() } as never;
+    const req = { headers: { "x-pid-scope": "web" }, cookies: {} } as never;
+    await expect(make(rotateSession).refresh(req, res)).rejects.toBeInstanceOf(UnauthorizedException);
+    expect((res as unknown as { clearCookie: jest.Mock }).clearCookie).not.toHaveBeenCalled();
   });
 });

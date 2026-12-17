@@ -62,3 +62,14 @@ test("Peridot presets: canonical API hosts (AC-D3)", () => {
     }
   });
 });
+
+test("detectEnv: empty/whitespace explicit env falls back to NODE_ENV", () => {
+  withNodeEnv("production", () => {
+    assert.equal(detectEnv(""), "production");
+    assert.equal(detectEnv("   "), "production");
+  });
+  withNodeEnv("development", () => {
+    assert.equal(detectEnv(""), "sandbox");
+    assert.equal(detectEnv(" "), "sandbox");
+  });
+});

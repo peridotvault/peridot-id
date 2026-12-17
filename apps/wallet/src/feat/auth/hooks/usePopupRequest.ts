@@ -10,6 +10,7 @@ import type { AccountView } from "@peridotvault/pid-types";
 import { isFiatAction, isSessionError, isStepUpError, signInHint, summarize } from "../utils/popupAction";
 import { assertExecuteGateAllows, getExecuteGate } from "../utils/knownPrograms";
 import { refreshSession } from "../../../shared/app/sessionRefresh";
+import { restoreSessionFromAccounts } from "../../../shared/app/sessionRecovery";
 import { play } from "../../../shared/sfx/player";
 
 export type PopupPhase = "waiting" | "preparing" | "review" | "busy" | "redirecting" | "done" | "failed";
@@ -54,6 +55,8 @@ export function usePopupRequest(
   optsRef.current = opts;
   const peridotRef = useRef(peridot);
   peridotRef.current = peridot;
+  const popupRef = useRef(popup);
+  popupRef.current = popup;
   const approverRef = useRef<string | null>(null);
 
   // One silent refresh attempt: turns an expired 15m access into a live
@@ -68,8 +71,14 @@ export function usePopupRequest(
       refreshed = false;
     }
     if (refreshed === true) return true;
-    if (refreshed === "step-up") optsRef.current.onNeedAuth?.("step-up");
-    else optsRef.current.onNeedAuth?.("login");
+    if (refreshed === "step-up") {
+      optsRef.current.onNeedAuth?.("step-up");
+      return false;
+    }
+    // The active wallet refresh token is gone, but an account refresh cookie
+    // may still restore a live session via accounts/switch.
+    if (await restoreSessionFromAccounts(peridotRef.current, popupRef.current.expectedPid ?? null)) return true;
+    optsRef.current.onNeedAuth?.("login");
     return false;
   }, []);
 
@@ -104,6 +113,12 @@ export function usePopupRequest(
         let accounts = await readAccounts();
         let approver = accounts.find((a) => a.isActive)?.pid ?? null;
         let expectedKnown = expected ? accounts.some((a) => a.pid === expected) : false;
+        // No active cookie but per-identity account cookies exist: restore the
+        // session instead of bouncing an already-signed-in browser to login.
+        if (!approver && accounts.length > 0) {
+          const restored = await restoreSessionFromAccounts(peridotRef.current, expected);
+          if (restored) approver = restored;
+        }
         if (expected) {
           if (!approver && !expectedKnown) {
             if (await tryRefreshOnce()) {

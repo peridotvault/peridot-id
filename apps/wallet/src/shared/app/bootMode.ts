@@ -18,13 +18,15 @@ export function persistNetworkMode(mode: NetworkMode): NetworkMode {
 
 /**
  * Boot mode. A `?env=testnet|mainnet` param (popup/embed opened by a dapp)
- * wins and is persisted, so that window talks to the dapp's own network.
+ * wins for THIS page load so that window talks to the dapp's own network —
+ * but it is not persisted: a dapp's popup must not flip the wallet tab's
+ * stored mode for later loads.
  */
 export function readBootNetworkMode(): NetworkMode {
   try {
     if (typeof window !== "undefined") {
       const param = new URLSearchParams(window.location.search).get("env");
-      if (param === "testnet" || param === "mainnet") return persistNetworkMode(param);
+      if (param === "testnet" || param === "mainnet") return param;
       const raw = window.localStorage.getItem(NETWORK_MODE_KEY);
       if (raw === "mainnet" || raw === "testnet") return raw;
     }
