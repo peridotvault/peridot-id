@@ -21,7 +21,7 @@ import {
 } from "../../../shared/data/swap";
 import { notifyWalletMutated } from "../../../shared/data/walletRefresh";
 import { cn } from "../../../shared/styles/cn";
-import { CoinIcon } from "./CoinHoldings";
+import { CoinIcon, type CoinBadge } from "./CoinHoldings";
 import { ProviderTabs } from "./ProviderTabs";
 import { ArrowDownUp, ChevronDown } from "../../../shared/components/icons";
 import { fromUnits } from "../utils/units";
@@ -37,15 +37,17 @@ function TokenButton({
   token,
   label,
   onPress,
+  badge,
 }: {
   token: EvmSwapToken | null;
   label: string;
   onPress: () => void;
+  badge?: CoinBadge;
 }) {
   return (
     <Pressable onPress={onPress} accessibilityLabel={token ? `${label}, ${token.symbol}` : label} className="shrink-0 rounded-xl">
       <div className="flex h-11 items-center gap-2 rounded-xl border border-border bg-elevated px-3 hover:bg-hover">
-        {token && <CoinIcon symbol={token.symbol} image={token.image} className="h-7 w-7" />}
+        {token && <CoinIcon symbol={token.symbol} image={token.image} className="h-7 w-7" badge={badge} />}
         <span className="font-sans text-base font-semibold text-foreground">{token?.symbol ?? "Select token"}</span>
         <ChevronDown size={18} aria-hidden="true" className="text-muted-foreground" />
       </div>
@@ -93,6 +95,9 @@ export function EvmSwap({
   );
   const [chainRef, setChainRef] = useState("");
   const chain = chains.find((c) => c.reference === chainRef) ?? chains[0] ?? null;
+  const chainBadge: CoinBadge | undefined = chain
+    ? { label: chain.name, image: chain.logoUrl ?? undefined }
+    : undefined;
   const [registry, setRegistry] = useState<RegistryToken[]>([]);
   const [sellAddress, setSellAddress] = useState("");
   const [buyAddress, setBuyAddress] = useState("");
@@ -342,6 +347,7 @@ export function EvmSwap({
               <TokenButton
                 token={sell}
                 label="Select token to sell"
+                badge={chainBadge}
                 onPress={() => {
                   setPicker("sell");
                   setPickerOpen(true);
@@ -350,7 +356,7 @@ export function EvmSwap({
               />
             </div>
             <span className="min-w-0 truncate font-sans text-xs tabular-nums text-muted-foreground">
-              Balance: {sell?.balance ?? "0"} {sell?.symbol ?? ""} · {provider.label}
+              Balance: {sell?.balance ?? "0"} {sell?.symbol ?? ""} · {chain.name} · {provider.label}
               {provider.address ? ` · ${shortAddress(provider.address)}` : ""}
             </span>
           </Card>
@@ -377,6 +383,7 @@ export function EvmSwap({
               <TokenButton
                 token={buy}
                 label="Select token to buy"
+                badge={chainBadge}
                 onPress={() => {
                   setPicker("buy");
                   setPickerOpen(true);
@@ -385,7 +392,7 @@ export function EvmSwap({
               />
             </div>
             <span className="min-w-0 truncate font-sans text-xs tabular-nums text-muted-foreground">
-              Balance: {buy?.balance ?? "0"} {buy?.symbol ?? ""}
+              Balance: {buy?.balance ?? "0"} {buy?.symbol ?? ""} · {chain.name}
             </span>
           </Card>
 
@@ -432,6 +439,9 @@ export function EvmSwap({
           autoCapitalize="none"
           autoCorrect={false}
         />
+        <p className="pb-2 pl-1 font-sans text-xs text-muted-foreground">
+          Trading on {chain.name} — only {chain.nativeSymbol} and {chain.name} tokens are listed.
+        </p>
         <div className="-mx-6 flex flex-col">
           {filteredPicker.length === 0 ? (
             <p className="px-6 py-3 font-sans text-sm text-muted-foreground">
@@ -444,7 +454,7 @@ export function EvmSwap({
                 onPress={() => chooseToken(token)}
                 accessibilityLabel={`Select ${token.symbol}`}
               >
-                <CoinIcon symbol={token.symbol} image={token.image} />
+                <CoinIcon symbol={token.symbol} image={token.image} badge={chainBadge} />
                 <div className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate font-sans text-sm font-medium text-foreground">{token.symbol}</span>
                   <span className="truncate font-sans text-xs text-muted-foreground">

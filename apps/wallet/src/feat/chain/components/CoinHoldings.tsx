@@ -7,16 +7,53 @@ import { cn } from "../../../shared/styles/cn";
 // Coin identity + the per-wallet breakdown, shared by the Home row and the coin
 // detail screen: one look for a coin logo, one look for a chain/provider leg.
 
-// Logo with initial-letter fallback (broken/offline images degrade to the letter).
-export function CoinIcon({ symbol, image, className }: { symbol: string; image?: string; className?: string }) {
+function IconChainBadge({ label, image }: { label: string; image?: string }) {
   const [failed, setFailed] = useState(false);
   if (image && !failed) {
-    return <img src={image} alt="" loading="lazy" onError={() => setFailed(true)} className={cn("h-9 w-9 rounded-full", className)} />;
+    return (
+      <img
+        src={image}
+        alt=""
+        loading="lazy"
+        onError={() => setFailed(true)}
+        className="absolute -bottom-0.5 -right-0.5 h-4 w-4 rounded-full border border-background bg-background object-cover"
+      />
+    );
   }
   return (
-    <div aria-hidden className={cn("flex h-9 w-9 items-center justify-center rounded-full bg-elevated", className)}>
+    <span
+      aria-hidden
+      className="absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full border border-background bg-elevated font-sans text-[10px] font-semibold leading-none text-muted-foreground"
+    >
+      {label.slice(0, 1).toUpperCase()}
+    </span>
+  );
+}
+
+export interface CoinBadge {
+  label: string;
+  image?: string;
+}
+
+// Logo with initial-letter fallback (broken/offline images degrade to the letter).
+// An optional chain badge sits at the bottom-right so the same token ticker on
+// different chains stays visually distinct in swap/pay pickers.
+export function CoinIcon({ symbol, image, className, badge }: { symbol: string; image?: string; className?: string; badge?: CoinBadge }) {
+  const [failed, setFailed] = useState(false);
+  const baseClass = badge ? "h-full w-full" : className;
+  const content = image && !failed ? (
+    <img src={image} alt="" loading="lazy" onError={() => setFailed(true)} className={cn("h-9 w-9 rounded-full", baseClass)} />
+  ) : (
+    <div aria-hidden className={cn("flex h-9 w-9 items-center justify-center rounded-full bg-elevated", baseClass)}>
       <span className="font-sans text-sm font-semibold text-muted-foreground">{symbol.slice(0, 1).toUpperCase()}</span>
     </div>
+  );
+  if (!badge) return content;
+  return (
+    <span className={cn("relative inline-flex h-9 w-9 shrink-0", className)}>
+      {content}
+      <IconChainBadge label={badge.label} image={badge.image} />
+    </span>
   );
 }
 

@@ -38,6 +38,26 @@ test("evm catalog merges held native/ERC-20, common and registry rows by lower-c
   assert.equal(rows[0].address, EVM_NATIVE_TOKEN);
 });
 
+test("evm catalog keeps only the selected chain's tokens and native coin", () => {
+  const BSC_USDC = "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d";
+  const ETH_USDC = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48";
+  const rows = evmSwapCatalog(
+    [
+      coin("USDC", `eip155:56:${BSC_USDC}`, "100", 18, 1),
+      coin("USDC", `eip155:1:${ETH_USDC}`, "200", 6, 1),
+      coin("BNB", "eip155:56", "1000", 18, 600),
+    ],
+    matchAll,
+    BSC,
+    [],
+  );
+  const usdc = rows.filter((t) => t.symbol === "USDC").map((t) => t.address);
+  assert.ok(usdc.includes(BSC_USDC));
+  assert.ok(!usdc.includes(ETH_USDC));
+  assert.equal(rows.find((t) => t.address === EVM_NATIVE_TOKEN).symbol, "BNB");
+  assert.ok(!rows.some((t) => t.symbol === "ETH"));
+});
+
 test("erc20ApproveData encodes approve(address,uint256)", () => {
   assert.equal(
     erc20ApproveData("0x6131B5fae19EA4f9D964eAc0408E4408b66337b5", "1000"),

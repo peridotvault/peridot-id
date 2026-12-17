@@ -9,7 +9,7 @@ import { BottomSheet } from "../../shared/components/ui/BottomSheet";
 import { ListRow } from "../../shared/components/ui/ListRow";
 import { Pressable } from "../../shared/components/ui/Pressable";
 import { UIButton } from "../../shared/components/ui/UIButton";
-import { CoinIcon } from "../../feat/chain/components/CoinHoldings";
+import { CoinIcon, type CoinBadge } from "../../feat/chain/components/CoinHoldings";
 import { EvmSwap } from "../../feat/chain/components/EvmSwap";
 import { ProviderTabs } from "../../feat/chain/components/ProviderTabs";
 import { ArrowDownUp, ChevronDown, LoaderCircle } from "../../shared/components/icons";
@@ -60,11 +60,13 @@ function TokenButton({
   label,
   onPress,
   muted,
+  badge,
 }: {
   token: SwapToken | null;
   label: string;
   onPress: () => void;
   muted?: boolean;
+  badge?: CoinBadge;
 }) {
   return (
     <Pressable
@@ -84,7 +86,7 @@ function TokenButton({
         )}
       >
         {token && (
-          <CoinIcon symbol={token.symbol} image={token.image} className={cn("h-7 w-7", muted && "opacity-60")} />
+          <CoinIcon symbol={token.symbol} image={token.image} className={cn("h-7 w-7", muted && "opacity-60")} badge={badge} />
         )}
         <span className="font-sans text-base font-semibold">{token?.symbol ?? "Select token"}</span>
         <ChevronDown
@@ -125,6 +127,13 @@ export function Swap({
   const { peridot } = usePeridot();
   const coins = useMemo(() => snapshot?.coins ?? [], [snapshot]);
   const loading = snapshot === null || (!snapshot.complete && !snapshot.settled);
+  const solanaChainRow = (getCachedChains() ?? []).find(
+    (c) => c.namespace === "solana" && c.isTestnet === (getNetworkMode() === "testnet"),
+  );
+  const solanaBadge: CoinBadge = {
+    label: solanaChainRow?.name ?? "Solana",
+    image: solanaChainRow?.logoUrl ?? undefined,
+  };
 
   const [wallets, setWallets] = useState<LinkedWallet[]>(
     () => peekCached<LinkedWallet[]>("auth.wallets") ?? [],
@@ -607,6 +616,7 @@ export function Swap({
                     label="Select token to sell"
                     onPress={() => openPicker("sell")}
                     muted={!canSwap}
+                    badge={solanaBadge}
                   />
                 </div>
                 <div className="flex items-center justify-between gap-3">
@@ -692,6 +702,7 @@ export function Swap({
                     label="Select token to buy"
                     onPress={() => openPicker("buy")}
                     muted={!canSwap}
+                    badge={solanaBadge}
                   />
                 </div>
                 <span className="font-sans text-xs tabular-nums text-muted-foreground">
@@ -761,6 +772,9 @@ export function Swap({
           autoCapitalize="none"
           autoCorrect={false}
         />
+        <p className="pb-2 pl-1 font-sans text-xs text-muted-foreground">
+          Trading on {solanaBadge.label} — only Solana tokens are listed.
+        </p>
         <div className="-mx-6 flex flex-col">
           {pickerRows.length === 0 ? (
             <p className="px-6 py-3 font-sans text-sm text-muted-foreground">
@@ -776,7 +790,7 @@ export function Swap({
                 }}
                 accessibilityLabel={`Select ${row.symbol}`}
               >
-                <CoinIcon symbol={row.symbol} image={row.image} />
+                <CoinIcon symbol={row.symbol} image={row.image} badge={solanaBadge} />
                 <div className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate font-sans text-sm font-medium text-foreground">{row.symbol}</span>
                   <span className="truncate font-sans text-xs text-muted-foreground">

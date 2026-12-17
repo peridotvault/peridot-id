@@ -226,6 +226,12 @@ export function BuyDrawer({
     ?? null;
   const outDecimals = isEvm ? (selectedEvmTarget?.decimals ?? outDecimalsBase) : outDecimalsBase;
   const hasTarget = isEvm ? Boolean(selectedEvmTarget) : Boolean(outMint);
+  const outputChainRow = isEvm
+    ? (selectedEvmTarget ? (getCachedChains() ?? []).find((c) => c.namespace === "eip155" && c.reference === selectedEvmTarget.chainReference) : undefined)
+    : (getCachedChains() ?? []).find((c) => c.namespace === "solana" && c.isTestnet === (getNetworkMode() === "testnet"));
+  const outputBadge = isEvm
+    ? (selectedEvmTarget ? { label: selectedEvmTarget.chainName, image: outputChainRow?.logoUrl ?? undefined } : undefined)
+    : { label: outputChainRow?.name ?? "Solana", image: outputChainRow?.logoUrl ?? undefined };
 
   // Same display-currency fallback Home/Insight use when FX is not yet loaded.
   const fx = currency === "USD" ? 1 : rates?.idrPerUsd ?? 16000;
@@ -537,7 +543,7 @@ export function BuyDrawer({
               />
             )}
             <span className="font-sans text-xs text-muted-foreground">
-              {provider?.label}{walletAddress ? ` · ${shortMint(walletAddress)}` : ""}
+              {provider?.label}{isEvm && selectedEvmTarget ? ` · ${selectedEvmTarget.chainName}` : ""}{walletAddress ? ` · ${shortMint(walletAddress)}` : ""}
             </span>
             {isEvm && evmTargets && evmTargets.length > 1 && (
               <div className="flex flex-wrap gap-1.5">
@@ -600,7 +606,7 @@ export function BuyDrawer({
               <span className="font-sans text-xs text-muted-foreground">Price unavailable — enter the amount to pay.</span>
             )}
             <div className="flex items-center gap-3">
-              <CoinIcon symbol={outSymbol} image={outImage} />
+              <CoinIcon symbol={outSymbol} image={outImage} badge={outputBadge} />
               <div className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate font-sans text-base font-semibold text-foreground">{outSymbol}</span>
                 <span className="truncate font-sans text-xs text-muted-foreground">{outName}</span>
