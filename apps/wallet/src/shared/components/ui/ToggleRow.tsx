@@ -16,7 +16,7 @@ export function ToggleRow({
   on,
   testnet,
   onPress,
-  className = "px-6",
+  className = "px-[var(--content-pad,1.5rem)]",
 }: {
   icon: typeof Check;
   /** Registry chain logo — falls back to the icon when absent or broken. */

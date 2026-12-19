@@ -8,7 +8,13 @@ import { play } from "../sfx/player";
  *  between them. `onSwitched` lets the shell re-bootstrap onto the new one.
  *  `allowedMethods` is the app's login-method set when the menu is shown for a
  *  third-party login: ineligible rows are disabled, never silently switched. */
-export function useAccountMenu(onSwitched: () => void, allowedMethods?: readonly string[] | null): AccountMenuModel {
+export function useAccountMenu(
+  onSwitched: () => void,
+  allowedMethods?: readonly string[] | null,
+  /** Signed-out login page: an account still marked active may only have an
+   *  expired access cookie — switching re-issues it instead of being a no-op. */
+  resumeActive = false,
+): AccountMenuModel {
   const { peridot } = usePeridot();
   const [open, setOpen] = useState(false);
   const [accounts, setAccounts] = useState<AccountView[]>([]);
@@ -38,7 +44,7 @@ export function useAccountMenu(onSwitched: () => void, allowedMethods?: readonly
 
   const select = useCallback(
     async (pid: string) => {
-      if (accounts.some((a) => a.pid === pid && a.isActive)) {
+      if (!resumeActive && accounts.some((a) => a.pid === pid && a.isActive)) {
         setOpen(false);
         return;
       }
@@ -62,7 +68,7 @@ export function useAccountMenu(onSwitched: () => void, allowedMethods?: readonly
         setBusy(false);
       }
     },
-    [peridot, accounts, allowedMethods, onSwitched],
+    [peridot, accounts, allowedMethods, onSwitched, resumeActive],
   );
 
   return { open, accounts, busy, error, allowedMethods, openMenu, closeMenu, select: (pid) => void select(pid) };

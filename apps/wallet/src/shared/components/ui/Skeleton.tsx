@@ -8,7 +8,7 @@ export function SkeletonBlock({ className }: { className: string }) {
 /** Loading row: same height and columns as the real ListRow, so nothing jumps. */
 export function SkeletonRow({ logo }: { logo?: boolean }) {
   return (
-    <div aria-hidden className="flex items-center gap-3 px-6 py-3">
+    <div aria-hidden className="flex items-center gap-3 px-[var(--content-pad,1.5rem)] py-3">
       {logo && <SkeletonBlock className="h-9 w-9 shrink-0 rounded-full" />}
       <div className="flex min-w-0 flex-1 flex-col gap-2">
         <SkeletonBlock className="h-4 w-2/5" />

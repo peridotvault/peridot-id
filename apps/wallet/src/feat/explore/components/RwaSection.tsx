@@ -49,10 +49,10 @@ function RwaSheet({ id, onClose, onOpenCoin }: { id: string | null; onClose: () 
   }, [id]);
   const detail = state.id === id ? state.detail : null;
   return <BottomSheet visible={id !== null} title={detail ? `${detail.name} (${detail.symbol})` : 'Tokenized asset'} onClose={onClose}>
-    {!detail && !state.error && <SkeletonStatus label="Loading tokenized asset" className="flex flex-col px-6 py-4">
+    {!detail && !state.error && <SkeletonStatus label="Loading tokenized asset" className="flex flex-col px-5 py-4">
       {Array.from({ length: 3 }, (_, i) => <SkeletonRow key={i} logo />)}
     </SkeletonStatus>}
-    {state.error && state.id === id && <div className="flex flex-col items-start gap-3 px-6 py-4">
+    {state.error && state.id === id && <div className="flex flex-col items-start gap-3 px-5 py-4">
       <p role="alert" className="font-sans text-xs text-muted-foreground">Could not load tokenized asset data.</p>
       <UIButton title="Close" onPress={onClose} />
     </div>}

@@ -1061,9 +1061,9 @@ export function Insight({
                 ))}
               </div>
             )}
-            <div className="-mx-6 flex flex-col">
+            <div className="-mx-5 flex flex-col">
               {pickerOptions.length === 0 ? (
-                <p className="px-6 py-3 text-sm text-muted-foreground">No token matches.</p>
+                <p className="px-5 py-3 text-sm text-muted-foreground">No token matches.</p>
               ) : (
                 pickerOptions.map((candidate) => (
                   <ListRow
@@ -1091,20 +1091,20 @@ export function Insight({
             </div>
           </div>
         ) : (
-          <div className="-mx-6 flex flex-col gap-4">
+          <div className="-mx-5 flex flex-col gap-4">
             {rebalanceMoves.length === 0 ? (
-              <p className="px-6 text-sm text-muted-foreground">On target.</p>
+              <p className="px-5 text-sm text-muted-foreground">On target.</p>
             ) : (
               moveGroups.map(({ bucket }) => {
                 const keys = targetKeysFor(bucket);
                 return (
                   <div key={bucket} className="flex flex-col">
-                    <h3 className="px-6 pb-1 text-xs font-medium text-muted-foreground">{bucket}</h3>
+                    <h3 className="px-5 pb-1 text-xs font-medium text-muted-foreground">{bucket}</h3>
                     {keys.map((key, index) => {
                       const token = candidateFor(bucket, key);
                       if (!token) return null;
                       return (
-                        <div key={key} className="flex items-center gap-2 px-6 py-2">
+                        <div key={key} className="flex items-center gap-2 px-5 py-2">
                           {keys.length > 1 && (
                             <Pressable
                               onPress={() => removeTarget(bucket, key)}
@@ -1222,7 +1222,13 @@ export function Insight({
         </div>
       </BottomSheet>
 
-      <BottomSheet visible={showProjection} title="Projection" onClose={() => setShowProjection(false)}>
+      <BottomSheet
+        visible={showProjection}
+        title="Projection"
+        onClose={() => setShowProjection(false)}
+        onBack={projectionStep === "result" ? () => setProjectionStep("input") : undefined}
+        backLabel="Back to investment"
+      >
         {projectionStep === "input" ? (
           <div className="flex flex-col gap-4">
             <Label>Investment ({currency})</Label>
@@ -1264,7 +1270,7 @@ export function Insight({
         ) : (
           <div className="flex flex-col gap-4">
             <HorizonTabs value={projectionHorizon} onChange={setProjectionHorizon} />
-            <div className="-mx-6">
+            <div className="-mx-5">
               <Chart points={real} rangeKey={projectionHorizon} currency={currency} rates={rates} forecast={scenario} forecastBand={scenarioBand} historyLabel="History" plotClass="h-40" />
             </div>
             <div className="flex flex-row flex-wrap gap-x-4 gap-y-2 text-xs text-muted-foreground">

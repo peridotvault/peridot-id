@@ -433,9 +433,9 @@ export function EvmSwap({
         <p className="pb-2 pl-1 font-sans text-xs text-muted-foreground">
           Trading on {chain.name} — only {chain.nativeSymbol} and {chain.name} tokens are listed.
         </p>
-        <div className="-mx-6 flex flex-col">
+        <div className="-mx-5 flex flex-col">
           {filteredPicker.length === 0 ? (
-            <p className="px-6 py-3 font-sans text-sm text-muted-foreground">
+            <p className="px-5 py-3 font-sans text-sm text-muted-foreground">
               {query.trim() ? `No token matches “${query.trim()}”.` : "No token available."}
             </p>
           ) : (

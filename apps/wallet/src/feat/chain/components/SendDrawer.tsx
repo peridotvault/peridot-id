@@ -499,6 +499,8 @@ export function SendDrawer({
       visible={visible}
       title={token ? `Send ${token.symbol}` : "Send"}
       onClose={() => closeDrawer()}
+      onBack={phase === "review" ? () => { if (!busy) cancelReview(); } : undefined}
+      backLabel="Back to send form"
       closeDisabled={busy}
       footer={visible ? footer : undefined}
     >

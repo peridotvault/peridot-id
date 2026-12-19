@@ -23,7 +23,7 @@ export function ListRow({
   const row = (
     <div
       className={cn(
-        "flex w-full items-center gap-3 px-6 py-3",
+        "flex w-full items-center gap-3 px-[var(--content-pad,1.5rem)] py-3",
         onPress && "hover:bg-hover",
         className,
       )}

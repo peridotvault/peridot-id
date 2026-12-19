@@ -488,7 +488,15 @@ export function BuyDrawer({
   );
 
   return (
-    <BottomSheet visible={visible} title={mode === "swap" ? "Swap" : `Buy ${outName}`} onClose={onClose} closeDisabled={busy} footer={visible ? footer : undefined}>
+    <BottomSheet
+      visible={visible}
+      title={mode === "swap" ? "Swap" : `Buy ${outName}`}
+      onClose={onClose}
+      onBack={reviewing ? () => { if (!busy) setReviewing(false); } : undefined}
+      backLabel={mode === "swap" ? "Back to Swap" : "Back to Buy"}
+      closeDisabled={busy}
+      footer={visible ? footer : undefined}
+    >
       {!hasTarget ? (
         <p className="font-sans text-sm text-muted-foreground">Buy is not available for this token on a supported chain yet.</p>
       ) : reviewing && review && pay ? (

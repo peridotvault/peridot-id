@@ -14,7 +14,7 @@ import {
   startPhantomConnect,
   type PhantomReturn,
 } from "../utils/phantomDeeplink";
-import { metamaskMobileConnector, type MobileWalletKind } from "../utils/mobileWallets";
+import { metamaskMobileConnector, type MobileWalletKind } from "../../../shared/app/mobileWallets";
 
 export function useSignInMethods(
   peridot: PeridotClient,

@@ -38,6 +38,7 @@
 
 import { readBootNetworkMode } from "../app/bootMode.ts";
 import { pidDb, type CacheRow } from "./db.ts";
+import { rememberLastAccount } from "./lastAccount.ts";
 
 /** Mode this page load booted into — the cache's network namespace. */
 const CACHE_NETWORK = readBootNetworkMode();
@@ -86,6 +87,7 @@ export const cachedIdentity = (): string | null => (identity === "anonymous" ? n
 export const cacheStorageKey = (key: string): string => CACHE_PREFIX + (publicKey(key) ? key : `user:${identity}:${key}`);
 const scoped = cacheStorageKey;
 export function setCacheIdentity(pid: string): void {
+  rememberLastAccount(pid);
   if (identity === pid) return;
   clearApiCache();
   identity = pid;

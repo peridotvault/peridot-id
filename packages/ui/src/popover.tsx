@@ -83,7 +83,7 @@ export function Popover({
         aria-label={`Close ${label}`}
         data-sfx="scrim"
         onClick={onClose}
-        className={`fixed inset-0 z-40 cursor-default ${open ? "scrim-in" : "scrim-out"}`}
+        className={`fixed inset-0 z-40 cursor-default bg-black/60 backdrop-blur-sm ${open ? "scrim-in" : "scrim-out"}`}
       />
       <div
         role={role}

@@ -1,6 +1,7 @@
 import { useEffect, useState, type ComponentProps, type ReactNode } from "react";
 import { Dialog } from "./Dialog";
 import { IconButton } from "./IconButton";
+import { BackButton } from "./BackButton";
 import { Pressable } from "../ui/Pressable";
 import { Section } from "./Section";
 import { StyleSheet } from "../../styles/stylesheet";
@@ -13,7 +14,7 @@ const EXIT_MS = 180;
 
 /** Sheet body padding — the app's content inset (`SectionHead`, list rows).
  *  `SheetSection` cancels it so the rail runs edge to edge. */
-const SHEET_PAD = "px-6";
+const SHEET_PAD = "px-5";
 
 /**
  * One block of a sheet, separated from the block above by the app's section
@@ -24,7 +25,7 @@ const SHEET_PAD = "px-6";
  */
 export function SheetSection({ className, children, ...rest }: ComponentProps<"section">) {
   return (
-    <Section {...rest} className={cn("-mx-6", className)}>
+    <Section {...rest} className={cn("-mx-5", className)}>
       <div className={cn("flex flex-col gap-3 pt-4", SHEET_PAD)}>{children}</div>
     </Section>
   );
@@ -41,6 +42,8 @@ export function BottomSheet({
   closeDisabled,
   scrimLabel,
   center,
+  onBack,
+  backLabel,
   className,
   footer,
   children,
@@ -52,6 +55,9 @@ export function BottomSheet({
   scrimLabel?: string;
   /** Center the panel in the viewport instead of docking it to the bottom. */
   center?: boolean;
+  /** Left header action for a stepped body; omitted = empty left slot. */
+  onBack?: () => void;
+  backLabel?: string;
   /** Panel skin/width override (callers may want another surface or max width). */
   className?: string;
   /** Action bar pinned under the scroll area, always in reach of a thumb. */
@@ -85,10 +91,6 @@ export function BottomSheet({
           // sheet's full height. The header and footer ride along as sticky
           // bars so both stay reachable.
           "flex flex-col absolute left-0 right-0 mx-auto max-h-[90%] w-full max-w-[576px] overflow-y-auto overflow-x-hidden bg-background shadow-2xl",
-          // The scrollbar stays visible. Reserving its gutter on the right only
-          // keeps the sheet's own inset equal to a page's `px-6` on the left
-          // (a both-edges gutter added ~8px there, so sheets read as over-padded).
-          "[scrollbar-gutter:stable]",
           center
             ? "top-1/2 -translate-y-1/2 rounded-xl border border-border"
             : "bottom-0 self-center rounded-t-xl border-t border-border",
@@ -96,37 +98,32 @@ export function BottomSheet({
           className,
         )}
       >
-        {/* Padding lives on the header and the body, never on the panel: an
-            inset panel put the header's top padding on top of its own. The
-            title keeps the body's 24px inset, the close sits one step in from
-            the corner as a quiet 32px ghost — a bordered 40px box beside a
-            16px title is all the eye sees. */}
-        <div className="sticky top-0 z-10 flex shrink-0 items-center gap-2 bg-inherit py-3 pl-6 pr-3">
-          <span className="min-w-0 flex-1 truncate font-sans text-base font-semibold text-foreground">{title}</span>
-          <IconButton
-            size="sm"
-            variant="ghost"
-            label={`Close ${title}`}
-            sfx="close"
-            icon={<X size={18} />}
-            onPress={onClose}
-            disabled={closeDisabled}
-          />
-        </div>
-        <div
-          className={cn(
-            "flex flex-col gap-3",
-            SHEET_PAD,
-            footer ? "pb-3" : center ? "pb-5" : "pb-7",
-          )}
-        >
-          {children}
-        </div>
-        {footer ? (
-          <div className={cn("sticky bottom-0 z-10 shrink-0 bg-inherit pb-5 pt-3", SHEET_PAD)}>
-            {footer}
+        {/* One content inset for every drawer: 20px on all four sides (no
+            gutter, no per-block py/px split). Back slot left, centered title,
+            close right; empty 32px slots keep the title centered. */}
+        <div className="flex flex-col gap-4 p-5 [--content-pad:1.25rem]">
+          <div className="sticky top-0 z-10 flex shrink-0 items-center gap-2 bg-background">
+            <div className="flex w-8 shrink-0 items-center justify-start">
+              {onBack ? <BackButton onPress={onBack} label={backLabel ?? "Back"} size="sm" /> : null}
+            </div>
+            <span className="min-w-0 flex-1 truncate text-center font-sans text-base font-semibold text-foreground">
+              {title}
+            </span>
+            <div className="flex w-8 shrink-0 items-center justify-end">
+              <IconButton
+                size="sm"
+                variant="ghost"
+                label={`Close ${title}`}
+                sfx="close"
+                icon={<X size={18} />}
+                onPress={onClose}
+                disabled={closeDisabled}
+              />
+            </div>
           </div>
-        ) : null}
+          <div className="flex flex-col gap-4">{children}</div>
+          {footer ? <div className="sticky bottom-0 z-10 shrink-0 bg-background pt-3">{footer}</div> : null}
+        </div>
       </div>
     </Dialog>
   );

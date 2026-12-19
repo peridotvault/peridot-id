@@ -54,7 +54,7 @@ export function ConsentShell({
       <div className="flex flex-1 relative z-10 overflow-y-auto">
         <div className="flex min-h-full w-full items-center justify-center p-6">
           <div
-            className={`flex w-full max-w-[380px] flex-col gap-3 p-5 ${
+            className={`flex w-full max-w-[380px] flex-col gap-5 p-5 ${
               seamless ? "" : CARD_CLASS
             }`}
           >

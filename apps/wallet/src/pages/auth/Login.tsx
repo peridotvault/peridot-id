@@ -49,9 +49,9 @@ export function Login({
   const [ctx, setCtx] = useState<LoginContext | null>(() => loginContext ?? readLoginContext());
   const autoStarted = useRef(false);
   // Auth-in-a-new-tab consent: a session that already existed at tab open must
-  // not auto-issue — the user picks Allow / different account in the consent
+  // not auto-issue — the user picks Continue / a different account in the consent
   // modal. A session created by an explicit login in this tab (no session at
-  // open, or after "different account") delivers without a second prompt.
+  // open, or after "Use a different account") delivers without a second prompt.
   // `delivered` guards the double-mint (inline deliver + effect).
   const flags = useRef({ delivered: false, hadSessionAtOpen: null as boolean | null }).current;
 
@@ -116,7 +116,7 @@ export function Login({
   const accounts = useAccountMenu(() => {
     forgetApiCache();
     onLoggedIn();
-  }, appClientId ? allowedMethods : null);
+  }, appClientId ? allowedMethods : null, true);
   const showAccounts = accounts.accounts.length > 0;
   // The active session's provider must be one the app allows, or the consent
   // card cannot mint a code for it (`sso.issue` rejects the method).
@@ -232,7 +232,7 @@ export function Login({
         error={error}
         allowed={activeAllowed}
         onAllow={sso ? consent.allowApp : consent.allowCtx}
-        onDeny={consent.denyApp}
+        onUseDifferentAccount={() => void consent.openAccounts()}
         verified={appVerified}
         accountMenu={accountMenu}
       />

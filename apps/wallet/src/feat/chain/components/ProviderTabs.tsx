@@ -22,7 +22,7 @@ export function ProviderTabs({
   a11yPrefix: string;
 }) {
   return (
-    <div className="-mx-6 flex gap-2 overflow-x-auto px-6 pb-1">
+    <div className="-mx-[var(--content-pad,1.5rem)] flex gap-2 overflow-x-auto px-[var(--content-pad,1.5rem)] pb-1">
       {providers.map((p) => {
         const active = p.key === activeKey;
         return (

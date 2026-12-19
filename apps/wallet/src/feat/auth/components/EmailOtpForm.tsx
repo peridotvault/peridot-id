@@ -5,6 +5,7 @@ import { AsciiRidges } from "../../../shared/components/ui/AsciiRidges";
 import { UIButton } from "../../../shared/components/ui/UIButton";
 import { AuthHeading } from "./AuthHeading";
 import { ConsentShell } from "./ConsentShell";
+import { BackButton } from "../../../shared/components/ui/BackButton";
 
 // Email-OTP form: address step, then the 6-digit code step with resend timer.
 // Same card as every other auth screen; the app identity stays visible so a
@@ -46,6 +47,9 @@ export function EmailOtpForm({
     <div className="isolate flex flex-col flex-1 relative">
       <AsciiRidges exposure={0.6} gain={3} elementSize={14} opacity={1} layers={8} detail={3} />
       <ConsentShell seamless>
+        <div className="flex w-full items-center">
+          <BackButton onPress={() => { if (!busy) onBack(); }} label="All sign-in options" size="sm" />
+        </div>
         <AuthHeading
           origin={origin}
           title="Sign in with email"
@@ -53,7 +57,7 @@ export function EmailOtpForm({
           verified={verified}
         />
         {error && <p role="alert" tabIndex={-1} id="login-otp-error" className="text-sm text-danger">{error}</p>}
-        <div className="flex flex-col w-full gap-3">
+        <div key={step} className="step-in flex flex-col w-full gap-3">
           {step === "email" ? (
             <TextField
               id="login-email"
@@ -95,9 +99,6 @@ export function EmailOtpForm({
               </span>
             </Pressable>
           )}
-          <Pressable onPress={onBack} disabled={busy}>
-            <span className="text-center font-sans text-sm text-muted-foreground">← All sign-in options</span>
-          </Pressable>
         </div>
       </ConsentShell>
     </div>

@@ -164,6 +164,23 @@ textarea::placeholder {
   animation: sheet-down 180ms cubic-bezier(0.4, 0, 1, 1) both;
 }
 
+/* Body step swap (login methods ↔ wallet list, email ↔ code): a short rise so
+   the change of content reads as a step, not a teleport. */
+@keyframes step-in {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+.step-in {
+  animation: step-in 180ms cubic-bezier(0, 0, 0.2, 1) both;
+}
+
 /* Sign-in handoff (II's redirect view): the rounded outline draws itself
    around the app logo, then breathes while the pid_code is handed back. The
    326 dash length is the perimeter of the 90x90 rect with r=20. */
@@ -242,6 +259,7 @@ textarea::placeholder {
   .sheet-shrink,
   .sheet-up,
   .sheet-down,
+  .step-in,
   .scrim-in,
   .scrim-out,
   .menu-in,

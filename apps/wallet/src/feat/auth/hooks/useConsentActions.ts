@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { loginMethodAllowed, type AccountView } from "@peridotvault/pid-types";
 import type { PeridotClient } from "@peridotvault/pid-sdk-js";
-import { deliverLoginCode, markExplicitLogin, rejectLogin, type LoginContext } from "../utils/popupLogin";
-import { withDenied, withPidCode, type SsoRequest } from "../utils/sso";
+import { deliverLoginCode, markExplicitLogin, type LoginContext } from "../utils/popupLogin";
+import { withPidCode, type SsoRequest } from "../utils/sso";
 import type { LoginFlowFlags, LoginSession } from "../types/login";
 import { forgetApiCache } from "../../../shared/data/apiCache";
 import { play } from "../../../shared/sfx/player";
@@ -56,18 +56,6 @@ export function useConsentActions(
     } finally {
       setBusy(false);
     }
-  };
-
-  const denyApp = () => {
-    if (typeof window === "undefined") return;
-    play("cancelled");
-    if (ctx) {
-      rejectLogin(ctx);
-      onCtxDone?.(true);
-      return;
-    }
-    if (!sso) return;
-    window.location.assign(withDenied(sso.redirectUri));
   };
 
   /** Auth-in-a-new-tab consent: user approved the pre-existing session. */
@@ -159,7 +147,6 @@ export function useConsentActions(
 
   return {
     allowApp,
-    denyApp,
     allowCtx,
     signing,
     openAccounts,

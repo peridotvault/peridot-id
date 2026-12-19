@@ -13,7 +13,7 @@ import { notifyWalletMutated } from "../../shared/data/walletRefresh";
 import { PushHeader } from "../../shared/components/ui/PushHeader";
 import { walletBrandIcon, walletBrandLabel } from "../../shared/data/walletBrand";
 import { useProviderCatalog } from "../../shared/hooks/useProviderCatalog";
-import { isMobileBrowser, metamaskMobileConnector, type MobileWalletKind } from "../../feat/auth/utils/mobileWallets";
+import { isMobileBrowser, metamaskMobileConnector, type MobileWalletKind } from "../../shared/app/mobileWallets";
 import {
   clearPhantomFlow,
   consumePhantomReturn,
