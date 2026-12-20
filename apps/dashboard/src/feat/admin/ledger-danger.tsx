@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import type { PeridotClient } from "@peridotvault/pid-sdk-js";
 import { unwrap } from "../../shared/api";
-import { Card, DANGER, ERROR, FIELD, MUTED, SECTION_LABEL, WARN, MiniButton } from "../../shared/ui/kit";
+import { Card, DANGER, ERROR, MUTED, SECTION_LABEL, WARN, MiniButton } from "../../shared/ui/kit";
+import { Input } from "../../shared/ui/input";
+import { Label } from "../../shared/ui/label";
 
 interface ReplayView {
   frozen: boolean;
@@ -141,10 +143,10 @@ export function LedgerDanger({ client }: { client: PeridotClient }) {
           {frozen === null ? <span className={MUTED}>Checking…</span> : frozen ? <span className={WARN}>currently frozen</span> : <span className={MUTED}>currently open</span>}
         </p>
         <div className="mt-3 flex flex-wrap items-end gap-2">
-          <label className="text-xs">
+          <Label className="text-xs">
             Reason (optional)
-            <input className={FIELD} value={freezeReason} onChange={(e) => setFreezeReason(e.target.value)} placeholder="incident / runbook ref" />
-          </label>
+            <Input value={freezeReason} onChange={(e) => setFreezeReason(e.target.value)} placeholder="incident / runbook ref" />
+          </Label>
           {confirmFreeze ? (
             <>
               <MiniButton variant="dangerSolid" onClick={() => void runFreeze(!frozen)} disabled={busy === "freeze"}>
@@ -179,43 +181,42 @@ export function LedgerDanger({ client }: { client: PeridotClient }) {
           immutable once posted. The sender balance is rechecked inside the transaction.
         </p>
         <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <label className="text-xs">
+          <Label className="text-xs">
             From PID (debited)
-            <input
-              className={`${FIELD} font-sans`}
+            <Input
+              className="font-sans"
               value={adjust.fromPid}
               onChange={(e) => setAdjust({ ...adjust, fromPid: e.target.value })}
               placeholder="sender@pid"
             />
-          </label>
-          <label className="text-xs">
+          </Label>
+          <Label className="text-xs">
             To PID (credited)
-            <input
-              className={`${FIELD} font-sans`}
+            <Input
+              className="font-sans"
               value={adjust.toPid}
               onChange={(e) => setAdjust({ ...adjust, toPid: e.target.value })}
               placeholder="recipient@pid"
             />
-          </label>
-          <label className="text-xs">
+          </Label>
+          <Label className="text-xs">
             Amount (whole IDR)
-            <input
-              className={`${FIELD} font-sans`}
+            <Input
+              className="font-sans"
               inputMode="numeric"
               value={adjust.amount}
               onChange={(e) => setAdjust({ ...adjust, amount: e.target.value.replace(/\D/g, "") })}
               placeholder="10000"
             />
-          </label>
-          <label className="text-xs">
+          </Label>
+          <Label className="text-xs">
             Reason (min 8 chars, audited)
-            <input
-              className={FIELD}
+            <Input
               value={adjust.reason}
               onChange={(e) => setAdjust({ ...adjust, reason: e.target.value })}
               placeholder="reversal of duplicate send"
             />
-          </label>
+          </Label>
         </div>
         {confirmAdjust ? (
           <div className="mt-3 flex flex-col gap-2 text-xs">

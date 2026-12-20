@@ -30,9 +30,9 @@ export function MiniButton({ variant = "outline", size = "xs", className, ...res
 /** Themed text input / select (same string as <Input>). */
 export const FIELD = inputClass;
 
-/** Section eyebrow + titles, landing hierarchy. */
-export const EYEBROW_UPPER = "text-xs font-medium uppercase tracking-widest text-muted-foreground";
-export const SECTION_LABEL = "text-xs font-semibold uppercase tracking-wide text-muted-foreground";
+/** Section eyebrow + titles, landing hierarchy (sentence case only, per brand.md). */
+export const EYEBROW_UPPER = "text-xs font-medium tracking-widest text-muted-foreground";
+export const SECTION_LABEL = "text-xs font-semibold tracking-wide text-muted-foreground";
 
 /** Muted copy + errors, readable on both themes. */
 export const MUTED = "text-muted-foreground";

@@ -14,9 +14,8 @@ const MARK: Record<ToastType, ReactNode> = {
   default: null,
   success: <CircleCheck size={16} aria-hidden="true" className="shrink-0 text-success" />,
   error: <CircleX size={16} aria-hidden="true" className="shrink-0 text-danger" />,
-  // ponytail: Tailwind amber — add a --color-warning token if the brand ever
-  // fixes one (tokens.css must stay byte-identical to styles/theme.ts).
-  warning: <CircleAlert size={16} aria-hidden="true" className="shrink-0 text-amber-400" />,
+  // Brand warm token from the risk scale (no dedicated warning token in tokens.css).
+  warning: <CircleAlert size={16} aria-hidden="true" className="shrink-0 text-risk-high" />,
   info: <Info size={16} aria-hidden="true" className="shrink-0 text-muted-foreground" />,
   loading: <LoaderCircle size={16} aria-hidden="true" className="shrink-0 animate-spin text-muted-foreground" />,
 };

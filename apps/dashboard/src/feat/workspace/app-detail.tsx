@@ -9,10 +9,12 @@ import type { ReactNode } from "react";
 import { ProviderIcon } from "../../shared/ui/provider-icon";
 import { WebhookDeliveries } from "./webhook-deliveries";
 import { unwrap } from "../../shared/api";
+import { Input } from "../../shared/ui/input";
+import { loadProviderCatalog } from "../../shared/providers";
 import { normalizeOriginInput } from "./origins";
 import { isAppSection, PROTOCOL_LABEL, PROVIDER_GROUP_LABEL, type AppFee, type PidApp, type ProviderMeta } from "../../shared/app-types";
 import type { UsageReport } from "@peridotvault/pid-sdk-js";
-import { Badge, Card, DIVIDER, ERROR, FIELD, METRIC, MUTED, SECTION_LABEL, Segmented, SegmentedItem, WARN, MiniButton } from "../../shared/ui/kit";
+import { Badge, Card, DIVIDER, ERROR, METRIC, MUTED, SECTION_LABEL, Segmented, SegmentedItem, WARN, MiniButton } from "../../shared/ui/kit";
 
 /** Sandbox MVP faucet (FR-3): visibility driven ONLY by GET /v1/env
  *  (server-derived), never by a client env var. Contract shapes from
@@ -159,8 +161,7 @@ export function AppDetail({
     setCatalogLoading(true);
     setCatalogError(null);
     try {
-      const rows = unwrap(await client.get<ProviderMeta[]>("/v1/providers"), "Loading providers");
-      setCatalog(rows);
+      setCatalog(await loadProviderCatalog<ProviderMeta>(client, "/v1/providers"));
     } catch (e) {
       setCatalog(null);
       setCatalogError(e instanceof Error ? e.message : "Could not load providers");
@@ -169,6 +170,8 @@ export function AppDetail({
     }
   }, [client]);
 
+  // Stale loads (route change / unmount) are ignored after each await.
+  const loadGen = useRef(0);
   const load = useCallback(async () => {
     // ANT-341 FR7: never fire API calls with an empty app id.
     if (!appId) {
@@ -176,49 +179,70 @@ export function AppDetail({
       setNotFound(true);
       return;
     }
+    const current = ++loadGen.current;
     setLoading(true);
     setError(null);
     setNotFound(false);
+    // Independent reads start together: app, fees, balance, env and usage no
+    // longer waterfall into five serial round trips. Optional sections degrade
+    // to null on their own; app + fees failures surface as before.
+    const appP = client
+      .get<PidApp>(`/v1/apps/${appId}`)
+      .then((meta) => ({ ok: true as const, meta }))
+      .catch((error: unknown) => ({ ok: false as const, error }));
+    const feesP = client
+      .get<AppFee[]>(`/v1/apps/${appId}/fees`)
+      .then((meta) => ({ ok: true as const, meta }))
+      .catch((error: unknown) => ({ ok: false as const, error }));
+    const balanceP = client
+      .get<{ balanceIdr: string }>("/v1/fiat/balance")
+      .then((res) => unwrap(res, "Balance").balanceIdr)
+      .catch(() => null);
+    // Sandbox affordance: server-derived env only. Production (or a backend
+    // without FR-1 yet) leaves envInfo null → no faucet card.
+    const envP = client
+      .get<EnvInfo>("/v1/env")
+      .then((res) => unwrap(res, "Env"))
+      .catch(() => null);
+    // Web3 usage is reported, never charged — a failure must not hide the app.
+    const usageP = client.usage
+      .monthly(appId)
+      .then((u) => ("month" in u ? u : null))
+      .catch(() => null);
     try {
-      const a = unwrap(await client.get<PidApp>(`/v1/apps/${appId}`), "Loading app");
+      const appRes = await appP;
+      if (current !== loadGen.current) return;
+      if (!appRes.ok) throw appRes.error;
+      const a = unwrap(appRes.meta, "Loading app");
       setApp(a);
       setName(a.name);
       setLogoUrl(a.logoUrl ?? "");
       setDescription(a.description ?? "");
-      const f = unwrap(await client.get<AppFee[]>(`/v1/apps/${appId}/fees`), "Loading fees");
+      const feesRes = await feesP;
+      if (current !== loadGen.current) return;
+      if (!feesRes.ok) throw feesRes.error;
+      const f = unwrap(feesRes.meta, "Loading fees");
       setFees(Object.fromEntries(f.map((x) => [x.operation, x])));
-      try {
-        const bal = unwrap(await client.get<{ balanceIdr: string }>("/v1/fiat/balance"), "Balance");
-        setBalance(bal.balanceIdr);
-      } catch {
-        setBalance(null);
-      }
-      // Sandbox affordance: server-derived env only. Production (or a backend
-      // without FR-1 yet) leaves envInfo null → no faucet card.
-      try {
-        const env = unwrap(await client.get<EnvInfo>("/v1/env"), "Env");
-        setEnvInfo(env);
-      } catch {
-        setEnvInfo(null);
-      }
-      // Web3 usage is reported, never charged — a failure must not hide the app.
-      try {
-        const u = await client.usage.monthly(appId);
-        setUsage("month" in u ? u : null);
-      } catch {
-        setUsage(null);
-      }
+      const [bal, env, u] = await Promise.all([balanceP, envP, usageP]);
+      if (current !== loadGen.current) return;
+      setBalance(bal);
+      setEnvInfo(env);
+      setUsage(u);
     } catch (e) {
+      if (current !== loadGen.current) return;
       const m = e instanceof Error ? e.message : "Failed to load app";
       if (/404|not found|access/i.test(m)) setNotFound(true);
       else setError(m);
     } finally {
-      setLoading(false);
+      if (current === loadGen.current) setLoading(false);
     }
   }, [client, appId]);
 
   useEffect(() => {
     void load();
+    return () => {
+      loadGen.current++;
+    };
   }, [load]);
 
   useEffect(() => {
@@ -481,7 +505,7 @@ export function AppDetail({
                     <label htmlFor="faucet-amount" className="sr-only">
                       Faucet amount in IDR
                     </label>
-                    <input
+                    <Input
                       id="faucet-amount"
                       value={faucetAmount}
                       onChange={(e) => setFaucetAmount(e.target.value.replace(/\D/g, ""))}
@@ -490,7 +514,7 @@ export function AppDetail({
                       }}
                       inputMode="numeric"
                       placeholder="50000"
-                      className={`${FIELD} font-sans text-xs`}
+                      className="font-sans text-xs"
                     />
                     <MiniButton
                       variant="solid"
@@ -555,7 +579,7 @@ export function AppDetail({
                     </h1>
                     <div className="mt-2 flex flex-wrap items-center gap-2">
                       <span className="inline-flex max-w-full items-center gap-2 rounded-md border border-line bg-muted/40 px-2.5 py-1">
-                        <span className="shrink-0 text-[10px] font-medium uppercase tracking-[0.08em] text-muted-foreground">
+                        <span className="shrink-0 text-[10px] font-medium tracking-[0.08em] text-muted-foreground">
                           Client ID
                         </span>
                         <code className="min-w-0 truncate font-sans text-xs">{app.clientId}</code>
@@ -636,12 +660,12 @@ export function AppDetail({
                     <p className={SECTION_LABEL}>App name</p>
                     <p className={`mt-1 text-xs ${MUTED}`}>Shown on the sign-in card and in this dashboard.</p>
                     <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-                      <input
+                      <Input
                         value={name}
                         onChange={(e) => setName(e.target.value)}
                         maxLength={60}
                         aria-label="App name"
-                        className={`${FIELD} mt-0 flex-1`}
+                        className="mt-0 flex-1"
                       />
                       <MiniButton
                         variant="solid"
@@ -720,13 +744,13 @@ export function AppDetail({
                         Or paste an image URL
                       </summary>
                       <div className="mt-2 flex flex-col gap-2 sm:flex-row">
-                        <input
+                        <Input
                           value={logoUrl}
                           onChange={(e) => setLogoUrl(e.target.value)}
                           maxLength={2048}
                           placeholder="https://cdn.mygame.dev/logo.png"
                           aria-label="App logo URL"
-                          className={`${FIELD} mt-0 flex-1`}
+                          className="mt-0 flex-1"
                         />
                         <MiniButton
                           variant="solid"
@@ -760,13 +784,13 @@ export function AppDetail({
                       One line under your app name on the sign-in card. Keep it under ~120 characters — the wallet
                       clamps it to two lines.
                     </p>
-                    <input
+                    <Input
                       value={description}
                       onChange={(e) => setDescription(e.target.value)}
                       maxLength={160}
                       placeholder="Your game, your items, your coins."
                       aria-label="App description"
-                      className={`${FIELD} mt-3`}
+                      className="mt-3"
                     />
                     <div className="mt-2 flex gap-2">
                       <MiniButton
@@ -817,7 +841,7 @@ export function AppDetail({
                         <p className={`mt-2 text-xs ${WARN}`}>No origins yet — logins for this app will be rejected until you add one.</p>
                       )}
                       <div className="mt-2 flex gap-2">
-                        <input
+                        <Input
                           value={newOrigin}
                           onChange={(e) => {
                             setNewOrigin(e.target.value);
@@ -828,7 +852,7 @@ export function AppDetail({
                           }}
                           placeholder="https://mygame.dev"
                           inputMode="url"
-                          className={`${FIELD} font-sans text-xs`}
+                          className="font-sans text-xs"
                         />
                         <MiniButton variant="solid" size="sm" onClick={addOrigin} disabled={busy || !newOrigin.trim()} className="self-end">
                           Add
@@ -871,7 +895,7 @@ export function AppDetail({
                         <label htmlFor="webhook-url" className="sr-only">
                           Webhook endpoint URL
                         </label>
-                        <input
+                        <Input
                           id="webhook-url"
                           value={newWebhookUrl}
                           onChange={(e) => setNewWebhookUrl(e.target.value)}
@@ -880,7 +904,7 @@ export function AppDetail({
                           }}
                           placeholder="https://mygame.dev/peridot/webhook"
                           inputMode="url"
-                          className={`${FIELD} font-sans text-xs`}
+                          className="font-sans text-xs"
                         />
                         <MiniButton
                           variant="solid"
@@ -923,10 +947,10 @@ export function AppDetail({
                                 <p className={`text-xs ${MUTED}`}>{f.enabled ? op.hint : "Off"}</p>
                               </div>
                               <label className="flex items-center gap-2 text-xs">
-                                <input
-                                  type="checkbox"
+                                <Switch
                                   checked={f.enabled}
-                                  onChange={(e) => patchFee(op.key, { enabled: e.target.checked })}
+                                  onCheckedChange={(checked) => patchFee(op.key, { enabled: checked })}
+                                  aria-label={`${op.label} enabled`}
                                 />
                                 Enabled
                               </label>
@@ -936,32 +960,32 @@ export function AppDetail({
                                 <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-4">
                                   <label className="text-xs">
                                     Percent (%)
-                                    <input
-                                      value={f.percentBps ? f.percentBps / 100 : ""}
+                                    <Input
+                                      value={f.percentBps ? String(f.percentBps / 100) : ""}
                                       onChange={(e) => patchFee(op.key, { percentBps: Math.round((Number(e.target.value) || 0) * 100) })}
                                       inputMode="decimal"
                                       placeholder="0"
-                                      className={`${FIELD} font-sans text-xs`}
+                                      className="font-sans text-xs"
                                     />
                                   </label>
                                   <label className="text-xs">
                                     Min (IDR)
-                                    <input
+                                    <Input
                                       value={f.minIdr}
                                       onChange={(e) => patchFee(op.key, { minIdr: e.target.value.replace(/\D/g, "") })}
                                       inputMode="numeric"
                                       placeholder="0"
-                                      className={`${FIELD} font-sans text-xs`}
+                                      className="font-sans text-xs"
                                     />
                                   </label>
                                   <label className="text-xs">
                                     Max (IDR, 0 = no cap)
-                                    <input
+                                    <Input
                                       value={f.maxIdr}
                                       onChange={(e) => patchFee(op.key, { maxIdr: e.target.value.replace(/\D/g, "") })}
                                       inputMode="numeric"
                                       placeholder="0"
-                                      className={`${FIELD} font-sans text-xs`}
+                                      className="font-sans text-xs"
                                     />
                                   </label>
                                   <div className="flex items-end">

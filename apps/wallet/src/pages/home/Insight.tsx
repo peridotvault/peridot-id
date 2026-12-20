@@ -27,6 +27,7 @@ import { BuyDrawer, type SwapDrawerToken } from "../../feat/chain/components/Buy
 import { SOL_MINT, USDC_MINT, USDT_MINT } from "../../shared/data/swap";
 import { exploreDetail } from "../../shared/data/explore";
 import { buildRebalancePlan, type RebalanceMove } from "../../feat/chain/utils/rebalance";
+import { createLatestSave, type LatestSave } from "../../feat/chain/utils/latestSave";
 import {
   BUCKETS,
   bucketOf,
@@ -42,6 +43,7 @@ import {
 } from "../../feat/chain/utils/insight";
 
 import { InfoPopover } from "../../shared/components/ui/InfoPopover";
+import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/react/segmented-control";
 import {
   ASSET_STANDARDS,
   classifyStandard,
@@ -332,6 +334,52 @@ export function Insight({
   onSwap: (intent?: { sell?: string; buy?: string; amount?: string }) => void;
 }) {
   const { peridot } = usePeridot();
+  const peridotRef = useRef(peridot);
+  peridotRef.current = peridot;
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const riskSaveRef = useRef<LatestSave<number> | null>(null);
+  const targetSaveRef = useRef<LatestSave<Partial<Record<Bucket, string[]>>> | null>(null);
+  if (!riskSaveRef.current) {
+    riskSaveRef.current = createLatestSave<number>({
+      delayMs: 400,
+      save: async (riskLevel) => {
+        const res = await peridotRef.current.post("/v1/wallet/risk-profile", { riskLevel });
+        if (res && typeof res === "object" && "ok" in res && !(res as { ok: boolean }).ok) {
+          throw new Error("Risk profile save failed");
+        }
+      },
+      onSuccess: () => setSaveError(null),
+      onError: () => {
+        setSaveError("Couldn't save your risk profile. Check your connection and try again.");
+        toast.error("Couldn't save risk profile");
+      },
+    });
+  }
+  if (!targetSaveRef.current) {
+    targetSaveRef.current = createLatestSave<Partial<Record<Bucket, string[]>>>({
+      delayMs: 300,
+      save: async (targets) => {
+        const res = await peridotRef.current.post("/v1/wallet/rebalance", { targets });
+        if (res && typeof res === "object" && "ok" in res && !(res as { ok: boolean }).ok) {
+          throw new Error("Rebalance targets save failed");
+        }
+      },
+      onSuccess: () => setSaveError(null),
+      onError: () => {
+        setSaveError("Couldn't save your rebalance targets. Check your connection and try again.");
+        toast.error("Couldn't save rebalance targets");
+      },
+    });
+  }
+  useEffect(
+    () => () => {
+      // Push the last slider/target value; a flush while a save is in flight
+      // still drains the latest pending value through the queue.
+      void riskSaveRef.current?.flush();
+      void targetSaveRef.current?.flush();
+    },
+    [],
+  );
   const coins = snapshot?.coins ?? EMPTY_COINS;
   const total = snapshot?.total ?? 0;
   const currency = snapshot?.currency ?? "IDR";
@@ -516,10 +564,10 @@ export function Insight({
     return () => { alive = false; };
   }, [peridot]);
   const saveRiskProfile = (riskLevel: number) => {
-    void peridot.post("/v1/wallet/risk-profile", { riskLevel }).catch(() => undefined);
+    riskSaveRef.current?.schedule(riskLevel);
   };
   const saveTargets = (targets: Partial<Record<Bucket, string[]>>) => {
-    void peridot.post("/v1/wallet/rebalance", { targets }).catch(() => undefined);
+    targetSaveRef.current?.schedule(targets);
   };
   useEffect(() => {
     readPref<{ level: number }>(RISK_PREF_KEY).then((stored) => {
@@ -835,6 +883,9 @@ export function Insight({
 
   return (
     <div className="graph-fade flex flex-1 flex-col">
+      {saveError && (
+        <p role="alert" className="px-6 pb-2 font-sans text-sm text-danger">{saveError}</p>
+      )}
       <InsightHead
         icon={ProfileIcon}
         label={activeProfile.label}
@@ -1146,7 +1197,7 @@ export function Insight({
                       }}
                       accessibilityLabel={`Add token to ${bucket}`}
                     >
-                      <span className="flex h-9 w-9 items-center justify-center rounded-full bg-black text-muted-foreground">
+                      <span className="flex h-9 w-9 items-center justify-center rounded-md bg-black text-muted-foreground">
                         <Plus size={16} aria-hidden />
                       </span>
                       <span className="flex-1 font-sans text-sm text-muted-foreground">Add token</span>
@@ -1237,29 +1288,28 @@ export function Insight({
               value={monthly}
               onChangeText={setMonthly}
             />
-            {/* Tab bar under the field: what the entered amount is per. */}
-            <div role="tablist" aria-label="Investment period" className="flex flex-row gap-1 rounded-md border border-border p-1">
-              {([false, true] as const).map((yearly) => (
-                <Pressable
-                  key={String(yearly)}
-                  className="flex-1"
-                  onPress={() => setPerYear(yearly)}
-                  accessibilityRole="tab"
-                  accessibilityLabel={yearly ? "Per year" : "Per month"}
-                  accessibilityState={{ selected: perYear === yearly }}
-                >
-                  <span
-                    className={`rounded-sm px-2 py-1.5 text-center text-xs font-medium ${
-                      perYear === yearly
-                        ? "bg-accent text-accent-foreground"
-                        : "text-muted-foreground hover:bg-hover hover:text-foreground"
-                    }`}
-                  >
-                    {yearly ? "Per year" : "Per month"}
-                  </span>
-                </Pressable>
-              ))}
-            </div>
+            {/* Segmented choice under the field: what the entered amount is per. */}
+            <SegmentedControl
+              value={perYear ? "year" : "month"}
+              onValueChange={(value) => {
+                if (typeof value === "string") setPerYear(value === "year");
+              }}
+              aria-label="Investment period"
+              className="flex w-full gap-1 rounded-md border border-border p-1"
+            >
+              <SegmentedControlItem
+                value="month"
+                className="flex-1 rounded-sm px-2 py-1.5 text-center font-sans text-xs font-medium text-muted-foreground hover:bg-hover hover:text-foreground data-checked:bg-accent data-checked:text-accent-foreground"
+              >
+                Per month
+              </SegmentedControlItem>
+              <SegmentedControlItem
+                value="year"
+                className="flex-1 rounded-sm px-2 py-1.5 text-center font-sans text-xs font-medium text-muted-foreground hover:bg-hover hover:text-foreground data-checked:bg-accent data-checked:text-accent-foreground"
+              >
+                Per year
+              </SegmentedControlItem>
+            </SegmentedControl>
             <p className="text-xs text-muted-foreground">
               {modelSource === "history"
                 ? `Uses ${pct(model!.annualReturn)} history-implied annual growth assumption.`

@@ -1,18 +1,18 @@
-import { Pressable } from "./Pressable";
-import { Avatar } from "./Avatar";
-import { BackButton } from "./BackButton";
-import { BrandMark } from "./BrandMark";
-import { BottomSheet } from "./BottomSheet";
-import { TextField } from "./TextField";
-import { UIButton } from "./UIButton";
-import { ArrowRight, Mail, Wallet } from "../icons";
+import { Pressable } from "../../../shared/components/ui/Pressable";
+import { Avatar } from "../../../shared/components/ui/Avatar";
+import { BackButton } from "../../../shared/components/ui/BackButton";
+import { BrandMark } from "../../../shared/components/ui/BrandMark";
+import { BottomSheet } from "../../../shared/components/ui/BottomSheet";
+import { TextField } from "../../../shared/components/ui/TextField";
+import { UIButton } from "../../../shared/components/ui/UIButton";
+import { ArrowRight, Mail, Wallet } from "../../../shared/components/icons";
 import { loginMethodAllowed, type AccountView } from "@peridotvault/pid-types";
 import { detectWallets, discoverWallets, type WalletConnector } from "@peridotvault/pid-sdk-js";
 import { useEffect, useMemo, useState } from "react";
-import type { CatalogProvider } from "../../hooks/useProviderCatalog";
-import { isMobileBrowser, type MobileWalletKind } from "../../app/mobileWallets";
-import { pickQuickAccounts } from "../../data/quickAccounts";
-import { lastAccount } from "../../data/lastAccount";
+import type { CatalogProvider } from "../../../shared/hooks/useProviderCatalog";
+import { isMobileBrowser, type MobileWalletKind } from "../../../shared/app/mobileWallets";
+import { pickQuickAccounts } from "../../../shared/data/quickAccounts";
+import { lastAccount } from "../../../shared/data/lastAccount";
 
 /** Catalogue icon with fallback; never renders catalogue SVG/HTML. */
 function CatalogIcon({ provider, fallback }: { provider: CatalogProvider; fallback: React.ReactNode }) {

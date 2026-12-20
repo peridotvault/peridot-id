@@ -6,6 +6,7 @@ import type {
   PeridotClient,
 } from "@peridotvault/pid-sdk-js";
 import { fmtIdr, pickMethod, selectedTransferFee } from "../../../shared/data/fiat";
+import { invalidateFiatCache, mutateFiat } from "../../../shared/data/fiatCache";
 
 // Server-quoted fiat state for popup approvals. Summaries are built from
 // THESE (DOKU-side truth), never from opener-supplied amounts — a malicious
@@ -74,22 +75,24 @@ export function useFiatPrepare(peridot: PeridotClient) {
     if (action === "fiat-checkout") {
       // Create the intent now, with the approved method, then navigate.
       if (!checkoutReq) throw new Error("Verified top-up missing — request rejected.");
-      const created: CheckoutDepositView = await peridot.fiat.checkoutDeposit(
+      const created: CheckoutDepositView = await mutateFiat(() => peridot.fiat.checkoutDeposit(
         checkoutReq.netAmountIdr,
         checkoutReq.clientId,
         checkoutMethod ?? undefined,
-      );
+      ));
       return { result: created, checkoutUrl: created.paymentUrl ?? null };
     }
     if (action === "fiat-transfer") {
       if (!inquiry) throw new Error("Verified transfer missing — request rejected.");
-      return { result: await peridot.fiat.transferConfirm(inquiry.id), checkoutUrl: null };
+      return { result: await mutateFiat(() => peridot.fiat.transferConfirm(inquiry.id)), checkoutUrl: null };
     }
     throw new Error(`Not a fiat action "${action}"`);
   }, [peridot, inquiry, checkoutReq, checkoutMethod]);
 
   const cancelInquiry = useCallback(() => {
-    if (inquiry) void peridot.fiat.cancelTransaction(inquiry.id).catch(() => undefined);
+    if (inquiry) {
+      void peridot.fiat.cancelTransaction(inquiry.id).then(invalidateFiatCache).catch(() => undefined);
+    }
   }, [peridot, inquiry]);
 
   return {

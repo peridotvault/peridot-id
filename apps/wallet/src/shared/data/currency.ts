@@ -47,6 +47,11 @@ export function setCurrency(c: Currency): void {
   useCurrencyStore.getState().set(c);
 }
 
+/** Subscribe to currency preference changes (useSyncExternalStore shape). */
+export function subscribeCurrency(listener: () => void): () => void {
+  return useCurrencyStore.subscribe(listener);
+}
+
 export interface Rates {
   stale?: boolean;
   observedAt?: number;

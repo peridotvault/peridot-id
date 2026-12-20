@@ -709,10 +709,11 @@ function useHomeData(peridot: PeridotClient, active = true) {
       if (active()) {
         setBusy(false);
         setSettled(true);
+        // Only the current load closes the signing-block window: a superseded
+        // load finishing late must not release it while the new one is still
+        // in flight.
+        endNetworkTransition();
       }
-      // Any reload (including the client swap on an in-place network switch)
-      // closes the signing-block window once its reads land.
-      endNetworkTransition();
     }
   }, [peridot]);
 
@@ -769,7 +770,7 @@ function useHomeData(peridot: PeridotClient, active = true) {
       if (next === selectionSnap.current) return;
       selectionSnap.current = next;
       clearApiCache();
-      load().then(endNetworkTransition, endNetworkTransition);
+      void load();
     });
   }, [load]);
 

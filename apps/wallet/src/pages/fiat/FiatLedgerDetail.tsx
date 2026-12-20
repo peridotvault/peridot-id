@@ -6,6 +6,7 @@ import { DetailRow } from "../../shared/components/ui/DetailRow";
 import { UIButton } from "../../shared/components/ui/UIButton";
 import type { FiatLedgerItem } from "../../shared/data/fiat";
 import { fmtIdr, ledgerStatusLabel } from "../../shared/data/fiat";
+import { mutateFiat } from "../../shared/data/fiatCache";
 
 function fmtDate(iso: string): string {
   return new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "medium" });
@@ -36,7 +37,7 @@ export function FiatLedgerDetail({ item: initial, onDone }: { item: FiatLedgerIt
     setBusy(true);
     setError(null);
     try {
-      const fresh = await peridot.fiat.cancelTransaction(tx.id);
+      const fresh = await mutateFiat(() => peridot.fiat.cancelTransaction(tx.id));
       setItem({ ...item, tx: fresh });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

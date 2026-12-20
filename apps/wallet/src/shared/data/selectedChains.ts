@@ -19,7 +19,7 @@
 
 import type { Chain } from "@peridotvault/pid-types";
 import { readBootNetworkMode } from "../app/bootMode.ts";
-import { prefStorage } from "./db.ts";
+import { prefStorage, setPrefMirror } from "./db.ts";
 
 // NOTE: this module is intentionally import-free (type-only imports erase
 // at runtime) so `node --test` can exercise it without a bundler — the
@@ -330,19 +330,40 @@ function sanitizeAgainstRegistry(registry: Chain[]): boolean {
   return true;
 }
 
-// Cross-tab: another tab's write wins on next read here (last-write-wins);
-// re-read and re-render so both tabs agree without a reload.
-if (typeof window !== "undefined") {
-  try {
-    window.addEventListener("storage", (e) => {
-      if (e.key !== SELECTED_CHAINS_KEY) return;
-      mem = readStored();
-      emit();
-    });
-  } catch {
-    /* non-DOM runtime — same-tab behavior is unaffected */
-  }
+// Cross-tab: persistence goes through the Dexie prefs mirror (IndexedDB), so
+// `localStorage`/`storage` events never fire. Broadcast the serialized
+// selection instead; a receiving tab adopts it (last-write-wins) and re-renders
+// so both tabs agree without a reload.
+export const SELECTED_CHAINS_CHANNEL = `${SELECTED_CHAINS_KEY}_sync_v1`;
+const TAB_ID = Math.random().toString(36).slice(2);
+let syncChannel: BroadcastChannel | null = null;
+
+function applyRemote(raw: string): void {
+  setPrefMirror(SELECTED_CHAINS_KEY, raw);
+  const next = parseStoredSelection(raw);
+  if (JSON.stringify(next) === JSON.stringify(mem)) return;
+  mem = next;
+  emit();
 }
+
+function channel(): BroadcastChannel | null {
+  if (syncChannel) return syncChannel;
+  if (typeof BroadcastChannel === "undefined") return null;
+  try {
+    const ch = new BroadcastChannel(SELECTED_CHAINS_CHANNEL);
+    ch.onmessage = (e: MessageEvent<{ from?: string; raw?: string }>) => {
+      if (!e.data || e.data.from === TAB_ID || typeof e.data.raw !== "string") return;
+      applyRemote(e.data.raw);
+    };
+    // Node test runtime: never keep the process alive for the sync channel.
+    (ch as unknown as { unref?: () => void }).unref?.();
+    syncChannel = ch;
+  } catch {
+    syncChannel = null;
+  }
+  return syncChannel;
+}
+channel();
 
 // --- notices -----------------------------------------------------------------
 
@@ -372,10 +393,16 @@ export function resetSelectionForTests(): void {
 // --- writes ------------------------------------------------------------------
 
 function persist(): void {
+  const raw = JSON.stringify(mem);
   try {
-    storage()?.setItem(SELECTED_CHAINS_KEY, JSON.stringify(mem));
+    storage()?.setItem(SELECTED_CHAINS_KEY, raw);
   } catch {
     /* private mode — in-memory session only */
+  }
+  try {
+    channel()?.postMessage({ from: TAB_ID, raw });
+  } catch {
+    /* no channel — same-tab behavior is unaffected */
   }
 }
 

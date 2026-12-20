@@ -4,6 +4,7 @@ import { describe, it, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import {
   SELECTED_CHAINS_KEY,
+  SELECTED_CHAINS_CHANNEL,
   applyChainToggle,
   dismissSelectionNotice,
   filterChainAccountsForNetwork,
@@ -281,5 +282,29 @@ describe("store writes + registry refresh", () => {
     globalThis.fetch = async () => ({ ok: false, status: 500, json: async () => ({}) });
     await assert.rejects(refreshRegistryChains(), /unavailable/);
     assert.deepEqual(getSelection(), ALL);
+  });
+});
+
+describe("cross-tab selection sync (M1)", () => {
+  it("adopts a selection broadcast by another tab (BroadcastChannel, not storage events)", async () => {
+    const other = new BroadcastChannel(SELECTED_CHAINS_CHANNEL);
+    const raw = JSON.stringify({ version: 1, mode: "custom", chains: [SOL] });
+    other.postMessage({ from: "another-tab", raw });
+    other.close();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(getSelection().mode, "custom");
+    assert.deepEqual(getSelection().chains, [SOL]);
+    assert.equal(memStore.getItem(SELECTED_CHAINS_KEY), raw, "the mirror is updated for the next load");
+  });
+
+  it("broadcasts local commits to other tabs", async () => {
+    const listener = new BroadcastChannel(SELECTED_CHAINS_CHANNEL);
+    const received = new Promise((resolve) => {
+      listener.onmessage = (e) => resolve(e.data);
+    });
+    assert.equal(setSelectionCustom([SOL]), true);
+    const msg = await received;
+    listener.close();
+    assert.equal(msg.raw, JSON.stringify({ version: 1, mode: "custom", chains: [SOL] }));
   });
 });

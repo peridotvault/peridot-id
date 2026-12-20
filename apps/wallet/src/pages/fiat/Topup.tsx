@@ -14,6 +14,7 @@ import { digitsOnly, groupDigits } from "../../feat/fiat/utils/topupAmount";
 import { useDepositQuote } from "../../feat/fiat/hooks/useDepositQuote";
 import { useCheckoutSync } from "../../feat/fiat/hooks/useCheckoutSync";
 import { play } from "../../shared/sfx/player";
+import { mutateFiat } from "../../shared/data/fiatCache";
 
 /**
  * Top up the internal fiat ledger via DOKU Checkout. Enter the NET amount you
@@ -70,11 +71,12 @@ export function Topup({ onDone }: { onDone: () => void }) {
         setError(`Minimum top-up is ${fmtIdr(q.minimum.toString())}.`);
         return;
       }
-      if (!q.method) {
+      const method = q.method;
+      if (!method) {
         setError("No payment methods available right now.");
         return;
       }
-      const deposit = await peridot.fiat.checkoutDeposit(digits, undefined, q.method);
+      const deposit = await mutateFiat(() => peridot.fiat.checkoutDeposit(digits, undefined, method));
       sync.setPending(deposit);
       setNet("");
       q.setQuote(null);

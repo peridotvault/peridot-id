@@ -10,6 +10,7 @@ import { Label } from "../../shared/components/ui/Label";
 import { isNetworkSwitching, isTestnetMode } from "../../shared/data/networkMode";
 import { useNetworkMode } from "../../shared/hooks/useNetworkMode";
 import { fmtIdr } from "../../shared/data/fiat";
+import { mutateFiat } from "../../shared/data/fiatCache";
 
 /** Map API failures to user-facing copy. */
 function friendly(e: unknown): string {
@@ -74,7 +75,7 @@ export function FiatTransfer({ onDone }: { onDone: () => void }) {
       // Popup mode (third-party embed): one popup ceremony does inquiry +
       // verified review + confirm; the inline two-phase path is first-party only.
       if (peridot.fiat.isDelegated) {
-        const res = await peridot.fiat.transferViaPopup(input);
+        const res = await mutateFiat(() => peridot.fiat.transferViaPopup(input));
         setResult(
           res.status === "posted"
             ? `Sent ${fmtIdr(res.amountIdr)} to ${pid}.`
@@ -100,7 +101,7 @@ export function FiatTransfer({ onDone }: { onDone: () => void }) {
         setError("Transfers are unavailable right now — check the network banner in Settings.");
         return;
       }
-      const res = await peridot.fiat.transferConfirm(inquiry.id);
+      const res = await mutateFiat(() => peridot.fiat.transferConfirm(inquiry.id));
       if (res.status === "posted") {
         setResult(`Sent ${fmtIdr(res.amountIdr)} to ${inquiry.beneficiaryPid}.`);
       } else {
@@ -119,7 +120,7 @@ export function FiatTransfer({ onDone }: { onDone: () => void }) {
     setBusy(true);
     setError(null);
     try {
-      await peridot.fiat.cancelTransaction(inquiry.id).catch(() => undefined);
+      await mutateFiat(() => peridot.fiat.cancelTransaction(inquiry.id)).catch(() => undefined);
     } finally {
       setInquiry(null);
       setBusy(false);

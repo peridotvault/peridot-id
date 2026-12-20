@@ -8,6 +8,7 @@ import type { PidApp } from "../../shared/app-types";
 import { unwrap } from "../../shared/api";
 import { Badge, Card, Dialog, ERROR, FIELD, METRIC, MUTED, MiniButton, Segmented, SegmentedItem } from "../../shared/ui/kit";
 import { PageHeader } from "../../shared/ui/page-header";
+import { Button } from "../../shared/ui/button";
 import type { DashboardMode } from "../../shared/lib/config";
 
 type Clients = Record<DashboardMode, PeridotClient>;
@@ -142,14 +143,13 @@ export function AppsManager({ clients, mode }: { clients: Clients; mode: Dashboa
                 </Card>
               </Link>
             ))}
-            <button
-              type="button"
+            <Button
               onClick={openCreate}
-              className="flex min-h-24 items-center justify-center gap-2 rounded-xl border border-dashed border-line p-4 text-sm text-muted-foreground transition-colors hover:border-foreground/30 hover:bg-muted/40 hover:text-foreground focus-ring"
+              className="flex min-h-24 w-full items-center justify-center gap-2 rounded-xl border-dashed border-line p-4 text-sm font-normal text-muted-foreground hover:border-foreground/30 hover:bg-muted/40 hover:text-foreground"
             >
               <Plus className="size-4 shrink-0" aria-hidden />
               Create app
-            </button>
+            </Button>
           </div>
         </>
       )}

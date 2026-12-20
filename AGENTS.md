@@ -174,8 +174,10 @@ Details and rollout text: `docs/DATA_ARCHITECTURE.md` step 4.
 ## UI / frontend
 
 - `brand.md` is the source of truth for wallet + dashboard color, type and logo.
-  Dark only; peridot green `#349b65` / `#87ee83`; Space Grotesk everywhere —
-  figures (money, addresses, IDs) use that same face, there is no mono family.
+  Dark only; peridot green `#349b65` / `#87ee83`; wallet = Manrope (UI/body) +
+  Host Grotesk (display/headings, wordmark); dashboard = Space Grotesk
+  everywhere. Figures (money, addresses, IDs) use the same UI face, there is
+  no mono family (see `brand.md`).
 - Project skills in `.agents/skills/` (install with `npx skills add … -y`):
   load `frontend-design-guidelines` + `design-taste` for UI work,
   `number-formatting` for amounts, `page-load-animations` for entrance motion,
@@ -196,10 +198,10 @@ Details and rollout text: `docs/DATA_ARCHITECTURE.md` step 4.
   Full rule: `apps/wallet/AGENTS.md` → "Number inputs".
   `Button` (cva variant table) + `Dialog`/`BottomSheet` in
   `shared/components/ui` (drawers are the only dialog surface). Dashboard: `src/shared/ui/` (button, input,
-  textarea, select, label, field, table, card, badge, segmented, switch);
-  screens keep importing from `workspace/ui.tsx` (`Card`, `Badge`,
+  textarea, select, label, table, card, badge, segmented, switch); screens
+  keep importing from `shared/ui/kit` (`Card`, `Badge`,
   `Segmented`/`SegmentedItem`, `MiniButton`, `FIELD` = the same input string,
-  `SECTION_LABEL`/`METRIC`/`MUTED`/`ERROR`/`WARN`).
+  `SECTION_LABEL`/`METRIC`/`MUTED`/`ERROR`/`WARN`; no uppercase utilities).
   Behavior comes from ui-sdk (`Dialog`, `Tabs`, `Switch`), not Radix.
   Rules that keep the audit from drifting back: every content group is a
   `Card` (never a bare bordered div), every table comes from `table.tsx`
@@ -207,7 +209,7 @@ Details and rollout text: `docs/DATA_ARCHITECTURE.md` step 4.
   `Badge`, links are quiet (`hover:text-foreground`) except inside prose,
   hover tints are `bg-muted/40`, and the cut-corner button is gone.
   `cn()` lives in `apps/wallet/src/shared/styles/cn.ts` and
-  `apps/dashboard/src/lib/cn.ts`.
+  `apps/dashboard/src/shared/lib/cn.ts`.
 - Tokens follow shadcn's semantic contract (`--primary`, `--secondary`,
   `--card-foreground`, `--popover*`, `--destructive`, `--input`, `--chart-*`,
   `--sidebar*`) with brand values — dark only. Radius: both apps run the same

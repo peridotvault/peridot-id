@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FiatDepositView, FiatLedgerEntry, PeridotClient } from "@peridotvault/pid-sdk-js";
 import { pendingDeposit } from "../utils/history";
-import { cachedRead, cachedIdentity, invalidate, peekCached } from "../../../shared/data/apiCache";
+import { cachedRead, cachedIdentity, peekCached } from "../../../shared/data/apiCache";
+import { invalidateFiatCache } from "../../../shared/data/fiatCache";
 
 type Feed = { rows: FiatLedgerEntry[]; nextCursor: string | null };
 const merge = (older: FiatLedgerEntry[], newer: FiatLedgerEntry[]) => [...new Map([...older, ...newer].map((r) => [r.id, r])).values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -54,7 +55,9 @@ export function useFiatHistory(peridot: PeridotClient) {
       if (healed.some(Boolean)) {
         const updates = new Map(healed.filter((x) => x !== null).map((x) => [x.id, x]));
         setDeposits(view.map((x) => updates.get(x.id) ?? x));
-        invalidate(depositKey); invalidate(key);
+        // A healed deposit credited the ledger: drop balance, activity (all
+        // cursor pages) and deposits in the wallet cache, not just two keys.
+        invalidateFiatCache();
         const fresh = await peridot.fiat.activity();
         if (current === generation.current) { loaded.current = merge(loaded.current, fresh.rows); setEntries(loaded.current); }
       }

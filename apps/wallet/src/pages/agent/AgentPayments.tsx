@@ -49,10 +49,21 @@ export function AgentPayments({
     async (rows: AgentPaymentSummary[]) => {
       const assets = rows.flatMap((r) => [r.source.asset, r.destination.asset, r.amounts.feeAsset]);
       const next = await loadAssetMetadata(peridot, assets);
-      setMeta((prev) => ({
-        chains: next.chains.length ? next.chains : prev.chains,
-        tokens: next.tokens.length || !prev.tokens.length ? [...prev.tokens, ...next.tokens] : prev.tokens,
-      }));
+      setMeta((prev) => {
+        // Dedupe by chain + mint: loadMore re-requests the same chain's token
+        // list, which used to append duplicate rows on every page.
+        const seen = new Set<string>();
+        const tokens = [...prev.tokens, ...next.tokens].filter((t) => {
+          const key = `${t.chainNamespace}:${t.chainReference}:${t.mint}`;
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        });
+        return {
+          chains: next.chains.length ? next.chains : prev.chains,
+          tokens: tokens.length || !prev.tokens.length ? tokens : prev.tokens,
+        };
+      });
     },
     [peridot],
   );

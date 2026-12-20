@@ -5,6 +5,8 @@ import { PushHeader } from "../../../shared/components/ui/PushHeader";
 import { Card } from "../../../shared/components/ui/Card";
 import { NumberField } from "../../../shared/components/ui/NumberField";
 import { TextField } from "../../../shared/components/ui/TextField";
+import { SelectField } from "../../../shared/components/ui/Select";
+import { registryTokens } from "../../../shared/data/tokenRegistry";
 import { BottomSheet } from "../../../shared/components/ui/BottomSheet";
 import { ListRow } from "../../../shared/components/ui/ListRow";
 import { Pressable } from "../../../shared/components/ui/Pressable";
@@ -98,6 +100,7 @@ export function EvmSwap({
     ? { label: chain.name, image: chain.logoUrl ?? undefined }
     : undefined;
   const [registry, setRegistry] = useState<RegistryToken[]>([]);
+  const [registryError, setRegistryError] = useState<string | null>(null);
   const [sellAddress, setSellAddress] = useState("");
   const [buyAddress, setBuyAddress] = useState("");
   const [amount, setAmount] = useState("");
@@ -117,15 +120,20 @@ export function EvmSwap({
   useEffect(() => {
     if (!chain) {
       setRegistry([]);
+      setRegistryError(null);
       return;
     }
     let alive = true;
-    peridot
-      .get<RegistryToken[]>(`/v1/tokens?namespace=eip155&reference=${encodeURIComponent(chain.reference)}`)
-      .then((res) => {
-        if (alive && res.ok && Array.isArray(res.data)) setRegistry(res.data as RegistryToken[]);
+    setRegistryError(null);
+    registryTokens(peridot, "eip155", chain.reference)
+      .then((rows) => {
+        if (!alive) return;
+        setRegistry(rows);
+        if (rows.length === 0) setRegistryError("Token list unavailable — showing known tokens only.");
       })
-      .catch(() => {});
+      .catch(() => {
+        if (alive) setRegistryError("Token list unavailable — showing known tokens only.");
+      });
     return () => {
       alive = false;
     };
@@ -414,25 +422,20 @@ export function EvmSwap({
             autoCorrect={false}
             className="min-w-0 flex-1"
           />
-          <label htmlFor="evm-swap-chain" className="sr-only">Chain</label>
-          <div className="relative shrink-0">
-            <select
-              id="evm-swap-chain"
-              aria-label="Chain"
-              value={chain.reference}
-              onChange={(event) => setChainRef(event.target.value)}
-              className="h-12 appearance-none rounded-md border border-border bg-elevated pl-3 pr-8 font-sans text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {chains.map((c) => (
-                <option key={c.reference} value={c.reference}>{c.name}</option>
-              ))}
-            </select>
-            <ChevronDown size={16} aria-hidden="true" className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
-          </div>
+          <SelectField
+            id="evm-swap-chain"
+            ariaLabel="Chain"
+            value={chain.reference}
+            onValueChange={setChainRef}
+            items={chains.map((c) => ({ value: c.reference, label: c.name }))}
+          />
         </div>
         <p className="pb-2 pl-1 font-sans text-xs text-muted-foreground">
           Trading on {chain.name} — only {chain.nativeSymbol} and {chain.name} tokens are listed.
         </p>
+        {registryError && (
+          <p role="status" className="pb-2 pl-1 font-sans text-xs text-muted-foreground">{registryError}</p>
+        )}
         <div className="-mx-5 flex flex-col">
           {filteredPicker.length === 0 ? (
             <p className="px-5 py-3 font-sans text-sm text-muted-foreground">

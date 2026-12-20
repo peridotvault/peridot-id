@@ -3,6 +3,7 @@ import { useWorkspace } from "../shared/components/workspace-provider";
 import { Badge, Card, ERROR, FIELD, MUTED, MiniButton } from "../shared/ui/kit";
 import { LevelingLayout, useResource } from "../feat/leveling/LevelingLayout";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../shared/ui/table";
+import { Button } from "../shared/ui/button";
 import { buildThresholds, formatXp, grantEnvelopeStatus } from "../feat/leveling/xp";
 import { xpAdmin } from "../feat/leveling/api";
 
@@ -42,12 +43,12 @@ export default function LevelingLevelsPage() {
             <ul className="mt-3 flex flex-col gap-2">
               {policies.map((p) => (
                 <li key={p.id}>
-                  <button
-                    type="button"
+                  <Button
+                    variant="outline"
                     onClick={() => setSelectedId(p.id)}
                     aria-pressed={selected?.id === p.id}
-                    className={`flex w-full flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-left text-sm transition-colors focus-ring ${
-                      selected?.id === p.id ? "border-foreground bg-muted" : "border-line hover:border-foreground/40 hover:bg-muted/40"
+                    className={`flex h-auto w-full flex-wrap items-center justify-start gap-2 rounded-md px-3 py-2 text-left text-sm font-normal ${
+                      selected?.id === p.id ? "border-foreground bg-muted hover:bg-muted" : "border-line hover:border-foreground/40 hover:bg-muted/40"
                     }`}
                   >
                     <span className="font-medium">v{p.version}</span>
@@ -57,7 +58,7 @@ export default function LevelingLevelsPage() {
                     <span className={`text-xs ${MUTED}`}>
                       base {p.formula.base} · exp {p.formula.exponent} · max {p.maxLevel ?? "—"} · {p.thresholdCount} thresholds
                     </span>
-                  </button>
+                  </Button>
                 </li>
               ))}
             </ul>

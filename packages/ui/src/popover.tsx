@@ -89,7 +89,7 @@ export function Popover({
         role={role}
         aria-label={label}
         style={pos}
-        className={`z-50 flex w-72 flex-col gap-1 rounded-lg border border-line bg-surface p-1 shadow-lg ${open ? "menu-in" : "menu-out"} ${className}`}
+        className={`z-50 flex w-72 flex-col gap-1 rounded-lg border border-line bg-popover p-1 shadow-lg ${open ? "menu-in" : "menu-out"} ${className}`}
       >
         {children}
       </div>

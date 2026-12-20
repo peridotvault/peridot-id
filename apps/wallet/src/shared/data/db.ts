@@ -105,6 +105,12 @@ export async function removePref(key: string): Promise<void> {
 // `hydratePrefs()` must run before the app renders.
 const mirror = new Map<string, string>();
 
+/** Update one mirror entry without writing back to IndexedDB (cross-tab sync). */
+export function setPrefMirror(key: string, value: string | null): void {
+  if (value === null) mirror.delete(key);
+  else mirror.set(key, value);
+}
+
 /** Warm the mirror from IndexedDB (boot gate, before render). */
 export async function hydratePrefs(): Promise<void> {
   try {

@@ -45,7 +45,7 @@ function BrandIcon({
       height={size}
       loading="lazy"
       onError={() => setFailed(true)}
-      className="shrink-0 rounded-full object-contain"
+      className="shrink-0 rounded-md object-contain"
       style={{ width: size, height: size }}
     />
   );

@@ -6,6 +6,7 @@ import { Card } from "../../shared/components/ui/Card";
 import { NumberField } from "../../shared/components/ui/NumberField";
 import { TextField } from "../../shared/components/ui/TextField";
 import { BottomSheet } from "../../shared/components/ui/BottomSheet";
+import { SelectField } from "../../shared/components/ui/Select";
 import { ListRow } from "../../shared/components/ui/ListRow";
 import { Pressable } from "../../shared/components/ui/Pressable";
 import { UIButton } from "../../shared/components/ui/UIButton";
@@ -34,11 +35,11 @@ import {
 import { buildSendProviders, type SendProvider } from "../../feat/chain/utils/sendProviders";
 import { swapWithPhantom, waitForSignature } from "../../feat/chain/utils/externalSend";
 import { notifyWalletMutated } from "../../shared/data/walletRefresh";
+import { getSwapQuote, setSwapQuote, swapQuoteKey } from "../../shared/data/quoteCache";
 import { shortMint, type InsightSnapshot } from "../../feat/chain/utils/coins";
 
 const NO_SOLANA_ACCOUNT = "You don't have a Solana account to swap from.";
 const PERCENT_STEPS = [25, 50, 75] as const;
-const quoteCache = new Map<string, { at: number; quote: SwapQuote }>();
 const SOLANA_PUBKEY = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 function solanaRpcUrl(): string[] | null {
@@ -402,10 +403,16 @@ export function Swap({
       setQuoting(false);
       return;
     }
-    const cacheKey = `${getNetworkMode()}:${owner ?? ""}:${sell.mint}:${buy.mint}:${base.toString()}`;
-    const hit = quoteCache.get(cacheKey);
-    if (hit && Date.now() - hit.at < 15_000) {
-      setQuote(hit.quote);
+    const cacheKey = swapQuoteKey({
+      network: getNetworkMode(),
+      owner,
+      input: sell.mint,
+      output: buy.mint,
+      amount: base.toString(),
+    });
+    const hit = getSwapQuote<SwapQuote>(cacheKey);
+    if (hit) {
+      setQuote(hit);
       setQuoting(false);
       return;
     }
@@ -419,8 +426,7 @@ export function Swap({
         ...(owner ? { owner } : {}),
       })
         .then((q) => {
-          quoteCache.set(cacheKey, { at: Date.now(), quote: q });
-          if (quoteCache.size > 50) quoteCache.delete(quoteCache.keys().next().value!);
+          setSwapQuote(cacheKey, q);
           if (current === gen.current) {
             setQuote(q);
             setQuoting(false);
@@ -774,19 +780,13 @@ export function Swap({
             autoCorrect={false}
             className="min-w-0 flex-1"
           />
-          <label htmlFor="solana-swap-chain" className="sr-only">Chain</label>
-          <div className="relative shrink-0">
-            <select
-              id="solana-swap-chain"
-              aria-label="Chain"
-              value={solanaChainRow?.reference ?? "solana"}
-              onChange={() => {}}
-              className="h-12 appearance-none rounded-md border border-border bg-elevated pl-3 pr-8 font-sans text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <option value={solanaChainRow?.reference ?? "solana"}>{solanaBadge.label}</option>
-            </select>
-            <ChevronDown size={16} aria-hidden="true" className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
-          </div>
+          <SelectField
+            id="solana-swap-chain"
+            ariaLabel="Chain"
+            value={solanaChainRow?.reference ?? "solana"}
+            onValueChange={() => {}}
+            items={[{ value: solanaChainRow?.reference ?? "solana", label: solanaBadge.label }]}
+          />
         </div>
         <p className="pb-2 pl-1 font-sans text-xs text-muted-foreground">
           Trading on {solanaBadge.label} — only Solana tokens are listed.

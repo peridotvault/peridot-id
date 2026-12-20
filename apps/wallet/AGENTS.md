@@ -59,7 +59,7 @@ src/
   App.tsx             # shell/composer — wires pages registry + providers + TabBar
   pages/
     route.tsx         # root registry: one entry per screen (imports ./<domain>/<Page>)
-    <domain>/         # auth|home|chain|fiat|explore|identity|embed — page files
+    <domain>/         # auth|home|chain|fiat|explore|identity|embed|agent — page files
                       # plus that group's route.tsx (registry for the group).
                       # Flat: no deeper subfolders. Route-private helpers live
                       # in-file. Never screen→screen imports.
@@ -99,7 +99,7 @@ src/
       icons.ts        # lucide barrel (deep per-icon imports only)
     hooks/            # session bootstrap/sync, startup gate, networkMode
                       # view, wide layout, window dimensions
-  feat/<domain>/      # auth | chain | fiat | identity | embed — one domain
+  feat/<domain>/      # auth | chain | fiat | identity | embed | explore | agent — one domain
                       # capability each (one SDK namespace); each: components/
                       # hooks/ utils/ — no loose files
   modules.d.ts        # ambient type shims (stays at src/ root)
@@ -143,6 +143,9 @@ src/
   FiatTransfer, FiatDetail, FiatLedgerDetail
 - `identity`: Profile, EditProfile, ConnectedAccounts, Passkey,
   Sessions, AppConnections, AiAssistants (MCP connections), Settings
+- `explore`: Explore (tab root: markets/stocks/ETFs + RWA), Category (Stocks/ETFs)
+- `agent`: AgentPayments (payment requests inbox), AgentPaymentReview
+- `about`: About (standalone route outside the shell)
 - `embed`: EmbedConnect (iframe entry, shell-routed — not in tab nav)
 
 ## Guards (CI, `rg`-style like the other repo guards)
@@ -163,10 +166,10 @@ rg "from\s+['\"][^'\"]*components/shell/" $W/src/shared/components/ui && exit 1
 # no cross-feat imports: every RELATIVE import in feat/ must stay in-folder
 # (./ same-dir or ../components|hooks|utils) or go to shared/. Catches the
 # ../../<other-feat>/ shape the old feat/ substring check was blind to.
-for f in auth chain fiat identity embed; do
+for f in auth chain fiat identity embed explore agent; do
   rg -o "from\s+['\"]\.[^'\"]+['\"]" $W/src/feat/$f \
     | rg -v "shared/" | rg -v "from\s+['\"]\./[^'\"/]+['\"]" \
-    | rg -v "from\s+['\"]\.\./(components|hooks|utils)/" && exit 1
+    | rg -v "from\s+['\"]\.\./(components|hooks|utils|types)/" && exit 1
 done
 # one owner of the app frame: viewport minimum + rail lines live in
 # AppColumn/theme.ts. About is the standalone route outside the shell.

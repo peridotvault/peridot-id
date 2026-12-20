@@ -40,7 +40,7 @@ import {
 import { useQuoteCountdown } from "../hooks/useQuoteCountdown";
 import { play, startLoop, stopLoop } from "../../../shared/sfx/player";
 import { toast } from "../../../shared/components/ui/Toast";
-import { notifyWalletMutated } from "../../../shared/data/walletRefresh";
+import { notifyWalletMutated, walletMutationTarget } from "../../../shared/data/walletRefresh";
 import { StackedLogo } from "./CoinHoldings";
 import { usePeridot } from "../../../shared/app/AppContext";
 import type { SendProvider, SendToken } from "../utils/sendProviders";
@@ -238,8 +238,10 @@ export function SendDrawer({
     setFiatText("");
     clearReview();
     if (receipt) {
-      const from = providerRef.current;
-      notifyWalletMutated(from?.kind === "solana" && from.address ? [from.address] : []);
+      const target = walletMutationTarget(providerRef.current, tokenRef.current?.mint);
+      // External EVM sends bypass the SDK cache entirely: drop this chain's
+      // balance/token rows and wallet.assets:<address> too.
+      notifyWalletMutated(target.addresses, target.evm);
       onResult?.(receipt);
     }
     if (receipt && policyNotice) toast.info(policyNotice);

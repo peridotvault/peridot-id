@@ -13,6 +13,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useWorkspace } from "../shared/components/workspace-provider";
 import { Badge, Card, ERROR, FIELD, MUTED, SECTION_LABEL, MiniButton, WARN } from "../shared/ui/kit";
+import { Button } from "../shared/ui/button";
 import { PageHeader } from "../shared/ui/page-header";
 import type { PeridotClient } from "@peridotvault/pid-sdk-js";
 import {
@@ -344,16 +345,16 @@ function SettingsSection({ client }: { client: PeridotClient }) {
 
 function FilterChip({ active, onClick, label }: { active: boolean; onClick: () => void; label: string }) {
   return (
-    <button
-      type="button"
+    <Button
+      variant="outline"
       onClick={onClick}
       aria-pressed={active}
-      className={`rounded-sm border px-3 py-1 text-xs font-medium transition-colors focus-ring ${
-        active ? "border-foreground bg-foreground text-background" : "border-line text-muted-foreground hover:bg-muted/40 hover:text-foreground"
+      className={`h-auto px-3 py-1 text-xs font-medium ${
+        active ? "border-foreground bg-foreground text-background hover:bg-foreground" : "border-line text-muted-foreground hover:bg-muted/40 hover:text-foreground"
       }`}
     >
       {label}
-    </button>
+    </Button>
   );
 }
 

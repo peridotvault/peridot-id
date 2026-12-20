@@ -56,8 +56,10 @@ export function useChainHistory(peridot: PeridotClient) {
       if (current === generation.current && !isCacheScopeChange(e)) setError(String(e));
       // Non-fatal: keep showing cached local history if the RPC is unreachable.
     } finally {
-      if (current === generation.current) setBusy(false);
-      endNetworkTransition();
+      if (current === generation.current) {
+        setBusy(false);
+        endNetworkTransition();
+      }
     }
   }, [peridot]);
 
@@ -73,7 +75,7 @@ export function useChainHistory(peridot: PeridotClient) {
   useEffect(() => {
     return subscribeSelectedChains(() => {
       clearApiCache();
-      load().then(endNetworkTransition, endNetworkTransition);
+      void load();
     });
   }, [load]);
 

@@ -278,7 +278,7 @@ export function BuyDrawer({
     cachedRead("auth.wallets", { ttlMs: 60_000, tier: "device", staleOnError: true }, () => peridot.auth.wallets())
       .then((res) => { if (alive) setWallets(Array.isArray(res) ? (res as LinkedWallet[]) : []); })
       .catch(() => {});
-    peridot.wallet.activation()
+    cachedRead("wallet.activation", { ttlMs: 60_000, tier: "device", staleOnError: true }, () => peridot.wallet.activation())
       .then((act) => {
         if (!alive) return;
         if (act && typeof act === "object" && "smartAccountAddress" in act && typeof act.smartAccountAddress === "string") {

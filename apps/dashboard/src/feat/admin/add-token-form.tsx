@@ -3,7 +3,10 @@
 import { useEffect, useState } from "react";
 import type { Chain, PeridotClient, TokenPreview } from "@peridotvault/pid-sdk-js";
 import { unwrap } from "../../shared/api";
-import { Card, ERROR, FIELD, MUTED, MiniButton, WARN } from "../../shared/ui/kit";
+import { Card, ERROR, MUTED, MiniButton, WARN } from "../../shared/ui/kit";
+import { Input } from "../../shared/ui/input";
+import { Select } from "../../shared/ui/select";
+import { Label } from "../../shared/ui/label";
 
 interface ChainRow {
   key: number;
@@ -138,23 +141,23 @@ export function AddTokenForm({
       <p className={`mt-1 text-sm ${MUTED}`}>Once per token — chains hang below, one Save at the bottom.</p>
       {error && <p role="alert" className={`mt-2 text-sm ${ERROR}`}>{error}</p>}
       <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
-        <label className="text-sm">
+        <Label className="text-sm">
           Symbol
-          <input value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="USDT" maxLength={24} className={FIELD} />
-        </label>
-        <label className="text-sm">
+          <Input value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="USDT" maxLength={24} />
+        </Label>
+        <Label className="text-sm">
           Name
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Tether" maxLength={64} className={FIELD} />
-        </label>
-        <label className="text-sm sm:col-span-2">
+          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Tether" maxLength={64} />
+        </Label>
+        <Label className="text-sm sm:col-span-2">
           Logo image <span className={MUTED}>(PNG/JPEG/WebP ≤ 512KB — wins over CoinGecko)</span>
-          <input
+          <Input
             type="file"
             accept="image/png,image/jpeg,image/webp"
             onChange={(e) => setLogoFile(e.target.files?.[0] ?? null)}
-            className={`${FIELD} file:mr-2 file:rounded-sm file:border file:border-line file:bg-muted file:px-2 file:py-1 file:text-xs`}
+            className="file:mr-2 file:rounded-sm file:border file:border-line file:bg-muted file:px-2 file:py-1 file:text-xs"
           />
-        </label>
+        </Label>
       </div>
 
       <h3 className="mt-5 font-semibold tracking-tight">Chains</h3>
@@ -164,25 +167,25 @@ export function AddTokenForm({
           return (
             <div key={r.key} className="rounded-lg border border-line p-3">
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
-                <label className="text-sm">
+                <Label className="text-sm">
                   Chain
-                  <select value={r.chainId} onChange={(e) => patchRow(r.key, { chainId: e.target.value, preview: null })} className={FIELD}>
+                  <Select value={r.chainId} onChange={(e) => patchRow(r.key, { chainId: e.target.value, preview: null })}>
                     <option value="">Pick…</option>
                     {chains.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.name} ({c.namespace}:{c.reference})
                       </option>
                     ))}
-                  </select>
-                </label>
-                <label className="text-sm sm:col-span-2">
+                  </Select>
+                </Label>
+                <Label className="text-sm sm:col-span-2">
                   Mint address
-                  <input value={r.mint} onChange={(e) => patchRow(r.key, { mint: e.target.value, preview: null })} placeholder={chain?.namespace === "eip155" ? "0x…" : "Base58…"} maxLength={88} className={FIELD} />
-                </label>
-                <label className="text-sm">
+                  <Input value={r.mint} onChange={(e) => patchRow(r.key, { mint: e.target.value, preview: null })} placeholder={chain?.namespace === "eip155" ? "0x…" : "Base58…"} maxLength={88} />
+                </Label>
+                <Label className="text-sm">
                   Decimals
-                  <input value={r.decimals} onChange={(e) => patchRow(r.key, { decimals: e.target.value })} placeholder="6" inputMode="numeric" maxLength={3} className={FIELD} />
-                </label>
+                  <Input value={r.decimals} onChange={(e) => patchRow(r.key, { decimals: e.target.value })} placeholder="6" inputMode="numeric" maxLength={3} />
+                </Label>
               </div>
               <div className="mt-2 flex items-center gap-2">
                 <MiniButton size="sm" disabled={r.checking || busy} onClick={() => checkRow(r)}>

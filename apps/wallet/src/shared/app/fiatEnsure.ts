@@ -19,7 +19,7 @@ export async function needsProvisioning(peridot: PeridotClient): Promise<boolean
   const canProvision = isTestnetMode() || (await refreshSolanaAvailability());
   if (!canProvision) return false;
   try {
-    const acc = await cachedRead("wallet.me", { ttlMs: 10_000, tier: "session" }, () => peridot.wallet.me());
+    const acc = await cachedRead("wallet.me", { ttlMs: 10_000, tier: "device", staleOnError: true }, () => peridot.wallet.me());
     if (typeof acc === "object" && acc !== null && "statusCode" in acc) return true;
     if (!Array.isArray(acc)) return false;
     return !(acc as ChainAccount[]).some(

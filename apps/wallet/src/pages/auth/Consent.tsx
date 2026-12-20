@@ -8,6 +8,8 @@ import type { McpConsentView } from "@peridotvault/pid-types";
 import { usePeridot } from "../../shared/app/AppContext";
 import { clearConsentLink, consentRequestOf } from "../../shared/app/consentResume";
 import { UIButton } from "../../shared/components/ui/UIButton";
+import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox";
+import { Check } from "../../shared/components/icons";
 import { ConsentShell } from "../../feat/auth/components/ConsentShell";
 
 /** What a scope lets the client do, in the user's words (matches MCP tools). */
@@ -169,12 +171,17 @@ export function Consent() {
               </span>
               {view.accounts.map((a) => (
                 <label key={a.id} className="flex items-center gap-2 text-sm text-foreground">
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     checked={selected.includes(a.id)}
-                    onChange={() => toggle(a.id)}
+                    onCheckedChange={() => toggle(a.id)}
                     disabled={busy}
-                  />
+                    aria-label={`Account ${a.address.slice(0, 6)}…${a.address.slice(-6)} on chain ${a.chainId}`}
+                    className="flex h-4 w-4 shrink-0 items-center justify-center rounded-sm border border-border bg-elevated data-checked:border-accent data-checked:bg-accent"
+                  >
+                    <CheckboxIndicator aria-hidden="true" className="flex items-center justify-center text-accent-foreground">
+                      <Check size={12} aria-hidden="true" />
+                    </CheckboxIndicator>
+                  </Checkbox>
                   <span className="font-sans text-xs">
                     {a.address.slice(0, 6)}…{a.address.slice(-6)} · chain {a.chainId}
                   </span>

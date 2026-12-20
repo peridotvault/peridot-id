@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import type { PeridotClient } from "@peridotvault/pid-sdk-js";
 import { unwrap } from "../../shared/api";
-import { Card, ERROR, FIELD, MUTED, SECTION_LABEL, MiniButton } from "../../shared/ui/kit";
+import { Card, ERROR, MUTED, SECTION_LABEL, MiniButton } from "../../shared/ui/kit";
+import { Input } from "../../shared/ui/input";
+import { Select } from "../../shared/ui/select";
+import { Label } from "../../shared/ui/label";
+import { loadProviderCatalog } from "../../shared/providers";
 import type { ProviderMeta } from "../../shared/app-types";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../../shared/ui/table";
 
@@ -62,9 +66,8 @@ export function LoginActivityAdmin({ client }: { client: PeridotClient }) {
   );
 
   useEffect(() => {
-    void client
-      .get<ProviderMeta[]>("/v1/providers")
-      .then((res) => setProviders(unwrap(res, "Loading providers")))
+    void loadProviderCatalog<ProviderMeta>(client, "/v1/providers")
+      .then(setProviders)
       .catch(() => setProviders([]));
   }, [client]);
 
@@ -80,40 +83,40 @@ export function LoginActivityAdmin({ client }: { client: PeridotClient }) {
       <Card>
         <p className={SECTION_LABEL}>Filters</p>
         <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          <label className="text-xs">
+          <Label className="text-xs">
             App ID
-            <input className={`${FIELD} font-sans`} value={appId} onChange={(e) => setAppId(e.target.value)} placeholder="app UUID" />
-          </label>
-          <label className="text-xs">
+            <Input className="font-sans" value={appId} onChange={(e) => setAppId(e.target.value)} placeholder="app UUID" />
+          </Label>
+          <Label className="text-xs">
             PID
-            <input className={`${FIELD} font-sans`} value={pid} onChange={(e) => setPid(e.target.value)} placeholder="ifal@pid" />
-          </label>
-          <label className="text-xs">
+            <Input className="font-sans" value={pid} onChange={(e) => setPid(e.target.value)} placeholder="ifal@pid" />
+          </Label>
+          <Label className="text-xs">
             Provider
-            <select className={FIELD} value={provider} onChange={(e) => setProvider(e.target.value)}>
+            <Select value={provider} onChange={(e) => setProvider(e.target.value)}>
               <option value="">Any</option>
               {providers.map((p) => (
                 <option key={p.code} value={p.code}>{p.name}</option>
               ))}
-            </select>
-          </label>
-          <label className="text-xs">
+            </Select>
+          </Label>
+          <Label className="text-xs">
             Evidence
-            <select className={FIELD} value={evidence} onChange={(e) => setEvidence(e.target.value)}>
+            <Select value={evidence} onChange={(e) => setEvidence(e.target.value)}>
               <option value="">Any</option>
               {EVIDENCE.map((value) => (
                 <option key={value} value={value}>{value}</option>
               ))}
-            </select>
-          </label>
-          <label className="text-xs">
+            </Select>
+          </Label>
+          <Label className="text-xs">
             From
-            <input className={FIELD} type="datetime-local" value={from} onChange={(e) => setFrom(e.target.value)} />
-          </label>
-          <label className="text-xs">
+            <Input type="datetime-local" value={from} onChange={(e) => setFrom(e.target.value)} />
+          </Label>
+          <Label className="text-xs">
             To
-            <input className={FIELD} type="datetime-local" value={to} onChange={(e) => setTo(e.target.value)} />
-          </label>
+            <Input type="datetime-local" value={to} onChange={(e) => setTo(e.target.value)} />
+          </Label>
         </div>
         <div className="mt-3 flex items-center gap-2">
           <MiniButton variant="solid" onClick={() => { setPage(1); void load(1); }} disabled={loading}>

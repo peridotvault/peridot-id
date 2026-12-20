@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router";
 import type { PeridotClient } from "@peridotvault/pid-sdk-js";
-import { unwrap } from "../../shared/api";
+import { loadProviderCatalog, invalidateProviderCatalog } from "../../shared/providers";
 import { Card, ERROR, MUTED, SECTION_LABEL, WARN, MiniButton } from "../../shared/ui/kit";
 import { ProviderIcon } from "../../shared/ui/provider-icon";
 import { groupByCategory, readiness, type AdminProvider } from "./provider-utils";
@@ -15,11 +15,12 @@ export function ProvidersAdmin({ client }: { client: PeridotClient }) {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (fresh = false) => {
     setLoading(true);
     setError(null);
     try {
-      setRows(unwrap(await client.get<AdminProvider[]>("/v1/admin/providers"), "Loading providers"));
+      if (fresh) invalidateProviderCatalog(client);
+      setRows(await loadProviderCatalog<AdminProvider>(client, "/v1/admin/providers"));
     } catch (e) {
       setRows(null);
       setError(e instanceof Error ? e.message : "Could not load providers");
@@ -49,7 +50,7 @@ export function ProvidersAdmin({ client }: { client: PeridotClient }) {
             <Link to="/admin/providers/new" className={LINK_BUTTON}>
               Add provider
             </Link>
-            <MiniButton onClick={() => void load()} disabled={loading}>
+            <MiniButton onClick={() => void load(true)} disabled={loading}>
               {loading ? "Refreshing…" : "Refresh"}
             </MiniButton>
           </div>

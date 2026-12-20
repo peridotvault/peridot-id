@@ -43,38 +43,41 @@ export function AccountSwitcherModal({
       <ScrollArea className="grow-0">
         <div className="flex flex-col gap-2 py-1">
           {accounts.map((a) => (
-            <Pressable
-              key={a.pid}
-              className="w-full text-left"
-              onPress={() => onSelect(a.pid)}
-              disabled={busy || a.isActive}
-              accessibilityLabel={`Switch to ${a.pid}`}
-            >
-              <Card className="flex flex-row w-full items-center gap-3 p-3">
-                <Avatar src={a.avatarUrl} seed={a.pid} size={36} className="h-9 w-9 shrink-0 rounded-md border border-border" />
-                <div className="flex flex-col flex-1 gap-0.5">
-                  <span className="whitespace-nowrap overflow-hidden text-ellipsis font-sans text-base font-medium text-foreground" title={a.displayName ?? a.pid}>
-                    {a.displayName ?? a.pid}
-                  </span>
-                  <span className="whitespace-nowrap overflow-hidden text-ellipsis font-sans text-xs text-muted-foreground" title={a.pid}>
-                    {a.pid}
-                  </span>
-                </div>
-                {a.isActive ? (
-                  <Check size={18} className="text-foreground" />
-                ) : onSignOut ? (
-                  <Pressable
-                    onPress={() => onSignOut(a.pid)}
-                    disabled={busy}
-                    accessibilityLabel={`Sign out ${a.pid}`}
-                  >
-                    <div className="flex flex-col p-2">
-                      <LogOut size={16} className="text-muted-foreground" />
-                    </div>
-                  </Pressable>
-                ) : null}
-              </Card>
-            </Pressable>
+            // Sign-out is a SIBLING of the row button, never nested inside it:
+            // nested <button>s are invalid and the click would bubble into
+            // onSelect (switching accounts while signing one out).
+            <div key={a.pid} className="flex w-full items-center gap-1">
+              <Pressable
+                className="min-w-0 flex-1 text-left"
+                onPress={() => onSelect(a.pid)}
+                disabled={busy || a.isActive}
+                accessibilityLabel={`Switch to ${a.pid}`}
+              >
+                <Card className="flex flex-row w-full items-center gap-3 p-3">
+                  <Avatar src={a.avatarUrl} seed={a.pid} size={36} className="h-9 w-9 shrink-0 rounded-md border border-border" />
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="whitespace-nowrap overflow-hidden text-ellipsis font-sans text-base font-medium text-foreground" title={a.displayName ?? a.pid}>
+                      {a.displayName ?? a.pid}
+                    </span>
+                    <span className="whitespace-nowrap overflow-hidden text-ellipsis font-sans text-xs text-muted-foreground" title={a.pid}>
+                      {a.pid}
+                    </span>
+                  </div>
+                  {a.isActive && <Check size={18} className="text-foreground" />}
+                </Card>
+              </Pressable>
+              {!a.isActive && onSignOut ? (
+                <Pressable
+                  onPress={() => onSignOut(a.pid)}
+                  disabled={busy}
+                  accessibilityLabel={`Sign out ${a.pid}`}
+                >
+                  <div className="flex flex-col p-2">
+                    <LogOut size={16} className="text-muted-foreground" />
+                  </div>
+                </Pressable>
+              ) : null}
+            </div>
           ))}
           {accounts.length === 0 && <p className="text-xs text-muted-foreground">No accounts signed in.</p>}
         </div>

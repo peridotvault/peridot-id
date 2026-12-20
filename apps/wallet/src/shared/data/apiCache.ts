@@ -47,7 +47,7 @@ const cachePrefix = (): string => `pid_cache_v${CACHE_VERSION}:${cacheNetwork()}
 
 type Tier = "memory" | "session" | "local" | "device";
 
-interface CachedOptions {
+interface CachedOptions<T = unknown> {
   /** Freshness window. Money reads use a short coalesce window (dedupes the
    * StrictMode double-fire); slow reads use a real TTL. */
   ttlMs: number;
@@ -58,7 +58,7 @@ interface CachedOptions {
    * so a cold failure is never mistaken for data. */
   staleOnError?: boolean;
   /** Stale provider responses remain displayable without renewing freshness. */
-  shouldCache?: (value: any) => boolean;
+  shouldCache?: (value: T) => boolean;
 }
 
 type Entry = { at: number; value: unknown; v: number };
@@ -70,7 +70,10 @@ export const CACHE_VERSION = 3;
 export const CACHE_PREFIX = cachePrefix();
 /** Rows older than this are pruned on boot; TTL still decides freshness. */
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
-const publicKey = (key: string) => key.startsWith("market.");
+/** Device-tier rows kept for explore search/feed queries (arbitrary `q` values
+ *  would otherwise grow without bound). */
+const EXPLORE_ROW_CAP = 40;
+const publicKey = (key: string) => key.startsWith("market.") || key.startsWith("market:");
 let generation = 0;
 const versions = new Map<string, number>();
 const CHANNEL = `pid_cache_v${CACHE_VERSION}`;
@@ -112,6 +115,7 @@ export function switchCacheNetwork(): void {
   generation++;
   store.clear();
   inflight.clear();
+  emitReset();
   // One identity spans both networks (testnet proxies identity to mainnet):
   // keep the active verified PID instead of trusting another network's stored
   // key, which may predate an account switch, and register it under the new
@@ -180,7 +184,23 @@ function writeRow(key: string, tier: Tier, value: unknown): void {
   if (tier === "memory") return;
   void pidDb()
     ?.cache.put(rowFor(key, tier, value))
+    .then(() => pruneDeviceRows(key))
     .catch(() => undefined);
+}
+
+/** Keep the device-tier explore rows bounded (oldest evicted first). */
+async function pruneDeviceRows(key: string): Promise<void> {
+  if (!key.startsWith("explore:")) return;
+  try {
+    const db = pidDb();
+    if (!db) return;
+    const rows = await db.cache.where("key").startsWith(scoped("explore:")).toArray();
+    if (rows.length <= EXPLORE_ROW_CAP) return;
+    rows.sort((a, b) => a.at - b.at);
+    await db.cache.bulkDelete(rows.slice(0, rows.length - EXPLORE_ROW_CAP).map((r) => r.key));
+  } catch {
+    /* best-effort prune */
+  }
 }
 
 function dropRow(key: string): void {
@@ -220,11 +240,16 @@ export async function hydrateCache(): Promise<void> {
  *  bump a key version mid-refetch and surface "Cache scope changed"). */
 const SENDER = Math.random().toString(36).slice(2);
 
+type InvalidateMessage =
+  | { type: "all"; from?: string }
+  | { type: "key"; key: string; from?: string }
+  | { type: "prefix"; prefix: string; from?: string };
+
 /** Broadcast a drop to other tabs. */
-function broadcastInvalidate(key: string | null): void {
+function broadcastInvalidate(message: InvalidateMessage): void {
   try {
     const channel = new BroadcastChannel(CHANNEL);
-    channel.postMessage({ key, from: SENDER });
+    channel.postMessage(message);
     channel.close();
   } catch {
     // No BroadcastChannel — same-tab behavior is unaffected.
@@ -233,19 +258,64 @@ function broadcastInvalidate(key: string | null): void {
 
 if (typeof window !== "undefined" && typeof BroadcastChannel !== "undefined") {
   const channel = new BroadcastChannel(CHANNEL);
-  channel.onmessage = (e: MessageEvent<{ key: string | null; from?: string }>) => {
-    if (e.data?.from === SENDER) return;
-    const key = e.data?.key;
-    if (key === null) {
-      clearPrivate(false);
-    } else if (typeof key === "string") {
-      versions.set(key, (versions.get(key) ?? 0) + 1);
-      const sk = scoped(key);
-      store.delete(sk);
-      inflight.delete(sk);
-      dropRow(key);
-    }
+  channel.onmessage = (e: MessageEvent<InvalidateMessage>) => {
+    const msg = e.data;
+    if (!msg || msg.from === SENDER) return;
+    if (msg.type === "all") clearPrivate(false);
+    else if (msg.type === "key") dropKeyLocal(msg.key);
+    else if (msg.type === "prefix") invalidatePrefixLocal(msg.prefix);
   };
+}
+
+/** Scope-change listeners (wallet-level caches layered on top of apiCache). */
+const resetListeners = new Set<() => void>();
+export function onCacheReset(listener: () => void): () => void {
+  resetListeners.add(listener);
+  return () => {
+    resetListeners.delete(listener);
+  };
+}
+function emitReset(): void {
+  for (const listener of [...resetListeners]) {
+    try {
+      listener();
+    } catch {
+      /* a dead subscriber must not break the cache reset */
+    }
+  }
+}
+
+function dropKeyLocal(key: string): void {
+  versions.set(key, (versions.get(key) ?? 0) + 1);
+  const sk = scoped(key);
+  store.delete(sk);
+  inflight.delete(sk);
+  dropRow(key);
+}
+
+function invalidatePrefixLocal(prefix: string): void {
+  const skPrefix = scoped(prefix);
+  const base = scoped("");
+  const netPrefix = cachePrefix();
+  const logical = (sk: string): string => (sk.startsWith(base) ? sk.slice(base.length) : sk.startsWith(netPrefix) ? sk.slice(netPrefix.length) : sk);
+  for (const sk of [...store.keys()]) {
+    if (!sk.startsWith(skPrefix)) continue;
+    const key = logical(sk);
+    versions.set(key, (versions.get(key) ?? 0) + 1);
+    store.delete(sk);
+  }
+  for (const sk of [...inflight.keys()]) {
+    if (!sk.startsWith(skPrefix)) continue;
+    const key = logical(sk);
+    versions.set(key, (versions.get(key) ?? 0) + 1);
+    inflight.delete(sk);
+  }
+  for (const key of [...versions.keys()]) {
+    if (key.startsWith(prefix)) versions.set(key, (versions.get(key) ?? 0) + 1);
+  }
+  void pidDb()
+    ?.cache.where("key").startsWith(skPrefix).delete()
+    .catch(() => undefined);
 }
 
 /** The scope changed under a read: an invalidation, not a failed request. */
@@ -254,12 +324,12 @@ export const isCacheScopeChange = (error: unknown): boolean =>
 
 const scopeChanged = () => Object.assign(new Error("Cache scope changed"), { scopeChanged: true });
 
-async function readScoped<T>(key: string, ttlOrOpts: number | CachedOptions, fn: () => Promise<T>): Promise<T> {
+async function readScoped<T>(key: string, ttlOrOpts: number | CachedOptions<T>, fn: () => Promise<T>): Promise<T> {
   const epoch = generation;
   const net = cacheNetwork();
   const version = versions.get(key) ?? 0;
   const valid = () => net === cacheNetwork() && (publicKey(key) || epoch === generation) && version === (versions.get(key) ?? 0);
-  const opts: CachedOptions = typeof ttlOrOpts === "number" ? { ttlMs: ttlOrOpts } : ttlOrOpts;
+  const opts: CachedOptions<T> = typeof ttlOrOpts === "number" ? { ttlMs: ttlOrOpts } : ttlOrOpts;
   const tier = opts.tier ?? "memory";
   const sk = scoped(key);
   const hit = store.get(sk);
@@ -327,6 +397,7 @@ function clearPrivate(forget: boolean): void {
   for (const k of store.keys()) if (!publicKey(k.slice(prefix.length))) store.delete(k);
   for (const k of inflight.keys()) if (!publicKey(k.slice(prefix.length))) inflight.delete(k);
   dropAllRows();
+  emitReset();
   if (!forget) return;
   // Signed out: no rows survive, so the remembered PID must not either — the
   // next load has to prove who it is before it reads a balance.
@@ -346,20 +417,24 @@ function clearPrivate(forget: boolean): void {
  */
 export function clearApiCache(): void {
   clearPrivate(false);
-  broadcastInvalidate(null);
+  broadcastInvalidate({ type: "all", from: SENDER });
 }
 
 /** Logout / account switch: drop the rows and the remembered PID. */
 export function forgetApiCache(): void {
   clearPrivate(true);
-  broadcastInvalidate(null);
+  broadcastInvalidate({ type: "all", from: SENDER });
 }
 
 /** Drop one cached read — call after a mutation so the list refetch is real. */
 export function invalidate(key: string): void {
-  versions.set(key, (versions.get(key) ?? 0) + 1);
-  store.delete(scoped(key));
-  inflight.delete(scoped(key));
-  dropRow(key);
-  broadcastInvalidate(key);
+  dropKeyLocal(key);
+  broadcastInvalidate({ type: "key", key, from: SENDER });
+}
+
+/** Drop every cached read whose key starts with `prefix` (paginated feeds like
+ *  `fiat.activity:<pid>:<cursor>`). */
+export function invalidatePrefix(prefix: string): void {
+  invalidatePrefixLocal(prefix);
+  broadcastInvalidate({ type: "prefix", prefix, from: SENDER });
 }

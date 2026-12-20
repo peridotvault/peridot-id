@@ -8,6 +8,7 @@ import { AccountSwitcherModal } from "../../shared/components/shell/AccountSwitc
 import { cachedRead, peekCached } from "../../shared/data/apiCache";
 import { ListRow, RowTile } from "../../shared/components/ui/ListRow";
 import { progressWidth, xpProgressLabel } from "../../feat/identity/utils/level";
+import { signOutAccountFlow } from "../../feat/identity/utils/signOutAccount";
 import { Avatar } from "../../shared/components/ui/Avatar";
 
 export function Profile({
@@ -77,14 +78,15 @@ export function Profile({
     setBusy(true);
     setError(null);
     try {
-      const wasActive = pid === profile?.pid;
-      await peridot.auth.signOutAccount(pid);
-      if (wasActive) {
-        setAccountsOpen(false);
-        onLogout();
-        return;
-      }
-      await loadAccounts();
+      await signOutAccountFlow(pid, {
+        activePid: profile?.pid,
+        signOut: (target) => peridot.auth.signOutAccount(target),
+        reloadAccounts: loadAccounts,
+        onActiveSignOut: () => {
+          setAccountsOpen(false);
+          onLogout();
+        },
+      });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {

@@ -238,3 +238,64 @@ test("completing email sign-in drops the signed-out accounts list", async () => 
     globalThis.fetch = saved;
   }
 });
+
+test("signing out another account drops the cached accounts list", async () => {
+  withBrowserGlobals();
+  const saved = globalThis.fetch;
+  let accountsCalls = 0;
+  let signedOut = false;
+  const accountRows = () =>
+    signedOut
+      ? [{ pid: "main@pid", displayName: null, avatarUrl: null, isActive: true, method: "email" }]
+      : [
+          { pid: "main@pid", displayName: null, avatarUrl: null, isActive: true, method: "email" },
+          { pid: "other@pid", displayName: null, avatarUrl: null, isActive: false, method: "email" },
+        ];
+  globalThis.fetch = async (url) => {
+    const path = String(url);
+    let body = { ok: true };
+    if (path.endsWith("/v1/auth/accounts/signout")) {
+      signedOut = true;
+    } else if (path.endsWith("/v1/auth/accounts")) {
+      accountsCalls += 1;
+      body = accountRows();
+    }
+    return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  try {
+    const peridot = freshClient({ baseUrl: "http://localhost:3301" });
+    assert.equal((await peridot.auth.accounts()).length, 2);
+    assert.equal(await peridot.auth.signOutAccount("other@pid"), true);
+    const after = await peridot.auth.accounts();
+    assert.equal(accountsCalls, 2, "signOutAccount must invalidate auth.accounts before the reload");
+    assert.deepEqual(after.map((a) => a.pid), ["main@pid"]);
+  } finally {
+    globalThis.fetch = saved;
+  }
+});
+
+test("a failed signOutAccount does not invalidate the cached accounts list", async () => {
+  withBrowserGlobals();
+  const saved = globalThis.fetch;
+  let accountsCalls = 0;
+  globalThis.fetch = async (url) => {
+    const path = String(url);
+    if (path.endsWith("/v1/auth/accounts/signout")) {
+      return new Response(JSON.stringify({ statusCode: 403, message: "Forbidden" }), { status: 403, headers: { "content-type": "application/json" } });
+    }
+    if (path.endsWith("/v1/auth/accounts")) {
+      accountsCalls += 1;
+      return new Response(JSON.stringify([{ pid: "main@pid", displayName: null, avatarUrl: null, isActive: true, method: "email" }]), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  try {
+    const peridot = freshClient({ baseUrl: "http://localhost:3301" });
+    assert.equal((await peridot.auth.accounts()).length, 1);
+    assert.equal(await peridot.auth.signOutAccount("other@pid"), false);
+    await peridot.auth.accounts();
+    assert.equal(accountsCalls, 1);
+  } finally {
+    globalThis.fetch = saved;
+  }
+});

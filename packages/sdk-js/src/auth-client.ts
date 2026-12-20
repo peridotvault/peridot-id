@@ -567,6 +567,8 @@ export class PeridotAuth {
   /** Forget one identity in this browser (leaves the others signed in). */
   async signOutAccount(pid: string): Promise<boolean> {
     const res = await this.client.post("/v1/auth/accounts/signout", { pid });
+    // The cached account list still includes the removed identity.
+    if (res.ok) invalidateCache("auth.accounts");
     return res.ok;
   }
 

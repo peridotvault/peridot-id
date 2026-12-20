@@ -7,6 +7,7 @@ import { DetailRow } from "../../shared/components/ui/DetailRow";
 import { UIButton } from "../../shared/components/ui/UIButton";
 import type { FiatItem } from "../../shared/data/fiat";
 import { fiatStatusLabel, fmtIdr } from "../../shared/data/fiat";
+import { mutateFiat } from "../../shared/data/fiatCache";
 
 function fmtDate(iso: string | null): string {
   if (!iso) return "—";
@@ -28,7 +29,7 @@ export function FiatDetail({ item: initial, onDone }: { item: FiatItem; onDone: 
     setChecking(true);
     setError(null);
     try {
-      const fresh = await peridot.fiat.syncTransaction(tx.id);
+      const fresh = await mutateFiat(() => peridot.fiat.syncTransaction(tx.id));
       setItem({ kind: "deposit", createdAt: fresh.createdAt, tx: fresh });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));

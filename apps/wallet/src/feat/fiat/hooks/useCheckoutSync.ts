@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CheckoutDepositView, PeridotClient } from "@peridotvault/pid-sdk-js";
 import { play } from "../../../shared/sfx/player";
+import { mutateFiat } from "../../../shared/data/fiatCache";
 
 /**
  * Check a pending deposit against DOKU and unlock the Saldo when paid.
@@ -17,7 +18,7 @@ export function useCheckoutSync(peridot: PeridotClient) {
     setSyncing(true);
     setSyncMsg(null);
     try {
-      const tx = await peridot.fiat.syncTransaction(intent.id);
+      const tx = await mutateFiat(() => peridot.fiat.syncTransaction(intent.id));
       if (tx.providerStatus === "settled" || tx.providerStatus === "success") {
         setSyncMsg("Payment confirmed — your Saldo is updated. You can go back.");
         setPending(null);

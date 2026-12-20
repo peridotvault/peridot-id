@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { Chain, PeridotClient } from "@peridotvault/pid-sdk-js";
 import { unwrap } from "../../shared/api";
 import { ERROR, FIELD, MUTED, MiniButton } from "../../shared/ui/kit";
+import { Textarea } from "../../shared/ui/textarea";
 
 export function EditChainForm({
   client,
@@ -146,13 +147,13 @@ export function EditChainForm({
         </div>
         <label className="text-sm sm:col-span-2">
           RPC URLs <span className={MUTED}>(one per line, max 5)</span>
-          <textarea
+          <Textarea
             value={rpcUrls}
             onChange={(e) => setRpcUrls(e.target.value)}
             placeholder="https://…"
             rows={3}
             spellCheck={false}
-            className={`${FIELD} font-sans`}
+            className="font-sans"
           />
         </label>
       </div>

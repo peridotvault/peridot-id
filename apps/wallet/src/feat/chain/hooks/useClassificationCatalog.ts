@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiBaseUrl } from '../../../shared/app/config';
 import { cachedRead, peekCached } from '../../../shared/data/apiCache';
 import { historyAsset, type Coin } from '../utils/coins';
@@ -24,6 +24,14 @@ function mergeCatalog(registered: CatalogAsset[], coins: Coin[]): CatalogAsset[]
 
 export function useClassificationCatalog(coins: Coin[]) {
   const seen = peekCached<CatalogAsset[]>(CATALOG_KEY);
+  const coinsRef = useRef(coins);
+  coinsRef.current = coins;
+  // Effect key: content identity of the coins (Home hands over a new array on
+  // every load), not the array reference.
+  const coinKey = useMemo(
+    () => coins.map((c) => `${historyAsset(c) ?? c.key}:${c.symbol}:${c.name}:${c.image ?? ''}:${c.market?.marketCapUsd ?? ''}`).join('|'),
+    [coins],
+  );
   const [assets, setAssets] = useState<CatalogAsset[]>(() => (seen ? mergeCatalog(seen, coins) : []));
   const [loading, setLoading] = useState(!seen);
   const [error, setError] = useState(false);
@@ -55,9 +63,10 @@ export function useClassificationCatalog(coins: Coin[]) {
         }));
     }).then((registered) => {
       if (!alive) return;
-      setAssets(mergeCatalog(registered, coins));
+      setAssets(mergeCatalog(registered, coinsRef.current));
     }).catch(() => { if (alive) setError(true); }).finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [coins, attempt]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [coinKey, attempt]);
   return { assets, loading, error, retry };
 }

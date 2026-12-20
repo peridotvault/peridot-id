@@ -4,6 +4,7 @@ import type { PeridotClient } from "@peridotvault/pid-sdk-js";
 import { unwrap } from "../../shared/api";
 import { Card, ERROR, FIELD, MUTED, SECTION_LABEL, WARN, MiniButton } from "../../shared/ui/kit";
 import { PageHeader } from "../../shared/ui/page-header";
+import { Button } from "../../shared/ui/button";
 import { ProviderIcon } from "../../shared/ui/provider-icon";
 import { readiness, type AdminProvider, type ChainFamilyRow } from "./provider-utils";
 
@@ -176,17 +177,17 @@ function EditMetadata({
             <p className={`mt-3 text-xs ${MUTED}`}>Pick an icon</p>
             <div className="mt-1 flex flex-wrap items-center gap-1">
               {icons.map((icon) => (
-                <button
+                <Button
                   key={icon.code}
-                  type="button"
+                  variant="ghost"
                   title={icon.label}
                   aria-label={`Use ${icon.label} icon`}
                   disabled={busy || icon.url === row.imageUrl}
                   onClick={() => void onSave({ imageUrl: icon.url })}
-                  className="rounded-md border border-transparent p-0.5 transition-colors hover:border-line hover:bg-muted/40 disabled:opacity-40"
+                  className="rounded-md border-transparent p-0.5 hover:border-line hover:bg-muted/40 disabled:opacity-40"
                 >
                   <ProviderIcon provider={{ name: icon.label, imageUrl: icon.url }} size={32} />
-                </button>
+                </Button>
               ))}
             </div>
           </>

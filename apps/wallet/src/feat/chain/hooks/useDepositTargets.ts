@@ -4,7 +4,7 @@ import type { PeridotClient } from "@peridotvault/pid-sdk-js";
 import { buildDepositTargets } from "../utils/depositTargets";
 import { ensureChainRows } from "../utils/chainRows";
 import { apiBaseUrl } from "../../../shared/app/config";
-import { cachedRead, peekCached } from "../../../shared/data/apiCache";
+import { cachedRead, isCacheScopeChange, peekCached } from "../../../shared/data/apiCache";
 import {
   endNetworkTransition,
   getNetworkMode,
@@ -62,8 +62,12 @@ export function useDepositTargets(peridot: PeridotClient) {
     getChainsVersion,
   );
   const selectionKey = useRef<string | null>(null);
+  const generation = useRef(0);
+  const retries = useRef(0);
+  const [retry, setRetry] = useState(0);
 
   const load = useCallback(async () => {
+    const current = ++generation.current;
     selectionKey.current = JSON.stringify(getSelection());
     if (!seeded.current) setLoading(true);
     setError(null);
@@ -74,6 +78,8 @@ export function useDepositTargets(peridot: PeridotClient) {
           () => peekCached<LinkedWallet[]>("auth.wallets") ?? [],
         ),
       ]);
+      if (current !== generation.current) return;
+      retries.current = 0;
       setWallets(Array.isArray(linked) ? linked : []);
       if ("statusCode" in acc) {
         const e = acc as ApiError;
@@ -87,12 +93,23 @@ export function useDepositTargets(peridot: PeridotClient) {
       const seen = filterChainAccountsForNetwork(acc as ChainAccount[], getNetworkMode());
       setAccounts(filterChainAccountsForSelection(seen, getSelection()));
     } catch (e) {
+      if (current !== generation.current) return;
+      if (isCacheScopeChange(e)) {
+        // A clear/selection/network switch moved the cache generation under
+        // this read: not an error and never a reason to blank the list. Retry
+        // against the new scope (bounded) instead of surfacing it.
+        retries.current += 1;
+        if (retries.current <= 2) setRetry((n) => n + 1);
+        return;
+      }
       setAccounts([]);
       setError(e instanceof Error ? e.message : String(e));
     } finally {
-      seeded.current = true;
-      setLoading(false);
-      endNetworkTransition();
+      if (current === generation.current) {
+        seeded.current = true;
+        setLoading(false);
+        endNetworkTransition();
+      }
     }
   }, [peridot]);
 
@@ -109,7 +126,8 @@ export function useDepositTargets(peridot: PeridotClient) {
 
   useEffect(() => {
     void load();
-  }, [load, solanaAvailable]);
+    return () => { generation.current++; };
+  }, [load, solanaAvailable, retry]);
 
   // Re-filter on selection switch (same signing-block release as a network
   // switch — idempotent when no switch is in flight). Registry refreshes also
@@ -120,7 +138,7 @@ export function useDepositTargets(peridot: PeridotClient) {
         endNetworkTransition();
         return;
       }
-      load().then(endNetworkTransition, endNetworkTransition);
+      void load();
     });
   }, [load]);
 

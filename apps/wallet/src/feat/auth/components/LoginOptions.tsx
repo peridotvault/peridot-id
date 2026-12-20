@@ -1,5 +1,5 @@
 import { AsciiRidges } from "../../../shared/components/ui/AsciiRidges";
-import { LoginChooser } from "../../../shared/components/ui/LoginChooser";
+import { LoginChooser } from "./LoginChooser";
 import type { CatalogProvider } from "../../../shared/hooks/useProviderCatalog";
 import type { WalletConnector } from "@peridotvault/pid-sdk-js";
 import type { AccountMenuModel } from "../../../shared/components/shell/AccountMenu";

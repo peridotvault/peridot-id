@@ -268,6 +268,75 @@ jobs:
             exit 1
           fi
 
+      - name: Wallet UI rules guard
+        run: |
+          # Cross-feat imports: every RELATIVE import in feat/<domain> must stay
+          # in-folder or go to shared/ (all domains, incl. explore/agent).
+          for f in auth chain fiat identity embed explore agent; do
+            if rg -o "from\s+['\"]\.[^'\"]+['\"]" "apps/wallet/src/feat/$f" \
+              | rg -v "shared/" \
+              | rg -v "from\s+['\"]\./[^'\"/]+['\"]" \
+              | rg -v "from\s+['\"]\.\./(components|hooks|utils|types)/"; then
+              echo "::error::cross-feat or escaping import in apps/wallet/src/feat/$f — see apps/wallet/AGENTS.md"
+              exit 1
+            fi
+          done
+          # ui primitives never import shell chrome (shell composes ui, not the reverse)
+          if rg -n "from\s+['\"][^'\"]*components/shell/" apps/wallet/src/shared/components/ui; then
+            echo "::error::ui primitive imports shell chrome — see apps/wallet AGENTS.md"
+            exit 1
+          fi
+          # NumberField-only numeric inputs (Topup keeps its documented digitsOnly exception)
+          if rg -n 'keyboardType="(numeric|decimal-pad)"|inputMode="(numeric|decimal)"' apps/wallet/src \
+            --glob '!apps/wallet/src/shared/components/ui/NumberField.tsx' \
+            --glob '!apps/wallet/src/pages/fiat/Topup.tsx'; then
+            echo "::error::numeric input bypasses NumberField — see apps/wallet AGENTS.md § Number inputs"
+            exit 1
+          fi
+          if rg -n '<input[[:space:]>]' apps/wallet/src --glob '!apps/wallet/src/shared/components/ui/TextField.tsx'; then
+            echo "::error::raw <input> in wallet — use TextField/NumberField/ui-sdk part"
+            exit 1
+          fi
+          # Retired utility / surface rules
+          if rg -n "divide-y|hairline" apps/wallet/src; then
+            echo "::error::divide-y/hairline — sections use Section border-t (apps/wallet AGENTS.md)"
+            exit 1
+          fi
+          if rg -n "bg-surface|hover:bg-muted" apps/wallet/src; then
+            echo "::error::bg-surface is retired (use bg-card/card); hover fill is hover:bg-hover"
+            exit 1
+          fi
+          if rg -n "uppercase" apps/wallet/src; then
+            echo "::error::uppercase is banned (brand.md)"
+            exit 1
+          fi
+          # rounded-full stays reserved for token/chain logos (and their skeletons/fallbacks)
+          if rg -n "rounded-full" apps/wallet/src \
+            --glob '!apps/wallet/src/feat/chain/components/CoinHoldings.tsx' \
+            --glob '!apps/wallet/src/feat/explore/components/ExploreFeed.tsx' \
+            --glob '!apps/wallet/src/feat/explore/components/RwaSection.tsx' \
+            --glob '!apps/wallet/src/pages/home/CoinDetail.tsx' \
+            --glob '!apps/wallet/src/shared/components/ui/Skeleton.tsx' \
+            --glob '!apps/wallet/src/pages/chain/Send.tsx'; then
+            echo "::error::rounded-full outside token/chain logos — use the radius scale (brand.md)"
+            exit 1
+          fi
+
+      - name: Dashboard UI rules guard
+        run: |
+          if rg -n "uppercase" apps/dashboard/src; then
+            echo "::error::uppercase is banned (brand.md)"
+            exit 1
+          fi
+          # rounded-full stays reserved for token/chain logos
+          if rg -n "rounded-full" apps/dashboard/src \
+            --glob '!apps/dashboard/src/feat/admin/chain-tokens.tsx' \
+            --glob '!apps/dashboard/src/feat/workspace/chains-manager.tsx' \
+            --glob '!apps/dashboard/src/feat/workspace/edit-chain-form.tsx'; then
+            echo "::error::rounded-full outside token/chain logos — use the radius scale (brand.md)"
+            exit 1
+          fi
+
       - name: Architecture guard (Arctis)
         run: |
           # apps/*/src must follow the Arctis layout: pages/route.tsx holds the
