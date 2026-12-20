@@ -138,6 +138,8 @@ export interface AgentPaymentSigningPlan extends AgentPaymentFundingPlan {
 /** Minimal payment view for MCP reads and list rows. */
 export interface AgentPaymentSummary {
   id: string;
+  /** Registered requester client id. */
+  clientId: string;
   status: AgentPaymentStatus;
   version: number;
   provider: string;
@@ -163,7 +165,6 @@ export interface AgentPaymentSummary {
 
 /** Full first-party review snapshot (`GET /v1/agent/payments/:id`). */
 export interface AgentPaymentView extends AgentPaymentSummary {
-  clientId: string;
   grantId: string;
   environment: string;
   resource: string;

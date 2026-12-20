@@ -65,6 +65,7 @@ export function mapSummary(intent: AgentPaymentIntentRow, links: PaymentLinks): 
   const quote = mapQuote(intent);
   return {
     id: intent.id,
+    clientId: intent.clientId,
     status: intent.status as AgentPaymentStatus,
     version: intent.version,
     provider: intent.provider,
@@ -103,7 +104,6 @@ export function mapView(intent: AgentPaymentIntentRow, links: PaymentLinks): Age
   const quote = mapQuote(intent);
   return {
     ...summary,
-    clientId: intent.clientId,
     grantId: intent.grantId,
     environment: intent.environment,
     resource: intent.resource,

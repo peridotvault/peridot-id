@@ -153,13 +153,13 @@ export function AgentPayments({
               <ListRow
                 key={item.id}
                 onPress={() => onOpenReview(item.id)}
-                accessibilityLabel={`Review payment request from ${item.provider}: ${purposeSummary(item.purpose, 60)}`}
+                accessibilityLabel={`Review payment request from ${item.clientId}: ${purposeSummary(item.purpose, 60)}`}
                 className="items-start"
               >
                 <div className="flex min-w-0 flex-1 flex-col gap-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <PaymentStatusChip status={expired ? "expired" : item.status} />
-                    <span className="truncate font-sans text-xs text-muted-foreground">{item.provider}</span>
+                    <span className="truncate font-sans text-xs text-muted-foreground">{item.clientId}</span>
                   </div>
                   <span className="line-clamp-2 font-sans text-sm text-foreground">{purposeSummary(item.purpose)}</span>
                   <span className="truncate font-sans text-xs text-muted-foreground">

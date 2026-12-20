@@ -991,6 +991,29 @@ describe("AgentPaymentsService lifecycle", () => {
     await expectPaymentError(pending(service, { idempotencyKey: "idem-throttled" }), "throttled", "pending_limit");
   });
 
+  it("includes each persisted requester client in user and agent summaries", async () => {
+    const { service, repo } = setup();
+    const first = await pending(service);
+    const otherClient = "pidapp_other_assistant";
+    const otherCaller = { pid: PID, clientId: otherClient, grantId: OTHER_GRANT };
+    repo.grants.set(OTHER_GRANT, makeGrant({ id: OTHER_GRANT, clientId: otherClient }));
+    const second = await service.requestPayment(otherCaller, requestInput({ idempotencyKey: "idem-other-client" }));
+
+    const page = await service.listUserPayments(PID);
+    expect(page.items).toHaveLength(2);
+    expect(page.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: first.id, clientId: CLIENT }),
+      expect.objectContaining({ id: second.id, clientId: otherClient }),
+    ]));
+    for (const [caller, id] of [[CALLER, first.id], [otherCaller, second.id]] as const) {
+      const agentPage = await service.listPayments(caller);
+      expect(agentPage.items).toHaveLength(1);
+      expect(agentPage.items[0]).toMatchObject({ id, clientId: caller.clientId });
+      expect(await service.getPayment(caller, id)).toMatchObject({ id, clientId: caller.clientId });
+      expect(await service.getUserPayment(PID, id)).toMatchObject({ id, clientId: caller.clientId });
+    }
+  });
+
   it("paginates lists with opaque cursors", async () => {
     const { service } = setup();
     const keys = ["idem-page-0001", "idem-page-0002", "idem-page-0003"];
