@@ -94,6 +94,8 @@ model Identity {
   xpSuspiciousEvents       XpSuspiciousActivity[]
   xpOrgQuota               XpOrgQuota?
   rebalancePreference      RebalancePreference?
+  // Agent Payments (PRD §3/§6): Restrict — financial audit records outlive the identity row.
+  agentPaymentIntents      AgentPaymentIntent[]
 
   @@map("identities")
 }
@@ -1825,4 +1827,142 @@ model RebalancePreference {
   updatedAt  DateTime @updatedAt @db.Timestamptz(3)
 
   @@map("rebalance_preferences")
+}
+
+// ---------------------------------------------------------------------------
+// Agent Payments (PRD §3/§5/§6) — separate from withdrawal Intent and fiat
+// FiatPayment. A request by an authenticated MCP client to move funds turns
+// into a bounded intent, reviewed and approved by the owning user; agents
+// never receive signing authority. Amounts are integer base units (BigInt),
+// never floats. No private keys, recovery phrases or OAuth tokens are stored.
+// ---------------------------------------------------------------------------
+
+enum AgentPaymentStatus {
+  preparing
+  pending_approval
+  approved
+  rejected
+  expired
+  cancelled
+  submitting
+  submitted
+  settling
+  completed
+  refunded
+  reconciliation_required
+  failed
+}
+
+model AgentPaymentIntent {
+  id                   String             @id @default(uuid())
+  pid                  String
+  identity             Identity           @relation(fields: [pid], references: [pid], onDelete: Restrict)
+  clientId             String
+  grantId              String
+  // API origin / MCP resource / network the request was bound to.
+  resource             String
+  environment          String
+  apiOrigin            String
+  idempotencyKey       String
+  // sha256 of normalized request terms — mismatch on retry is a conflict.
+  requestHash          String
+  requestTerms         Json
+  // Monotonic compare-and-set version.
+  version              Int                @default(1)
+  status               AgentPaymentStatus @default(preparing)
+  sourceAccountId      String
+  sourceAddress        String
+  sourceChain          String
+  sourceAsset          String
+  amount               BigInt
+  amountMode           String
+  destinationChain     String
+  destinationAsset     String
+  recipient            String
+  purpose              String
+  privacyMode          String
+  provider             String
+  providerVersion      String
+  providerQuoteId      String?
+  providerQuoteVersion String?
+  providerRef          String?
+  quote                Json?
+  depositAddress       String?
+  refundAddress        String?
+  feeAsset             String?
+  feeAmount            BigInt?
+  maxFeeAmount         BigInt?
+  sourceAmount         BigInt?
+  destinationAmount    BigInt?
+  destinationMinAmount BigInt?
+  approvalDigest       String?
+  fundingPlan          Json?
+  // At-most-once dispatch claim: unique per intent (and globally unique key).
+  dispatchClaimId      String?            @unique
+  signedOperationRef   String?
+  chainTxHash          String?
+  // Corroborated provider outcome snapshot (receipt source).
+  outcome              Json?
+  quoteExpiresAt       DateTime?          @db.Timestamptz(3)
+  expiresAt            DateTime           @db.Timestamptz(3)
+  executionExpiresAt   DateTime?          @db.Timestamptz(3)
+  approvedAt           DateTime?          @db.Timestamptz(3)
+  rejectedAt           DateTime?          @db.Timestamptz(3)
+  cancelledAt          DateTime?          @db.Timestamptz(3)
+  completedAt          DateTime?          @db.Timestamptz(3)
+  refundedAt           DateTime?          @db.Timestamptz(3)
+  failedAt             DateTime?          @db.Timestamptz(3)
+  createdAt            DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime           @updatedAt @db.Timestamptz(3)
+
+  attempts AgentPaymentAttempt[]
+  events   AgentPaymentEvent[]
+
+  @@unique([pid, clientId, grantId, environment, idempotencyKey])
+  @@index([pid, createdAt])
+  @@index([clientId, grantId, createdAt])
+  @@index([status, expiresAt])
+  @@map("agent_payment_intents")
+}
+
+// Execution attempts recorded before/at submission (kind dispatch) or when
+// unresolved/late funds need reconciliation (kind reconciliation).
+model AgentPaymentAttempt {
+  id                 String             @id @default(uuid())
+  intentId           String
+  intent             AgentPaymentIntent @relation(fields: [intentId], references: [id], onDelete: Restrict)
+  attemptNo          Int
+  kind               String
+  dispatchClaimId    String?            @unique
+  status             String
+  chainTxHash        String?
+  signedOperationRef String?
+  providerRef        String?
+  data               Json
+  createdAt          DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime           @updatedAt @db.Timestamptz(3)
+
+  events AgentPaymentEvent[]
+
+  @@unique([intentId, attemptNo])
+  @@index([intentId, createdAt])
+  @@index([chainTxHash])
+  @@map("agent_payment_attempts")
+}
+
+// Append-only audit trail (no update/delete paths; DB trigger in the migration
+// rejects mutation). Never carries secrets, signatures or bearer tokens.
+model AgentPaymentEvent {
+  id        String              @id @default(uuid())
+  intentId  String
+  intent    AgentPaymentIntent  @relation(fields: [intentId], references: [id], onDelete: Restrict)
+  attemptId String?
+  attempt   AgentPaymentAttempt? @relation(fields: [attemptId], references: [id], onDelete: Restrict)
+  type      String
+  actor     String
+  data      Json
+  createdAt DateTime            @default(now()) @db.Timestamptz(3)
+
+  @@index([intentId, createdAt])
+  @@map("agent_payment_events")
 }

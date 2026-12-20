@@ -7,5 +7,6 @@ export * from "./permissions.js";
 export * from "./api.js";
 export * from "./usage.js";
 export * from "./agent.js";
+export * from "./agent-payments.js";
 
 export * from "./explore.js";
