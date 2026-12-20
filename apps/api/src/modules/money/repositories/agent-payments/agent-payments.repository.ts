@@ -118,6 +118,13 @@ export interface AdmitDispatchOperationResult {
   replay: boolean;
 }
 
+export interface BoundDispatchOperation {
+  operationHash: string;
+  operation: unknown;
+  chainTxHash: string | null;
+  signedOperationRef: string | null;
+}
+
 export interface AttachProviderEvidenceArgs {
   id: string;
   pid: string;
@@ -666,6 +673,29 @@ export class AgentPaymentsRepository {
 
   async findDispatchAttemptByClaim(claimId: string): Promise<AgentPaymentAttemptRow | null> {
     return this.db.agentPaymentAttempt.findFirst({ where: { dispatchClaimId: claimId } });
+  }
+
+  /** N6/N7: read the immutable bound operation descriptor for an owned claim. */
+  async findBoundDispatchOperation(args: {
+    id: string;
+    pid: string;
+    dispatchClaimId: string;
+  }): Promise<BoundDispatchOperation | null> {
+    const intent = await this.db.agentPaymentIntent.findFirst({
+      where: { id: args.id, pid: args.pid },
+      select: { id: true, dispatchClaimId: true },
+    });
+    if (!intent || intent.dispatchClaimId !== args.dispatchClaimId) return null;
+    const attempt = await this.db.agentPaymentAttempt.findFirst({
+      where: { intentId: args.id, dispatchClaimId: args.dispatchClaimId },
+    });
+    if (!attempt?.boundOperationHash) return null;
+    return {
+      operationHash: attempt.boundOperationHash,
+      operation: attempt.boundOperation,
+      chainTxHash: attempt.chainTxHash,
+      signedOperationRef: attempt.signedOperationRef,
+    };
   }
 
   /**

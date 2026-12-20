@@ -19,7 +19,7 @@ import {
   UnprocessableEntityException,
 } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import type { ChainAccountStatus } from "@prisma/client";
+import type { ChainAccountStatus, Prisma } from "@prisma/client";
 import { createHash, randomUUID } from "node:crypto";
 import { AGENT_PAYMENT_CHAIN_EXPIRY_MARGIN_SECONDS, type AgentPaymentFundingPlan } from "@peridotvault/pid-types";
 import { EvmAdapter, EvmRpc, buildErc20Transfer, buildViewCalldata, fromAscii, keccak256, toHex } from "@peridotvault/pid-evm";
@@ -28,7 +28,7 @@ import {
   AgentPaymentDispatchGate,
   toNestAgentPaymentError,
 } from "../agent-payments/agent-payment-dispatch.gate";
-import { boundOperationHash } from "../../../../shared/agent-payment-dispatch";
+import { AgentPaymentGateError, boundOperationHash } from "../../../../shared/agent-payment-dispatch";
 import { classifyActivation, requireActiveAuthority } from "../../../../shared/activation";
 import { ACCOUNT_TYPE_SMART, EIP155_NAMESPACE } from "../../../../shared/chains";
 import {
@@ -44,7 +44,7 @@ import { FeePolicyService } from "../fee/fee-policy.service";
 import { PrismaService } from "../../../../shared/db/prisma.service";
 import { SecurityEventService } from "../../../../shared/security/security-event.service";
 import { CircuitBreakerService } from "../relayer/circuit-breaker.service";
-import { RelayerIdempotencyService } from "../relayer/relayer-idempotency.service";
+import { RelayerIdempotencyService, isRecoverableDuplicateStatus } from "../relayer/relayer-idempotency.service";
 import {
   FeeChain,
   IntentRejectionCause,
@@ -53,6 +53,34 @@ import {
   evmReferenceToFeeChain,
   fmtBaseUnits,
 } from "../../../../shared/relayer-events";
+
+interface EvmExecuteRelay {
+  networkFeeWei: string;
+  protocolFeeWei: string;
+  execData: string;
+  execDataHash?: string;
+  slotKey?: string | null;
+  accountNonce?: string | null;
+}
+
+/** N6: read the original persisted execution parameters from a bound operation. */
+function readEvmExecuteRelay(operation: unknown): EvmExecuteRelay | null {
+  if (!operation || typeof operation !== "object") return null;
+  const relay = (operation as { relay?: unknown }).relay;
+  if (!relay || typeof relay !== "object") return null;
+  const r = relay as Record<string, unknown>;
+  if (typeof r.networkFeeWei !== "string" || !/^\d+$/.test(r.networkFeeWei)) return null;
+  if (typeof r.protocolFeeWei !== "string" || !/^\d+$/.test(r.protocolFeeWei)) return null;
+  if (typeof r.execData !== "string" || !/^0x[0-9a-fA-F]*$/.test(r.execData)) return null;
+  return {
+    networkFeeWei: r.networkFeeWei,
+    protocolFeeWei: r.protocolFeeWei,
+    execData: r.execData,
+    ...(typeof r.execDataHash === "string" ? { execDataHash: r.execDataHash } : {}),
+    ...(typeof r.slotKey === "string" ? { slotKey: r.slotKey } : {}),
+    ...(typeof r.accountNonce === "string" ? { accountNonce: r.accountNonce } : {}),
+  };
+}
 
 export interface EvmActivationView {
   pid: string;
@@ -1325,59 +1353,171 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
       return this.reject(user.pid, feeChain, "policy-unknown", new BadRequestException("maxTotalFeeWei must be wei (positive integer)"), "execute");
     }
     const maxTotalFee = BigInt(dto.maxTotalFeeWei);
-    // Attest the execute network fee at submit: exact node estimate (not the
-    // deploy table — execute cost varies per call). The draft uses the SIGNED
-    // maxTotalFee so executeV4's passkey verification succeeds during
-    // estimation; networkFee is not part of the signed payload.
     const authData = fromHexDto(dto.assertion.authenticatorData);
     const clientData = Buffer.from(dto.assertion.clientDataJSON, "base64url");
     const r = fromHexDto(dto.assertion.r);
     const s = fromHexDto(dto.assertion.s);
-    const draftData = adapter.buildExecuteDataV4({
-      to: dto.to, value, data, deadline: dto.deadline, feePolicyVersion: version,
-      maxTotalFee, networkFee: 0n, authenticatorData: authData, clientDataJSON: clientData, r, s,
-    });
-    const gasPrice = await rpc.gasPrice().catch(() => 1_000_000_000n);
-    const estGas = await this.estimateTxGas(chainReference, accountAddress, draftData);
-    const networkFee = estGas * gasPrice;
-    const quoted = BigInt(dto.quotedNetworkFeeWei);
-    if (exceedsDriftBound(networkFee, quoted)) {
-      await this.security.log(user.pid, RelayerH1Events.driftRejected, {
-        chain: feeChain,
-        entryPoint: "execute",
-        quoted: fmtBaseUnits(quoted),
-        attested: fmtBaseUnits(networkFee),
-      });
-      return this.reject(user.pid, feeChain, "drift", new ConflictException("Network fee moved — re-quote and try again"), "execute");
-    }
-    const { serviceFee: protocolFee } = await this.serviceFeeFor(networkFee, version, chainReference);
-    const totalFee = networkFee + protocolFee;
-    if (totalFee > maxTotalFee) {
-      await this.security.log(user.pid, RelayerH1Events.driftRejected, {
-        chain: feeChain,
-        entryPoint: "execute",
-        quoted: fmtBaseUnits(maxTotalFee),
-        attested: fmtBaseUnits(totalFee),
-      });
-      return this.reject(user.pid, feeChain, "drift", new ConflictException("Network fee exceeds maxTotalFee — re-quote and try again"), "execute");
-    }
-    // ANT-800/ANT-895: V4-only execute calldata. The assertion is
-    // passkey-signed over the V4 payload (binds maxTotalFee); broadcasting
-    // it through V3 calldata would drop the user-approved bound (and V3 is
-    // disabled on-chain post-B2).
-    const execData = adapter.buildExecuteDataV4({
-      to: dto.to,
-      value,
-      data,
+    // N6: immutable signed-authorization identity — covers ONLY what the owner
+    // signed, never the freshly attested relay network fee/gas price.
+    const signedAuthorizationHash = createHash("sha256")
+      .update(
+        JSON.stringify([
+          dto.assertion.id,
+          dto.assertion.r,
+          dto.assertion.s,
+          dto.assertion.authenticatorData,
+          dto.assertion.clientDataJSON,
+        ]),
+      )
+      .digest("hex");
+    const stableOperation = {
+      kind: "evm_execute",
+      chain: `eip155:${chainReference}`,
+      account: accountAddress.toLowerCase(),
+      to: dto.to.toLowerCase(),
+      value: dto.value,
+      data: dto.data.toLowerCase(),
       deadline: dto.deadline,
       feePolicyVersion: version,
-      maxTotalFee,
-      networkFee,
-      authenticatorData: authData,
-      clientDataJSON: clientData,
-      r,
-      s,
-    });
+      maxTotalFeeWei: maxTotalFee.toString(),
+      signedAuthorizationHash,
+    };
+    const operationHash = boundOperationHash(["evm_execute_v2", stableOperation]);
+
+    // N6: resolve an existing bound operation/slot FIRST, before re-deriving
+    // any conflicting identity. Identical signed retries resume the ORIGINAL
+    // persisted execution parameters; a different authorization still
+    // conflicts `claim_bound`.
+    let boundRelay: EvmExecuteRelay | null = null;
+    if (agentBinding) {
+      let bound: Awaited<ReturnType<AgentPaymentDispatchGate["findBoundOperation"]>>;
+      try {
+        bound = await this.agentPayments.findBoundOperation({
+          pid: agentBinding.pid,
+          intentId: agentBinding.intentId,
+          claimId: agentBinding.claimId,
+        });
+      } catch (err) {
+        throw toNestAgentPaymentError(err);
+      }
+      if (bound) {
+        if (bound.operationHash !== operationHash) {
+          throw toNestAgentPaymentError(
+            new AgentPaymentGateError(
+              "conflict",
+              "claim_bound",
+              "Payment dispatch claim is already bound to a different signed operation — recover the original operation",
+            ),
+          );
+        }
+        boundRelay = readEvmExecuteRelay(bound.operation);
+        if (!boundRelay) {
+          throw new ServiceUnavailableException(
+            "Bound execute parameters are missing — reconcile the original operation before retrying",
+          );
+        }
+        if (bound.chainTxHash) {
+          return {
+            hash: bound.chainTxHash,
+            networkFee: BigInt(boundRelay.networkFeeWei),
+            protocolFee: BigInt(boundRelay.protocolFeeWei),
+            agentClaim: {
+              intentId: agentBinding.intentId,
+              claimId: agentBinding.claimId,
+              version: agentBinding.claimedVersion,
+            },
+          };
+        }
+      }
+    }
+
+    let execData: string;
+    let networkFee: bigint;
+    let protocolFee: bigint;
+    let relayDescriptor: EvmExecuteRelay | null = boundRelay;
+    if (boundRelay) {
+      // Replay/restart uses ONLY the persisted original execution parameters.
+      networkFee = BigInt(boundRelay.networkFeeWei);
+      protocolFee = BigInt(boundRelay.protocolFeeWei);
+      execData = boundRelay.execData;
+      if (networkFee + protocolFee > maxTotalFee) {
+        return this.reject(
+          user.pid,
+          feeChain,
+          "drift",
+          new ConflictException("Network fee exceeds maxTotalFee — re-quote and try again"),
+          "execute",
+        );
+      }
+    } else {
+      // Attest the execute network fee at submit: exact node estimate (not the
+      // deploy table — execute cost varies per call). The draft uses the SIGNED
+      // maxTotalFee so executeV4's passkey verification succeeds during
+      // estimation; networkFee is not part of the signed payload.
+      const draftData = adapter.buildExecuteDataV4({
+        to: dto.to, value, data, deadline: dto.deadline, feePolicyVersion: version,
+        maxTotalFee, networkFee: 0n, authenticatorData: authData, clientDataJSON: clientData, r, s,
+      });
+      const gasPrice = await rpc.gasPrice().catch(() => 1_000_000_000n);
+      const estGas = await this.estimateTxGas(chainReference, accountAddress, draftData);
+      networkFee = estGas * gasPrice;
+      const quoted = BigInt(dto.quotedNetworkFeeWei);
+      if (exceedsDriftBound(networkFee, quoted)) {
+        await this.security.log(user.pid, RelayerH1Events.driftRejected, {
+          chain: feeChain,
+          entryPoint: "execute",
+          quoted: fmtBaseUnits(quoted),
+          attested: fmtBaseUnits(networkFee),
+        });
+        return this.reject(user.pid, feeChain, "drift", new ConflictException("Network fee moved — re-quote and try again"), "execute");
+      }
+      const { serviceFee } = await this.serviceFeeFor(networkFee, version, chainReference);
+      protocolFee = serviceFee;
+      const totalFee = networkFee + protocolFee;
+      if (totalFee > maxTotalFee) {
+        await this.security.log(user.pid, RelayerH1Events.driftRejected, {
+          chain: feeChain,
+          entryPoint: "execute",
+          quoted: fmtBaseUnits(maxTotalFee),
+          attested: fmtBaseUnits(totalFee),
+        });
+        return this.reject(user.pid, feeChain, "drift", new ConflictException("Network fee exceeds maxTotalFee — re-quote and try again"), "execute");
+      }
+      // ANT-800/ANT-895: V4-only execute calldata. The assertion is
+      // passkey-signed over the V4 payload (binds maxTotalFee); broadcasting
+      // it through V3 calldata would drop the user-approved bound (and V3 is
+      // disabled on-chain post-B2).
+      execData = adapter.buildExecuteDataV4({
+        to: dto.to,
+        value,
+        data,
+        deadline: dto.deadline,
+        feePolicyVersion: version,
+        maxTotalFee,
+        networkFee,
+        authenticatorData: authData,
+        clientDataJSON: clientData,
+        r,
+        s,
+      });
+      const accountNonce = agentBinding
+        ? await this.accountNonce(rpc, accountAddress)
+            .then((n) => n.toString())
+            .catch(() => null)
+        : null;
+      const execDataHash = createHash("sha256").update(execData).digest("hex");
+      if (agentBinding) {
+        relayDescriptor = {
+          networkFeeWei: networkFee.toString(),
+          protocolFeeWei: protocolFee.toString(),
+          execData,
+          execDataHash,
+          slotKey: `agent:${agentBinding.claimId}`,
+          accountNonce,
+        };
+      }
+    }
+
     let agentClaim: { intentId: string; claimId: string; version: number } | undefined;
     if (agentBinding) {
       // H2.3: the claim was created by /v1/agent/payments/:id/dispatch BEFORE
@@ -1389,47 +1529,33 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
         version: agentBinding.claimedVersion,
       };
       // H3: re-check live revocation/narrowing/kill switch immediately before broadcast.
+      // N2/N3: atomically bind the claim to THIS signed operation (stable
+      // authorization identity) and record send admission before any relayer
+      // slot claim/broadcast. Identical signed operations replay idempotently
+      // with the ORIGINAL persisted relay parameters; a different one conflicts.
       try {
         await this.agentPayments.recheck({
           pid: agentBinding.pid,
           intentId: agentBinding.intentId,
           claimId: agentBinding.claimId,
         });
-        // N2/N3: atomically bind the claim to THIS signed operation and record
-        // send admission before any relayer slot claim/broadcast. First bind
-        // wins; a different nonce/deadline/payload conflicts `claim_bound`;
-        // the identical signed operation replays idempotently.
-        const execDataHash = createHash("sha256").update(execData).digest("hex");
-        const operationHash = boundOperationHash([
-          "evm_execute_v1",
-          `eip155:${chainReference}`,
-          accountAddress.toLowerCase(),
-          dto.to.toLowerCase(),
-          dto.value,
-          dto.data.toLowerCase(),
-          dto.deadline,
-          version,
-          maxTotalFee.toString(),
-          execDataHash,
-        ]);
-        await this.agentPayments.admitOperation({
+        const admitted = await this.agentPayments.admitOperation({
           pid: agentBinding.pid,
           intentId: agentBinding.intentId,
           claimId: agentBinding.claimId,
           expectedVersion: agentBinding.claimedVersion,
           operationHash,
-          operation: {
-            kind: "evm_execute",
-            chain: `eip155:${chainReference}`,
-            account: accountAddress,
-            to: dto.to.toLowerCase(),
-            value: dto.value,
-            deadline: dto.deadline,
-            feePolicyVersion: version,
-            maxTotalFeeWei: maxTotalFee.toString(),
-            execDataHash,
-          },
+          operation: (relayDescriptor
+            ? { ...stableOperation, relay: relayDescriptor }
+            : stableOperation) as unknown as Prisma.InputJsonValue,
         });
+        const winnerRelay = readEvmExecuteRelay(admitted?.attempt?.boundOperation);
+        if (admitted?.replay && winnerRelay) {
+          networkFee = BigInt(winnerRelay.networkFeeWei);
+          protocolFee = BigInt(winnerRelay.protocolFeeWei);
+          execData = winnerRelay.execData;
+          relayDescriptor = winnerRelay;
+        }
       } catch (err) {
         throw toNestAgentPaymentError(err);
       }
@@ -1442,6 +1568,7 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
       secret,
       execData,
       agentBinding ? `agent:${agentBinding.claimId}` : String(dto.deadline),
+      agentBinding ? (relayDescriptor?.accountNonce ?? null) : null,
     );
     if (exec.resolved) {
       if (!exec.signature) {
@@ -1560,9 +1687,10 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
   /**
    * H2 broadcast for the execute leg: claim the (pid, deadline, chain,
    * "execute") slot, then send with resolve-then-act against the account
-   * nonce. A duplicate identical retry returns the prior signature (no second
-   * execution — on-chain nonce + slot forbid it); a claimed-but-never-sent
-   * slot on a freshly-deployed (nonce-0) account is safe to broadcast once.
+   * nonce. N8: an exclusive persisted send lease owns every broadcast; a
+   * duplicate without a recorded signature never broadcasts while a lease is
+   * active, and recovery after lease expiry requires persisted slot + chain
+   * evidence (never a bare nonce-zero observation).
    */
   private async broadcastExecute(
     chainReference: string,
@@ -1572,6 +1700,7 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
     secret: string,
     data: string,
     slotNonce: string,
+    accountNonceAtBind?: string | null,
   ): Promise<
     | { resolved: true; signature: string | null }
     | { resolved: false; receipt: { hash: string; from: string; costWei: string; l1FeeWei: string } }
@@ -1582,42 +1711,85 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
     // N2: bound agent-payment executions dedupe on the claim binding, not the
     // caller-supplied deadline/nonce slot.
     const claim = await this.idempotency.claimSlot(pid, slotNonce, chainReference, slotHash, "execute");
-    if (claim.decision === "duplicate") {
-      if (claim.signature) return { resolved: true, signature: claim.signature };
-      // Claimed but never submitted: only a freshly-deployed account (nonce
-      // still 0, baseline known) is safe to broadcast; anything else parks.
-      const nonceNow = await this.accountNonce(rpc, accountAddress).catch(() => null);
-      if (nonceBefore === 0n && nonceNow === 0n) {
-        this.logger.warn(`evm execute slot claimed-but-unsubmitted, rebroadcasting once: pid deadline=${dto.deadline}`);
-      } else {
-        throw new ServiceUnavailableException(
-          "Execute may still be confirming — check the wallet status before retrying",
-        );
+    if (claim.decision === "duplicate" && claim.signature) {
+      return { resolved: true, signature: claim.signature };
+    }
+    // N8: exactly one exclusive in-flight send owner per slot. A duplicate
+    // without a recorded signature never broadcasts while another owner's
+    // lease is active; never just because the chain nonce is unchanged.
+    const ownerToken = randomUUID();
+    const lease = await this.idempotency.acquireSendLease(pid, slotNonce, chainReference, "execute", ownerToken);
+    if (!lease.acquired) {
+      if (lease.signature) return { resolved: true, signature: lease.signature };
+      throw new ServiceUnavailableException(
+        "Execute is already in flight — check the wallet status before retrying",
+      );
+    }
+    try {
+      if (claim.decision === "duplicate") {
+        if (!isRecoverableDuplicateStatus(lease.status)) {
+          throw new ServiceUnavailableException(
+            lease.status === "parked-unreadable"
+              ? "The network outcome is unclear and the request was parked for operator review — no funds moved twice"
+              : "Execute may still be confirming — check the wallet status before retrying",
+          );
+        }
+        const base =
+          accountNonceAtBind != null && /^\d+$/.test(accountNonceAtBind)
+            ? BigInt(accountNonceAtBind)
+            : null;
+        if (base == null) {
+          throw new ServiceUnavailableException(
+            "Execute may still be confirming — check the wallet status before retrying",
+          );
+        }
+        // Lease expired/free + persisted slot evidence + chain evidence:
+        // only a provable non-landing resumes the one identical broadcast.
+        const nonceNow = await this.accountNonce(rpc, accountAddress).catch(() => null);
+        if (nonceNow == null) {
+          throw new ServiceUnavailableException(
+            "The network outcome is unclear and the request was parked for operator review — no funds moved twice",
+          );
+        }
+        if (nonceNow > base) {
+          await this.idempotency.recordOutcome(pid, slotNonce, chainReference, "execute", "resolved-landed");
+          return { resolved: true, signature: lease.signature };
+        }
+        if (nonceNow !== base) {
+          throw new ServiceUnavailableException(
+            "Execute outcome is unclear — check the wallet status before retrying",
+          );
+        }
+        this.logger.warn(`evm execute slot recovered after expired lease: pid deadline=${dto.deadline}`);
       }
+      const out = await this.idempotency.broadcastWithResolveThenAct({
+        pid,
+        nonce: slotNonce,
+        chain: chainReference,
+        entryPoint: "execute",
+        broadcast: () =>
+          this.sendExecuteTx(chainReference, secret as `0x${string}`, accountAddress, data).then((receipt) => ({
+            signature: receipt.hash,
+            result: receipt,
+          })),
+        resolveState: async () => {
+          const n = await this.accountNonce(rpc, accountAddress).catch(() => null);
+          if (n == null || nonceBefore == null) return { unreadable: true as const };
+          return n > nonceBefore
+            ? { landed: true as const, signature: claim.signature }
+            : { landed: false as const };
+        },
+      });
+      if (!out.result) {
+        await this.idempotency.recordOutcome(pid, slotNonce, chainReference, "execute", "resolved-landed");
+        return { resolved: true, signature: out.signature };
+      }
+      return { resolved: false, receipt: out.result };
+    } finally {
+      await this.idempotency
+        .releaseSendLease(pid, slotNonce, chainReference, "execute", ownerToken)
+        .catch(() => undefined);
     }
-    const out = await this.idempotency.broadcastWithResolveThenAct({
-      pid,
-      nonce: slotNonce,
-      chain: chainReference,
-      entryPoint: "execute",
-      broadcast: () =>
-        this.sendExecuteTx(chainReference, secret as `0x${string}`, accountAddress, data).then((receipt) => ({
-          signature: receipt.hash,
-          result: receipt,
-        })),
-      resolveState: async () => {
-        const n = await this.accountNonce(rpc, accountAddress).catch(() => null);
-        if (n == null || nonceBefore == null) return { unreadable: true as const };
-        return n > nonceBefore
-          ? { landed: true as const, signature: claim.signature }
-          : { landed: false as const };
-      },
-    });
-    if (!out.result) {
-      await this.idempotency.recordOutcome(pid, slotNonce, chainReference, "execute", "resolved-landed");
-      return { resolved: true, signature: out.signature };
-    }
-    return { resolved: false, receipt: out.result };
   }
 
   /** Read-only account nonce (`nonce()` view; null-friendly for resolve paths). */

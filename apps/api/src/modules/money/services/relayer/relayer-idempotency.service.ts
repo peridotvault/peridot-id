@@ -61,6 +61,26 @@ export const RESOLVE_BUDGET_MS = 30_000;
 /** F1: a rotation slot older than this can never confirm a live ceremony (authorizations expire <=600s). */
 export const ROTATION_SLOT_TTL_MS = 15 * 60 * 1000;
 
+/** N8: exclusive in-flight send lease TTL; recovery after expiry is evidence-based. */
+export const SEND_LEASE_TTL_MS = 60_000;
+
+export interface SendLeaseResult {
+  acquired: boolean;
+  signature: string | null;
+  status: string | null;
+}
+
+export interface SlotSnapshot {
+  txBytesHash: string;
+  signature: string | null;
+  status: string;
+}
+
+/** Slot statuses that may be resumed after an expired/absent lease with chain evidence. */
+export function isRecoverableDuplicateStatus(status: string | null): boolean {
+  return status === "claimed" || status === "rebroadcast";
+}
+
 @Injectable()
 export class RelayerIdempotencyService {
   private readonly logger = new Logger(RelayerIdempotencyService.name);
@@ -118,6 +138,77 @@ export class RelayerIdempotencyService {
     throw new ConflictException(
       "A different transaction under the same authorization is forbidden — re-quote for a fresh nonce",
     );
+  }
+
+  /** N8: read the persisted slot without creating it (replay ordering). */
+  async lookupSlot(
+    pid: string,
+    nonce: string,
+    chain: string,
+    entryPoint: SponsoredEntryPoint,
+  ): Promise<SlotSnapshot | null> {
+    const row = await this.prisma.relayerBroadcast.findUnique({
+      where: { pid_nonce_chain_entryPoint: { pid, nonce, chain, entryPoint } },
+    });
+    if (!row) return null;
+    return { txBytesHash: row.txBytesHash, signature: row.signature, status: row.status };
+  }
+
+  /**
+   * N8: take the exclusive send lease for one slot. CAS on the row: only a
+   * free or expired lease can be acquired. A concurrent caller gets
+   * `acquired: false` (plus any newly recorded signature) and must not broadcast.
+   */
+  async acquireSendLease(
+    pid: string,
+    nonce: string,
+    chain: string,
+    entryPoint: SponsoredEntryPoint,
+    ownerToken: string,
+    now: Date = new Date(),
+    leaseMs: number = SEND_LEASE_TTL_MS,
+  ): Promise<SendLeaseResult> {
+    const updated = await this.prisma.relayerBroadcast.updateMany({
+      where: {
+        pid,
+        nonce,
+        chain,
+        entryPoint,
+        OR: [
+          { sendLeaseToken: null },
+          { sendLeaseUntil: null },
+          { sendLeaseUntil: { lt: now } },
+        ],
+      },
+      data: {
+        sendLeaseToken: ownerToken,
+        sendLeaseUntil: new Date(now.getTime() + leaseMs),
+      },
+    });
+    if (updated.count > 0) {
+      const row = await this.prisma.relayerBroadcast.findUnique({
+        where: { pid_nonce_chain_entryPoint: { pid, nonce, chain, entryPoint } },
+      });
+      return { acquired: true, signature: row?.signature ?? null, status: row?.status ?? null };
+    }
+    const row = await this.prisma.relayerBroadcast.findUnique({
+      where: { pid_nonce_chain_entryPoint: { pid, nonce, chain, entryPoint } },
+    });
+    return { acquired: false, signature: row?.signature ?? null, status: row?.status ?? null };
+  }
+
+  /** N8: release only a lease still owned by this token (never clobbers a takeover). */
+  async releaseSendLease(
+    pid: string,
+    nonce: string,
+    chain: string,
+    entryPoint: SponsoredEntryPoint,
+    ownerToken: string,
+  ): Promise<void> {
+    await this.prisma.relayerBroadcast.updateMany({
+      where: { pid, nonce, chain, entryPoint, sendLeaseToken: ownerToken },
+      data: { sendLeaseToken: null, sendLeaseUntil: null },
+    });
   }
 
   async recordSubmission(

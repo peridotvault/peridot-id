@@ -337,6 +337,21 @@ class FakeRepo {
     return attempt ? structuredClone(attempt) : null;
   }
 
+  async findBoundDispatchOperation(args: { id: string; pid: string; dispatchClaimId: string }) {
+    const row = this.intents.get(args.id);
+    if (!row || row.pid !== args.pid || row.dispatchClaimId !== args.dispatchClaimId) return null;
+    const attempt = this.attempts.find(
+      (a) => a.intentId === args.id && a.dispatchClaimId === args.dispatchClaimId,
+    );
+    if (!attempt?.boundOperationHash) return null;
+    return {
+      operationHash: attempt.boundOperationHash,
+      operation: attempt.boundOperation,
+      chainTxHash: attempt.chainTxHash,
+      signedOperationRef: attempt.signedOperationRef,
+    };
+  }
+
   async recordDispatchAbandonmentIncident(args: Record<string, any>) {
     const row = this.intents.get(args.id);
     if (!row || row.pid !== args.pid || row.dispatchClaimId !== args.dispatchClaimId) return false;

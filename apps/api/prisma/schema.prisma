@@ -377,6 +377,10 @@ model RelayerBroadcast {
   // block an execute under the same chain nonce. The on-chain nonce still
   // prevents double-execution, so per-entry slots lose no replay safety.
   status      String   @default("claimed")
+  // N8: exclusive in-flight send owner lease. Only the holder of an unexpired
+  // lease may call the broadcast RPC; recovery requires expiry + evidence.
+  sendLeaseToken String?
+  sendLeaseUntil DateTime? @db.Timestamptz(3)
   createdAt   DateTime @default(now()) @db.Timestamptz(3)
   updatedAt   DateTime @updatedAt @db.Timestamptz(3)
 

@@ -18,8 +18,8 @@ import {
   UnprocessableEntityException,
 } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { ChainAccount } from "@prisma/client";
-import { createHash } from "node:crypto";
+import { ChainAccount, Prisma } from "@prisma/client";
+import { createHash, randomUUID } from "node:crypto";
 import type { Keypair, PasskeyAssertion, PublicKey, SolanaAdapter } from "@peridotvault/pid-solana";
 import type { AgentPaymentFundingPlan } from "@peridotvault/pid-types";
 import {
@@ -49,6 +49,7 @@ import {
   BROADCAST_CHAIN_SOLANA,
   ChainStateResolution,
   RelayerIdempotencyService,
+  isRecoverableDuplicateStatus,
 } from "../relayer/relayer-idempotency.service";
 import {
   IntentRejectionCause,
@@ -160,6 +161,42 @@ interface AgentWithdrawContext {
   claimId: string;
   /** Intent version after the claim (the value expected by markBroadcast). */
   claimedVersion: number;
+}
+
+interface SponsoredWithdrawDto {
+  asset: string;
+  to: string;
+  depositAddress?: string;
+  amount: string;
+  nonce: string;
+  expiry: number;
+  feePolicyVersion: number;
+  quotedNetworkFeeLamports: string;
+  maxTotalFeeLamports: string;
+  assertion: { id: string; signature: string; authenticatorData: string; clientDataJSON: string };
+  activation?: FirstActionAuth;
+  agentPaymentIntentId?: string;
+  agentPaymentVersion?: number;
+  agentPaymentClaimId?: string;
+}
+
+interface WithdrawRelay {
+  networkFeeLamports: string;
+  protocolFeeLamports: string;
+  feePolicyVersion: number;
+  chainNonce: string;
+  /** Persisted relayer slot key the original operation was admitted under. */
+  slotKey?: string;
+}
+
+interface BoundWithdraw {
+  operationHash: string;
+  operation: Record<string, unknown>;
+  firstAction: boolean;
+  chainTxHash: string | null;
+  signedOperationRef: string | null;
+  slotHash: string;
+  relay: WithdrawRelay | null;
 }
 
 @Injectable()
@@ -580,26 +617,14 @@ export class SponsoredWithdrawService {
     adapter: SolanaAdapter,
     accountAddress: string,
     chainAccountId: string,
-    dto: {
-      asset: string;
-      to: string;
-      depositAddress?: string;
-      amount: string;
-      nonce: string;
-      expiry: number;
-      feePolicyVersion: number;
-      quotedNetworkFeeLamports: string;
-      maxTotalFeeLamports: string;
-      assertion: { id: string; signature: string; authenticatorData: string; clientDataJSON: string };
-      activation?: FirstActionAuth;
-      agentPaymentIntentId?: string;
-      agentPaymentVersion?: number;
-      agentPaymentClaimId?: string;
-    },
-    selection?: SolanaSelection,
+    dto: SponsoredWithdrawDto,
+    selection: SolanaSelection | undefined,
     agent: AgentWithdrawContext | null = null,
+    bound: BoundWithdraw | null = null,
+    active = false,
   ): Promise<SponsoredWithdrawResult> {
     if (!dto.activation) {
+      if (bound) throw this.claimBoundError();
       // Fail-closed re-quote — the client must sign the activation leg too.
       // This is lazy routing, NOT an activation gate (AC-5).
       throw new ConflictException(
@@ -644,8 +669,29 @@ export class SponsoredWithdrawService {
     }
     const leg = await this.solanaFeeLeg(selection, version);
 
+    const slotHash = this.firstActionWithdrawSlotHash(dto);
+    const stableOperation = agent
+      ? this.stableWithdrawOperation(agent, dto, slotHash, {
+          firstAction: true,
+          activationExpiry: first.expiry,
+          activationFeePolicyVersion: first.feePolicyVersion,
+          activationMaxTotalFeeLamports: first.maxTotalFeeLamports,
+        })
+      : null;
+    const slotNonce = agent ? `agent:${agent.claimId}` : dto.nonce;
+
     // Nonce starts at 0 for an uninitialized PDA; any other value is stale.
     const chainNonce = await adapter.getNonce(pid, await this.derivationAuthority(pid)).catch(() => 0n);
+
+    // Stale-nonce replay ordering: resolve the identical bound operation's
+    // recorded result BEFORE rejecting a consumed nonce.
+    if (agent && bound) {
+      const replayed = await this.replayBoundWithdraw(pid, adapter, accountAddress, agent, bound, chainNonce, dto);
+      if (replayed) {
+        return { ...replayed.result, ...(feePolicyWarning ? { feePolicyWarning } : {}) };
+      }
+    }
+
     if (BigInt(dto.nonce) !== chainNonce) {
       return this.reject(
         pid,
@@ -656,8 +702,9 @@ export class SponsoredWithdrawService {
       );
     }
     const chainTime = await adapter.chainTime();
-    if (agent) this.assertAgentExpiryBound(agent, chainTime, [dto.expiry, first.expiry]);
-    for (const exp of [dto.expiry, first.expiry]) {
+    const expiries = active ? [dto.expiry] : [dto.expiry, first.expiry];
+    if (agent) this.assertAgentExpiryBound(agent, chainTime, expiries);
+    for (const exp of expiries) {
       if (exp <= chainTime) {
         return this.reject(pid, "withdraw", dto.nonce, "expired", new BadRequestException("Authorization expired — please try again"));
       }
@@ -672,39 +719,64 @@ export class SponsoredWithdrawService {
       }
     }
 
-    // Attest the full first-action base: rent(80B) + composite message fee.
-    // Drift and maxTotalFee are enforced BEFORE any claim (no half-activated
-    // state can burn fee — AC-3; `FeeExceedsMax` pre-claim per §3.2).
-    const [compositeFee, rent] = await Promise.all([
-      adapter.estimateCompositeWithdrawFee(),
-      adapter.rentExemption(),
-    ]);
-    const networkFee = compositeFee + rent;
-    const quoted = BigInt(dto.quotedNetworkFeeLamports);
-    if (exceedsDriftBound(networkFee, quoted)) {
-      await this.driftRejected(pid, "withdraw", quoted, networkFee);
-      return this.reject(
-        pid,
-        "withdraw",
-        dto.nonce,
-        "drift",
-        new ConflictException("Network fee moved — re-quote and try again"),
-      );
+    let networkFee: bigint;
+    let protocolFee: bigint;
+    let compositeFee = 0n;
+    let maxTotalFee: bigint;
+    if (bound?.relay) {
+      // N7 resume uses ONLY the original persisted relay attestation.
+      networkFee = BigInt(bound.relay.networkFeeLamports);
+      protocolFee = BigInt(bound.relay.protocolFeeLamports);
+      compositeFee = networkFee;
+      maxTotalFee = this.amountOr400(dto.maxTotalFeeLamports, "Max total fee");
+      if (exceedsMaxTotalFee(networkFee + protocolFee, maxTotalFee)) {
+        await this.security.log(pid, "withdraw.max_total_exceeded", {
+          firstAction: true,
+          totalFee: (networkFee + protocolFee).toString(),
+          maxTotalFee: maxTotalFee.toString(),
+          networkFee: networkFee.toString(),
+          protocolFee: protocolFee.toString(),
+          feePolicyVersion: version,
+        });
+        throw new ConflictException("Total fee exceeds your authorized maximum — re-quote and try again");
+      }
+    } else {
+      // Attest the full first-action base: rent(80B) + composite message fee.
+      // Drift and maxTotalFee are enforced BEFORE any claim (no half-activated
+      // state can burn fee — AC-3; `FeeExceedsMax` pre-claim per §3.2).
+      const [compFee, rent] = await Promise.all([
+        adapter.estimateCompositeWithdrawFee(),
+        adapter.rentExemption(),
+      ]);
+      compositeFee = compFee;
+      networkFee = compFee + rent;
+      const quoted = BigInt(dto.quotedNetworkFeeLamports);
+      if (exceedsDriftBound(networkFee, quoted)) {
+        await this.driftRejected(pid, "withdraw", quoted, networkFee);
+        return this.reject(
+          pid,
+          "withdraw",
+          dto.nonce,
+          "drift",
+          new ConflictException("Network fee moved — re-quote and try again"),
+        );
+      }
+      protocolFee = protocolFeeOf(networkFee, leg.bps);
+      const totalFee = networkFee + protocolFee;
+      maxTotalFee = this.amountOr400(dto.maxTotalFeeLamports, "Max total fee");
+      if (exceedsMaxTotalFee(totalFee, maxTotalFee)) {
+        await this.security.log(pid, "withdraw.max_total_exceeded", {
+          firstAction: true,
+          totalFee: totalFee.toString(),
+          maxTotalFee: maxTotalFee.toString(),
+          networkFee: networkFee.toString(),
+          protocolFee: protocolFee.toString(),
+          feePolicyVersion: version,
+        });
+        throw new ConflictException("Total fee exceeds your authorized maximum — re-quote and try again");
+      }
     }
-    const protocolFee = protocolFeeOf(networkFee, leg.bps);
-    const totalFee = networkFee + protocolFee;
-    const maxTotalFee = this.amountOr400(dto.maxTotalFeeLamports, "Max total fee");
-    if (exceedsMaxTotalFee(totalFee, maxTotalFee)) {
-      await this.security.log(pid, "withdraw.max_total_exceeded", {
-        firstAction: true,
-        totalFee: totalFee.toString(),
-        maxTotalFee: maxTotalFee.toString(),
-        networkFee: networkFee.toString(),
-        protocolFee: protocolFee.toString(),
-        feePolicyVersion: version,
-      });
-      throw new ConflictException("Total fee exceeds your authorized maximum — re-quote and try again");
-    }
+    let totalFee = networkFee + protocolFee;
 
     if (dto.to === accountAddress) {
       return this.reject(
@@ -724,7 +796,9 @@ export class SponsoredWithdrawService {
           "withdraw",
           dto.nonce,
           "insufficient-funds",
-          new BadRequestException(`Insufficient balance — need ${amount + totalFee} lamports, have ${smart}`),
+          new BadRequestException(
+            `Insufficient balance — need ${amount + totalFee} lamports, have ${smart}`,
+          ),
         );
       }
     } else {
@@ -763,26 +837,30 @@ export class SponsoredWithdrawService {
       throw new ConflictException("Total fee exceeds your authorized activation maximum — re-quote and try again");
     }
 
-    const slotHash = this.intentHash("withdraw", dto.assertion.signature, [
-      dto.asset,
-      dto.to,
-      dto.amount,
-      dto.nonce,
-      dto.expiry,
-      version,
-      "first-action",
-      first.assertion.signature,
-    ]);
-    const slotNonce = agent ? `agent:${agent.claimId}` : dto.nonce;
     await this.recheckAgentWithdraw(pid, agent);
-    await this.admitAgentWithdraw(pid, agent, dto, slotHash, {
-      firstAction: true,
-      activationExpiry: first.expiry,
-      activationFeePolicyVersion: first.feePolicyVersion,
-      activationMaxTotalFeeLamports: first.maxTotalFeeLamports,
-    });
+    const freshRelay: WithdrawRelay = {
+      networkFeeLamports: networkFee.toString(),
+      protocolFeeLamports: protocolFee.toString(),
+      feePolicyVersion: version,
+      chainNonce: chainNonce.toString(),
+      ...(slotNonce.startsWith("agent:") ? { slotKey: slotNonce } : {}),
+    };
+    const admitted =
+      agent && stableOperation
+        ? await this.admitAgentWithdraw(pid, agent, stableOperation, bound?.relay ?? freshRelay)
+        : null;
+    if (admitted?.replay && admitted.persistedRelay) {
+      networkFee = BigInt(admitted.persistedRelay.networkFeeLamports);
+      protocolFee = BigInt(admitted.persistedRelay.protocolFeeLamports);
+      totalFee = networkFee + protocolFee;
+      if (exceedsMaxTotalFee(totalFee, maxTotalFee)) {
+        throw new ConflictException("Total fee exceeds your authorized maximum — re-quote and try again");
+      }
+    }
+
     const claim = await this.idempotency.claimSlot(pid, slotNonce, BROADCAST_CHAIN_SOLANA, slotHash, "withdraw");
     if (claim.decision === "duplicate" && claim.signature) {
+      if (agent) await this.markAgentWithdrawBroadcast(pid, agent, claim.signature);
       return {
         signature: claim.signature,
         networkFeeLamports: networkFee.toString(),
@@ -791,160 +869,265 @@ export class SponsoredWithdrawService {
         ...(feePolicyWarning ? { feePolicyWarning } : {}),
       };
     }
-    if (claim.decision === "duplicate") {
-      const resolved = await this.resolveDuplicateSlot(pid, adapter, accountAddress, "withdraw", slotNonce, chainNonce, networkFee, protocolFee);
-      if (resolved) return resolved;
-    }
 
-    let mode: Exclude<ActivationMode, "none"> = "svm-composite";
-    const broadcastComposite = (): Promise<{ signature: string; result: null }> => {
-      if (dto.asset === "SOL") {
-        return adapter
-          .sponsoredActivatePlusWithdrawSolV4(
-            pid,
-            authorityCompressed,
-            activateLeg,
-            {
-              destination: this.pubkeyOr400(PublicKey, dto.to, "Destination"),
-              amount,
-              feePolicyVersion: version,
-              networkFeeLamports: networkFee,
-              maxTotalFeeLamports: maxTotalFee,
-              nonce: chainNonce,
-              expiry: dto.expiry,
-              assertion: spendAssertion,
-            },
-            this.relayer(),
-            undefined,
-          )
-          .then((sig) => ({ signature: sig, result: null }));
+    // N8: exclusive send lease across the first-action send sequence.
+    const ownerToken = randomUUID();
+    const lease = await this.idempotency.acquireSendLease(
+      pid,
+      slotNonce,
+      BROADCAST_CHAIN_SOLANA,
+      "withdraw",
+      ownerToken,
+    );
+    if (!lease.acquired) {
+      if (lease.signature) {
+        if (agent) await this.markAgentWithdrawBroadcast(pid, agent, lease.signature);
+        return {
+          signature: lease.signature,
+          networkFeeLamports: networkFee.toString(),
+          protocolFeeLamports: protocolFee.toString(),
+          status: "confirmed",
+          ...(feePolicyWarning ? { feePolicyWarning } : {}),
+        };
       }
-      const mint = this.pubkeyOr400(PublicKey, dto.asset, "Asset mint");
-      return adapter
-        .tokenAta(pid, authorityCompressed, mint)
-        .then((ata) =>
-          adapter.sponsoredActivatePlusWithdrawTokenV4(
-            pid,
-            authorityCompressed,
-            activateLeg,
-            {
-              mint,
-              destinationAta: this.pubkeyOr400(PublicKey, dto.to, "Destination"),
-              amount,
-              feePolicyVersion: version,
-              networkFeeLamports: networkFee,
-              maxTotalFeeLamports: maxTotalFee,
-              nonce: chainNonce,
-              expiry: dto.expiry,
-              assertion: spendAssertion,
-            },
-            this.relayer(),
-            undefined,
-          ),
-        )
-        .then((sig) => ({ signature: sig, result: null }));
-    };
-
-    let out: { signature: string | null };
-    try {
-      out = await this.idempotency.broadcastWithResolveThenAct({
-        pid,
-        nonce: slotNonce,
-        chain: BROADCAST_CHAIN_SOLANA,
-        entryPoint: "withdraw",
-        broadcast: broadcastComposite,
-        resolveState: () => this.resolveSvmState(adapter, pid, accountAddress, chainNonce),
-      });
-    } catch (err) {
-      // TxTooLarge ⇒ automatic 2-step fallback, identical UX (AC-4).
-      if (!(err instanceof Error) || !/TxTooLarge/.test(err.message)) throw err;
-      mode = "svm-fallback-2step";
-      await this.security.log(pid, "withdraw.first_action_fallback", { reason: "tx-too-large", mode });
-      const relayer = this.relayer();
-      await this.recheckAgentWithdraw(pid, agent);
-      await adapter.activateV4(pid, authorityCompressed, version, networkFee, activateLeg.maxTotalFeeLamports, first.expiry, relayer, undefined, activateAssertion);
-      const fallbackSpend = async (): Promise<{ signature: string; result: null }> => {
-        if (dto.asset === "SOL") {
-          return adapter
-            .sponsoredWithdrawSolV4(
-              pid, authorityCompressed,
-              this.pubkeyOr400(PublicKey, dto.to, "Destination"),
-              amount, version, networkFee, maxTotalFee, chainNonce, dto.expiry, spendAssertion, relayer, undefined,
-              await this.derivationAuthority(pid),
-            )
-            .then((sig) => ({ signature: sig, result: null }));
-        }
-        return adapter
-          .sponsoredWithdrawTokenV4(
-            pid, authorityCompressed,
-            this.pubkeyOr400(PublicKey, dto.asset, "Asset mint"),
-            this.pubkeyOr400(PublicKey, dto.to, "Destination"),
-            amount, version, networkFee, maxTotalFee, chainNonce, dto.expiry, spendAssertion, relayer, undefined,
-          )
-          .then((sig) => ({ signature: sig, result: null }));
-      };
-      // Retry-safe: if the process dies between the two steps, the account is
-      // ACTIVE and the same nonce retries through the normal withdraw path.
-      await this.recheckAgentWithdraw(pid, agent);
-      out = await this.idempotency.broadcastWithResolveThenAct({
-        pid,
-        nonce: slotNonce,
-        chain: BROADCAST_CHAIN_SOLANA,
-        entryPoint: "withdraw",
-        broadcast: fallbackSpend,
-        resolveState: () => this.resolveSvmState(adapter, pid, accountAddress, chainNonce),
-      });
-    }
-    const signature = out.signature;
-    if (!signature) {
-      await this.security.log(pid, RelayerH1Events.resolveLanded, {
-        entryPoint: "withdraw",
-        chain: BROADCAST_CHAIN_SOLANA,
-        nonce: dto.nonce,
-        unattributed: true,
-      });
       throw new ServiceUnavailableException(
-        "The withdrawal landed but its receipt is unreadable — support has been alerted, please check your balance before retrying",
+        "Withdrawal is already in flight — check the wallet status before retrying",
       );
     }
-    await this.markAgentWithdrawBroadcast(pid, agent, signature);
+    try {
+      if (claim.decision === "duplicate") {
+        if (!isRecoverableDuplicateStatus(lease.status)) {
+          throw new ServiceUnavailableException(
+            lease.status === "parked-unreadable"
+              ? "The network outcome is unclear and the request was parked for operator review — no funds moved twice"
+              : "Withdrawal may still be confirming — check the wallet status before retrying",
+          );
+        }
+        const resolved = await this.resolveDuplicateSlot(
+          pid,
+          adapter,
+          accountAddress,
+          "withdraw",
+          slotNonce,
+          chainNonce,
+          networkFee,
+          protocolFee,
+        );
+        if (resolved) {
+          if (agent && resolved.signature) await this.markAgentWithdrawBroadcast(pid, agent, resolved.signature);
+          return { ...resolved, ...(feePolicyWarning ? { feePolicyWarning } : {}) };
+        }
+        // Proven non-landing after expired/free lease + claimed slot: continue
+        // the originally authorized send under this lease.
+      }
 
-    const confirmation = await adapter.waitForConfirmation(signature, 8, 1000);
-    if (confirmation === "failed") {
-      await this.idempotency.recordOutcome(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw", "failed", signature);
-      await this.security.log(pid, "withdraw.confirm_failed", { entryPoint: "withdraw", chain: BROADCAST_CHAIN_SOLANA, signature, firstAction: true, mode });
-    }
-    const status = confirmation === "confirmed" ? "confirmed" : "pending";
-    await this.security.log(pid, "withdraw.submitted", {
-      signature,
-      amount: amount.toString(),
-      asset: dto.asset,
-      networkFee: networkFee.toString(),
-      protocolFee: protocolFee.toString(),
-      feePolicyVersion: version,
-      firstAction: true,
-      mode,
-    });
-    if (status === "confirmed") {
-      await this.idempotency.recordOutcome(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw", "confirmed", signature);
-      await this.security.log(pid, RelayerH1Events.resolveLanded, {
-        chain: BROADCAST_CHAIN_SOLANA,
-        entryPoint: "withdraw",
-        nonce: dto.nonce,
+      let mode: Exclude<ActivationMode, "none"> = "svm-fallback-2step";
+      let out: { signature: string | null };
+      if (bound && active) {
+        // N7: activation already succeeded before interruption. Resume ONLY
+        // the originally authorized spend leg under the SAME immutable binding
+        // (same slot key/hash, original persisted relay fee) — never re-activate
+        // or request fresh signing.
+        await this.recheckAgentWithdraw(pid, agent);
+        const spendOnly = async (): Promise<{ signature: string; result: null }> => {
+          if (dto.asset === "SOL") {
+            const sig = await adapter.sponsoredWithdrawSolV4(
+              pid,
+              authorityCompressed,
+              this.pubkeyOr400(PublicKey, dto.to, "Destination"),
+              amount,
+              version,
+              networkFee,
+              maxTotalFee,
+              chainNonce,
+              dto.expiry,
+              spendAssertion,
+              this.relayer(),
+              undefined,
+              await this.derivationAuthority(pid),
+            );
+            return { signature: sig, result: null };
+          }
+          const mint = this.pubkeyOr400(PublicKey, dto.asset, "Asset mint");
+          const sig = await adapter.sponsoredWithdrawTokenV4(
+            pid,
+            authorityCompressed,
+            mint,
+            this.pubkeyOr400(PublicKey, dto.to, "Destination"),
+            amount,
+            version,
+            networkFee,
+            maxTotalFee,
+            chainNonce,
+            dto.expiry,
+            spendAssertion,
+            this.relayer(),
+            undefined,
+          );
+          return { signature: sig, result: null };
+        };
+        out = await this.idempotency.broadcastWithResolveThenAct({
+          pid,
+          nonce: slotNonce,
+          chain: BROADCAST_CHAIN_SOLANA,
+          entryPoint: "withdraw",
+          broadcast: spendOnly,
+          resolveState: () => this.resolveSvmState(adapter, pid, accountAddress, chainNonce),
+        });
+      } else {
+        mode = "svm-composite";
+        const broadcastComposite = (): Promise<{ signature: string; result: null }> => {
+          if (dto.asset === "SOL") {
+            return adapter
+              .sponsoredActivatePlusWithdrawSolV4(
+                pid,
+                authorityCompressed,
+                activateLeg,
+                {
+                  destination: this.pubkeyOr400(PublicKey, dto.to, "Destination"),
+                  amount,
+                  feePolicyVersion: version,
+                  networkFeeLamports: networkFee,
+                  maxTotalFeeLamports: maxTotalFee,
+                  nonce: chainNonce,
+                  expiry: dto.expiry,
+                  assertion: spendAssertion,
+                },
+                this.relayer(),
+                undefined,
+              )
+              .then((sig) => ({ signature: sig, result: null }));
+          }
+          const mint = this.pubkeyOr400(PublicKey, dto.asset, "Asset mint");
+          return adapter
+            .tokenAta(pid, authorityCompressed, mint)
+            .then((ata) =>
+              adapter.sponsoredActivatePlusWithdrawTokenV4(
+                pid,
+                authorityCompressed,
+                activateLeg,
+                {
+                  mint,
+                  destinationAta: this.pubkeyOr400(PublicKey, dto.to, "Destination"),
+                  amount,
+                  feePolicyVersion: version,
+                  networkFeeLamports: networkFee,
+                  maxTotalFeeLamports: maxTotalFee,
+                  nonce: chainNonce,
+                  expiry: dto.expiry,
+                  assertion: spendAssertion,
+                },
+                this.relayer(),
+                undefined,
+              ),
+            )
+            .then((sig) => ({ signature: sig, result: null }));
+        };
+
+        try {
+          out = await this.idempotency.broadcastWithResolveThenAct({
+            pid,
+            nonce: slotNonce,
+            chain: BROADCAST_CHAIN_SOLANA,
+            entryPoint: "withdraw",
+            broadcast: broadcastComposite,
+            resolveState: () => this.resolveSvmState(adapter, pid, accountAddress, chainNonce),
+          });
+        } catch (err) {
+          // TxTooLarge ⇒ automatic 2-step fallback, identical UX (AC-4).
+          if (!(err instanceof Error) || !/TxTooLarge/.test(err.message)) throw err;
+          mode = "svm-fallback-2step";
+          await this.security.log(pid, "withdraw.first_action_fallback", { reason: "tx-too-large", mode });
+          const relayer = this.relayer();
+          await this.recheckAgentWithdraw(pid, agent);
+          await adapter.activateV4(pid, authorityCompressed, version, networkFee, activateLeg.maxTotalFeeLamports, first.expiry, relayer, undefined, activateAssertion);
+          const fallbackSpend = async (): Promise<{ signature: string; result: null }> => {
+            if (dto.asset === "SOL") {
+              return adapter
+                .sponsoredWithdrawSolV4(
+                  pid, authorityCompressed,
+                  this.pubkeyOr400(PublicKey, dto.to, "Destination"),
+                  amount, version, networkFee, maxTotalFee, chainNonce, dto.expiry, spendAssertion, relayer, undefined,
+                  await this.derivationAuthority(pid),
+                )
+                .then((sig) => ({ signature: sig, result: null }));
+            }
+            return adapter
+              .sponsoredWithdrawTokenV4(
+                pid, authorityCompressed,
+                this.pubkeyOr400(PublicKey, dto.asset, "Asset mint"),
+                this.pubkeyOr400(PublicKey, dto.to, "Destination"),
+                amount, version, networkFee, maxTotalFee, chainNonce, dto.expiry, spendAssertion, relayer, undefined,
+              )
+              .then((sig) => ({ signature: sig, result: null }));
+          };
+          await this.recheckAgentWithdraw(pid, agent);
+          out = await this.idempotency.broadcastWithResolveThenAct({
+            pid,
+            nonce: slotNonce,
+            chain: BROADCAST_CHAIN_SOLANA,
+            entryPoint: "withdraw",
+            broadcast: fallbackSpend,
+            resolveState: () => this.resolveSvmState(adapter, pid, accountAddress, chainNonce),
+          });
+        }
+      }
+
+      const signature = out.signature;
+      if (!signature) {
+        await this.security.log(pid, RelayerH1Events.resolveLanded, {
+          entryPoint: "withdraw",
+          chain: BROADCAST_CHAIN_SOLANA,
+          nonce: dto.nonce,
+          unattributed: true,
+        });
+        throw new ServiceUnavailableException(
+          "The withdrawal landed but its receipt is unreadable — support has been alerted, please check your balance before retrying",
+        );
+      }
+      await this.markAgentWithdrawBroadcast(pid, agent, signature);
+
+      const confirmation = await adapter.waitForConfirmation(signature, 8, 1000);
+      if (confirmation === "failed") {
+        await this.idempotency.recordOutcome(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw", "failed", signature);
+        await this.security.log(pid, "withdraw.confirm_failed", { entryPoint: "withdraw", chain: BROADCAST_CHAIN_SOLANA, signature, firstAction: true, mode });
+      }
+      const status = confirmation === "confirmed" ? "confirmed" : "pending";
+      await this.security.log(pid, "withdraw.submitted", {
         signature,
+        amount: amount.toString(),
+        asset: dto.asset,
+        networkFee: networkFee.toString(),
+        protocolFee: protocolFee.toString(),
+        feePolicyVersion: version,
+        firstAction: true,
+        mode,
       });
+      if (status === "confirmed") {
+        await this.idempotency.recordOutcome(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw", "confirmed", signature);
+        await this.security.log(pid, RelayerH1Events.resolveLanded, {
+          chain: BROADCAST_CHAIN_SOLANA,
+          entryPoint: "withdraw",
+          nonce: dto.nonce,
+          signature,
+        });
+      }
+      await this.reconcile(pid, adapter, signature, networkFee, protocolFee, leg).catch((err) =>
+        this.logger.warn(`withdraw reconcile failed for ${signature}: ${(err as Error).message}`),
+      );
+      return {
+        signature,
+        networkFeeLamports: networkFee.toString(),
+        protocolFeeLamports: protocolFee.toString(),
+        status,
+        activation: { mode },
+        ...(feePolicyWarning ? { feePolicyWarning } : {}),
+      };
+    } finally {
+      await this.idempotency
+        .releaseSendLease(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw", ownerToken)
+        .catch(() => undefined);
     }
-    await this.reconcile(pid, adapter, signature, networkFee, protocolFee, leg).catch((err) =>
-      this.logger.warn(`withdraw reconcile failed for ${signature}: ${(err as Error).message}`),
-    );
-    return {
-      signature,
-      networkFeeLamports: networkFee.toString(),
-      protocolFeeLamports: protocolFee.toString(),
-      status,
-      activation: { mode },
-      ...(feePolicyWarning ? { feePolicyWarning } : {}),
-    };
   }
 
   /**
@@ -1085,30 +1268,45 @@ export class SponsoredWithdrawService {
     }
   }
 
-  /**
-   * N2/N3: atomically bind the claim to this exact signed withdraw operation
-   * and record send admission before any relayer slot claim/broadcast. The
-   * identical signed operation replays; anything with a fresh nonce/deadline/
-   * payload conflicts `claim_bound`.
-   */
-  private async admitAgentWithdraw(
-    pid: string,
-    agent: AgentWithdrawContext | null,
-    dto: {
-      asset: string;
-      to: string;
-      depositAddress?: string;
-      amount: string;
-      nonce: string;
-      expiry: number;
-      feePolicyVersion: number;
-      maxTotalFeeLamports: string;
-    },
+  private claimBoundError(): ConflictException {
+    return new ConflictException({
+      code: "conflict",
+      reason: "claim_bound",
+      message: "Payment dispatch claim is already bound to a different signed operation — recover the original operation",
+    });
+  }
+
+  private activeWithdrawSlotHash(dto: SponsoredWithdrawDto): string {
+    return this.intentHash("withdraw", dto.assertion.signature, [
+      dto.asset,
+      dto.to,
+      dto.amount,
+      dto.nonce,
+      dto.expiry,
+      dto.feePolicyVersion,
+    ]);
+  }
+
+  private firstActionWithdrawSlotHash(dto: SponsoredWithdrawDto): string {
+    return this.intentHash("withdraw", dto.assertion.signature, [
+      dto.asset,
+      dto.to,
+      dto.amount,
+      dto.nonce,
+      dto.expiry,
+      dto.feePolicyVersion,
+      "first-action",
+      dto.activation!.assertion.signature,
+    ]);
+  }
+
+  private stableWithdrawOperation(
+    agent: AgentWithdrawContext,
+    dto: SponsoredWithdrawDto,
     slotHash: string,
     extra: Record<string, unknown> = {},
-  ): Promise<void> {
-    if (!agent?.claimId) return;
-    const operation = {
+  ): Record<string, unknown> {
+    return {
       kind: "solana_withdraw",
       chain: agent.plan.sourceChain,
       asset: dto.asset,
@@ -1122,16 +1320,198 @@ export class SponsoredWithdrawService {
       slotHash,
       ...extra,
     };
-    const operationHash = boundOperationHash(["solana_withdraw_v1", operation]);
+  }
+
+  /** N6/N7: persisted original relay attestation/fees (immutable retry params). */
+  private readWithdrawRelay(operation: unknown): WithdrawRelay | null {
+    if (!operation || typeof operation !== "object") return null;
+    const relay = (operation as { relay?: unknown }).relay;
+    if (!relay || typeof relay !== "object") return null;
+    const r = relay as Record<string, unknown>;
+    if (typeof r.networkFeeLamports !== "string" || !/^\d+$/.test(r.networkFeeLamports)) return null;
+    if (typeof r.protocolFeeLamports !== "string" || !/^\d+$/.test(r.protocolFeeLamports)) return null;
+    if (typeof r.feePolicyVersion !== "number") return null;
+    if (typeof r.chainNonce !== "string" || !/^\d+$/.test(r.chainNonce)) return null;
+    return {
+      networkFeeLamports: r.networkFeeLamports,
+      protocolFeeLamports: r.protocolFeeLamports,
+      feePolicyVersion: r.feePolicyVersion,
+      chainNonce: r.chainNonce,
+      ...(typeof r.slotKey === "string" ? { slotKey: r.slotKey } : {}),
+    };
+  }
+
+  /**
+   * N6/N7: resolve the persisted bound operation descriptor BEFORE deriving a
+   * fresh identity/routing. Identical signed retries validate the persisted
+   * activation descriptor and operation hash; genuinely different operations
+   * still conflict `claim_bound`.
+   */
+  private async findBoundAgentWithdraw(
+    pid: string,
+    agent: AgentWithdrawContext | null,
+    dto: SponsoredWithdrawDto,
+  ): Promise<BoundWithdraw | null> {
+    if (!agent?.claimId) return null;
+    let found: Awaited<ReturnType<AgentPaymentDispatchGate["findBoundOperation"]>>;
     try {
-      await this.agentPayments.admitOperation({
+      found = await this.agentPayments.findBoundOperation({
+        pid,
+        intentId: agent.intentId,
+        claimId: agent.claimId,
+      });
+    } catch (err) {
+      throw toNestAgentPaymentError(err);
+    }
+    if (!found) return null;
+    const op = found.operation;
+    if (!op || typeof op !== "object" || Array.isArray(op) || (op as Record<string, unknown>).kind !== "solana_withdraw") {
+      throw this.claimBoundError();
+    }
+    const record = op as Record<string, unknown>;
+    const firstAction = record.firstAction === true;
+    if (firstAction) {
+      const act = dto.activation;
+      if (!act) throw this.claimBoundError();
+      if (
+        record.activationExpiry !== act.expiry ||
+        record.activationFeePolicyVersion !== act.feePolicyVersion ||
+        record.activationMaxTotalFeeLamports !== act.maxTotalFeeLamports
+      ) {
+        throw this.claimBoundError();
+      }
+    }
+    const slotHash = firstAction ? this.firstActionWithdrawSlotHash(dto) : this.activeWithdrawSlotHash(dto);
+    const stable = this.stableWithdrawOperation(
+      agent,
+      dto,
+      slotHash,
+      firstAction
+        ? {
+            firstAction: true,
+            activationExpiry: dto.activation!.expiry,
+            activationFeePolicyVersion: dto.activation!.feePolicyVersion,
+            activationMaxTotalFeeLamports: dto.activation!.maxTotalFeeLamports,
+          }
+        : {},
+    );
+    if (boundOperationHash(["solana_withdraw_v1", stable]) !== found.operationHash) {
+      throw this.claimBoundError();
+    }
+    return {
+      operationHash: found.operationHash,
+      operation: record,
+      firstAction,
+      chainTxHash: found.chainTxHash,
+      signedOperationRef: found.signedOperationRef,
+      slotHash,
+      relay: this.readWithdrawRelay(record),
+    };
+  }
+
+  private boundWithdrawResult(
+    signature: string,
+    networkFee: bigint,
+    protocolFee: bigint,
+    extra: Record<string, unknown> = {},
+  ): SponsoredWithdrawResult {
+    return {
+      signature,
+      networkFeeLamports: networkFee.toString(),
+      protocolFeeLamports: protocolFee.toString(),
+      status: "confirmed",
+      ...extra,
+    };
+  }
+
+  /**
+   * Stale-nonce replay ordering: looks up the identical bound operation's
+   * recorded signature/landing BEFORE any stale-nonce rejection. Returns null
+   * only when no replay evidence exists (caller then applies normal checks).
+   */
+  private async replayBoundWithdraw(
+    pid: string,
+    adapter: SolanaAdapter,
+    accountAddress: string,
+    agent: AgentWithdrawContext,
+    bound: BoundWithdraw,
+    chainNonce: bigint,
+    dto: SponsoredWithdrawDto,
+  ): Promise<{ signature: string; result: SponsoredWithdrawResult } | null> {
+    const networkFee = bound.relay ? BigInt(bound.relay.networkFeeLamports) : 0n;
+    const protocolFee = bound.relay ? BigInt(bound.relay.protocolFeeLamports) : 0n;
+    const recorded =
+      bound.chainTxHash ??
+      (bound.signedOperationRef?.startsWith("solana:")
+        ? bound.signedOperationRef.slice("solana:".length)
+        : null);
+    if (recorded) {
+      return {
+        signature: recorded,
+        result: this.boundWithdrawResult(recorded, networkFee, protocolFee),
+      };
+    }
+    const slotNonce = `agent:${agent.claimId}`;
+    const slot = await this.idempotency
+      .lookupSlot(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw")
+      .catch(() => null);
+    if (slot?.signature) {
+      await this.markAgentWithdrawBroadcast(pid, agent, slot.signature);
+      return {
+        signature: slot.signature,
+        result: this.boundWithdrawResult(slot.signature, networkFee, protocolFee),
+      };
+    }
+    if (slot && BigInt(dto.nonce) !== chainNonce) {
+      // The spend already advanced the nonce: resolve from chain/history
+      // instead of rejecting stale-nonce (never rebroadcasts).
+      const resolved = await this.resolveDuplicateSlot(
+        pid,
+        adapter,
+        accountAddress,
+        "withdraw",
+        slotNonce,
+        BigInt(dto.nonce),
+        networkFee,
+        protocolFee,
+      );
+      if (resolved) {
+        await this.markAgentWithdrawBroadcast(pid, agent, resolved.signature);
+        return { signature: resolved.signature, result: resolved };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * N2/N3/N7: atomically bind the claim to this exact signed withdraw
+   * operation (stable identity only — never the mutable relay fee attestation
+   * in the hash) and record send admission before any broadcast. The persisted
+   * descriptor keeps the original relay fees/parameters for recovery.
+   */
+  private async admitAgentWithdraw(
+    pid: string,
+    agent: AgentWithdrawContext | null,
+    stableOperation: Record<string, unknown>,
+    relay: WithdrawRelay | null,
+  ): Promise<{ operationHash: string; replay: boolean; persistedRelay: WithdrawRelay | null } | null> {
+    if (!agent?.claimId) return null;
+    const operationHash = boundOperationHash(["solana_withdraw_v1", stableOperation]);
+    const operation = relay ? { ...stableOperation, relay } : stableOperation;
+    try {
+      const admitted = (await this.agentPayments.admitOperation({
         pid,
         intentId: agent.intentId,
         claimId: agent.claimId,
         expectedVersion: agent.claimedVersion,
         operationHash,
-        operation,
-      });
+        operation: operation as unknown as Prisma.InputJsonValue,
+      })) as { replay?: boolean; attempt?: { boundOperation?: unknown } } | undefined;
+      return {
+        operationHash,
+        replay: Boolean(admitted?.replay),
+        persistedRelay: this.readWithdrawRelay(admitted?.attempt?.boundOperation),
+      };
     } catch (err) {
       throw toNestAgentPaymentError(err);
     }
@@ -1164,45 +1544,37 @@ export class SponsoredWithdrawService {
 
   async withdraw(
     pid: string,
-    dto: {
-      asset: string;
-      to: string;
-      depositAddress?: string;
-      amount: string;
-      nonce: string;
-      expiry: number;
-      feePolicyVersion: number;
-      /** The quoted networkFee the client signed against (drift reference, not a cap). */
-      quotedNetworkFeeLamports: string;
-      /**
-       * User-approved upper bound on `networkFee + platformFee` carried by the
-       * passkey-signed V4 authorization (spec B5). Enforced pre-broadcast,
-       * fail-closed (re-quote); exact equality passes.
-       */
-      maxTotalFeeLamports: string;
-      assertion: { id: string; signature: string; authenticatorData: string; clientDataJSON: string };
-      /**
-       * ANT-729 (WS3): first-action authorization. Required when the account
-       * is not yet ACTIVE — the submit then lands `[activate_v4 + spend]`
-       * atomically (or the automatic 2-step fallback) in the same 1-click
-       * flow. Absent + inactive ⇒ fail-closed re-quote (never the legacy
-       * "must be activated" rejection — AC-5).
-       */
-      activation?: FirstActionAuth;
-      agentPaymentIntentId?: string;
-      agentPaymentVersion?: number;
-      agentPaymentClaimId?: string;
-    },
+    dto: SponsoredWithdrawDto,
     selection?: SolanaSelection,
   ): Promise<SponsoredWithdrawResult> {
     const adapter = await this.adapter(selection);
     const { chain } = await this.resolveSmart(pid);
     const agent = await this.precheckAgentWithdraw(pid, chain.id, selection, dto);
     await this.assertDepositTarget(adapter, dto);
-    if (!(await this.isActivated(adapter, chain.address))) {
-      return this.withdrawFirstAction(pid, adapter, chain.address, chain.id, dto, selection, agent);
+    const bound = await this.findBoundAgentWithdraw(pid, agent, dto);
+    const active = await this.isActivated(adapter, chain.address);
+    // N7: routing comes from the persisted bound operation kind, never from
+    // the account's current activation state.
+    if (bound) {
+      return bound.firstAction
+        ? this.withdrawFirstAction(pid, adapter, chain.address, chain.id, dto, selection, agent, bound, active)
+        : this.withdrawActive(pid, adapter, chain, dto, selection, agent, bound);
     }
+    if (!active) {
+      return this.withdrawFirstAction(pid, adapter, chain.address, chain.id, dto, selection, agent, null, false);
+    }
+    return this.withdrawActive(pid, adapter, chain, dto, selection, agent, null);
+  }
 
+  private async withdrawActive(
+    pid: string,
+    adapter: SolanaAdapter,
+    chain: { id: string; address: string },
+    dto: SponsoredWithdrawDto,
+    selection: SolanaSelection | undefined,
+    agent: AgentWithdrawContext | null,
+    bound: BoundWithdraw | null,
+  ): Promise<SponsoredWithdrawResult> {
     // H3: fail-closed while the per-chain spend-rate breaker is open.
     await this.breaker.requireClosed(BROADCAST_CHAIN_SOLANA, "withdraw");
 
@@ -1221,8 +1593,22 @@ export class SponsoredWithdrawService {
     const version = dto.feePolicyVersion;
     const leg = await this.solanaFeeLeg(selection, version);
 
-    // Stale-nonce / expired / over-TTL rejections happen before broadcast.
+    const slotHash = this.activeWithdrawSlotHash(dto);
+    const stableOperation = agent ? this.stableWithdrawOperation(agent, dto, slotHash) : null;
+    const slotNonce = agent ? `agent:${agent.claimId}` : dto.nonce;
+
     const chainNonce = BigInt(await adapter.getNonce(pid, await this.derivationAuthority(pid)));
+
+    // Stale-nonce replay ordering: resolve the identical bound operation's
+    // recorded result BEFORE rejecting a consumed nonce.
+    if (agent && bound) {
+      const replayed = await this.replayBoundWithdraw(pid, adapter, chain.address, agent, bound, chainNonce, dto);
+      if (replayed) {
+        return { ...replayed.result, ...(feePolicyWarning ? { feePolicyWarning } : {}) };
+      }
+    }
+
+    // Stale-nonce / expired / over-TTL rejections happen before broadcast.
     if (BigInt(dto.nonce) !== chainNonce) {
       return this.reject(
         pid,
@@ -1248,21 +1634,29 @@ export class SponsoredWithdrawService {
     }
 
     // Attest the realtime network fee at submit time; fail closed when it drifted
-    // beyond 120% of what the client quoted against.
+    // beyond 120% of what the client quoted against. A bound retry resumes with
+    // the ORIGINAL persisted relay attestation (never a fresh fee).
     const quoted = BigInt(dto.quotedNetworkFeeLamports);
-    const networkFee = await this.networkFeeLamports(adapter);
-    if (exceedsDriftBound(networkFee, quoted)) {
-      await this.driftRejected(pid, "withdraw", quoted, networkFee);
-      return this.reject(
-        pid,
-        "withdraw",
-        dto.nonce,
-        "drift",
-        new ConflictException("Network fee moved — re-quote and try again"),
-      );
+    let networkFee: bigint;
+    let protocolFee: bigint;
+    if (bound?.relay) {
+      networkFee = BigInt(bound.relay.networkFeeLamports);
+      protocolFee = BigInt(bound.relay.protocolFeeLamports);
+    } else {
+      networkFee = await this.networkFeeLamports(adapter);
+      if (exceedsDriftBound(networkFee, quoted)) {
+        await this.driftRejected(pid, "withdraw", quoted, networkFee);
+        return this.reject(
+          pid,
+          "withdraw",
+          dto.nonce,
+          "drift",
+          new ConflictException("Network fee moved — re-quote and try again"),
+        );
+      }
+      protocolFee = protocolFeeOf(networkFee, leg.bps);
     }
-    const protocolFee = protocolFeeOf(networkFee, leg.bps);
-    const totalFee = networkFee + protocolFee;
+    let totalFee = networkFee + protocolFee;
 
     // V4 user bound (spec B5/B-AC5): the passkey-signed authorization carries
     // `maxTotalFee`; the backend enforces `totalFee ≤ maxTotalFee` pre-broadcast
@@ -1366,168 +1760,215 @@ export class SponsoredWithdrawService {
       }
     }
 
-    // H2: claim the (pid, nonce, chain) slot. Same-signed-intent retries return
-    // the recorded signature with no new broadcast; different bytes under the
-    // same nonce throw (conflicting submissions are forbidden). Agent-bound
-    // withdrawals key the slot on the claim binding (N2).
-    const slotHash = this.intentHash("withdraw", dto.assertion.signature, [
-      dto.asset,
-      dto.to,
-      dto.amount,
-      dto.nonce,
-      dto.expiry,
-      version,
-    ]);
-    const slotNonce = agent ? `agent:${agent.claimId}` : dto.nonce;
     await this.recheckAgentWithdraw(pid, agent);
-    await this.admitAgentWithdraw(pid, agent, dto, slotHash);
-    const claim = await this.idempotency.claimSlot(
+    const freshRelay: WithdrawRelay = {
+      networkFeeLamports: networkFee.toString(),
+      protocolFeeLamports: protocolFee.toString(),
+      feePolicyVersion: version,
+      chainNonce: chainNonce.toString(),
+      ...(slotNonce.startsWith("agent:") ? { slotKey: slotNonce } : {}),
+    };
+    const admitted =
+      agent && stableOperation
+        ? await this.admitAgentWithdraw(pid, agent, stableOperation, bound?.relay ?? freshRelay)
+        : null;
+    if (admitted?.replay && admitted.persistedRelay) {
+      // Resume the winner's original persisted relay attestation.
+      networkFee = BigInt(admitted.persistedRelay.networkFeeLamports);
+      protocolFee = BigInt(admitted.persistedRelay.protocolFeeLamports);
+      totalFee = networkFee + protocolFee;
+      if (exceedsMaxTotalFee(totalFee, maxTotalFee)) {
+        throw new ConflictException("Total fee exceeds your authorized maximum — re-quote and try again");
+      }
+    }
+
+    // H2: claim the (pid, nonce, chain) slot. Same-signed-intent retries return
+    // the recorded signature with no new broadcast. Agent-bound withdrawals key
+    // the slot on the claim binding (N2).
+    const claim = await this.idempotency.claimSlot(pid, slotNonce, BROADCAST_CHAIN_SOLANA, slotHash, "withdraw");
+    if (claim.decision === "duplicate" && claim.signature) {
+      if (agent) await this.markAgentWithdrawBroadcast(pid, agent, claim.signature);
+      return this.boundWithdrawResult(
+        claim.signature,
+        networkFee,
+        protocolFee,
+        feePolicyWarning ? { feePolicyWarning } : {},
+      );
+    }
+
+    // N8: exclusive send lease — concurrent identical callers never both
+    // broadcast; the second sees in-flight/recorded state instead.
+    const ownerToken = randomUUID();
+    const lease = await this.idempotency.acquireSendLease(
       pid,
       slotNonce,
       BROADCAST_CHAIN_SOLANA,
-      slotHash,
       "withdraw",
+      ownerToken,
     );
-    if (claim.decision === "duplicate" && claim.signature) {
+    if (!lease.acquired) {
+      if (lease.signature) {
+        if (agent) await this.markAgentWithdrawBroadcast(pid, agent, lease.signature);
+        return this.boundWithdrawResult(
+          lease.signature,
+          networkFee,
+          protocolFee,
+          feePolicyWarning ? { feePolicyWarning } : {},
+        );
+      }
+      throw new ServiceUnavailableException(
+        "Withdrawal is already in flight — check the wallet status before retrying",
+      );
+    }
+    try {
+      if (claim.decision === "duplicate") {
+        if (!isRecoverableDuplicateStatus(lease.status)) {
+          throw new ServiceUnavailableException(
+            lease.status === "parked-unreadable"
+              ? "The network outcome is unclear and the request was parked for operator review — no funds moved twice"
+              : "Withdrawal may still be confirming — check the wallet status before retrying",
+          );
+        }
+        const resolved = await this.resolveDuplicateSlot(
+          pid,
+          adapter,
+          chain.address,
+          "withdraw",
+          slotNonce,
+          chainNonce,
+          networkFee,
+          protocolFee,
+        );
+        if (resolved) {
+          if (agent && resolved.signature) await this.markAgentWithdrawBroadcast(pid, agent, resolved.signature);
+          return { ...resolved, ...(feePolicyWarning ? { feePolicyWarning } : {}) };
+        }
+        // Proven non-landing after expired/free lease + claimed slot: the one
+        // identical resume broadcast proceeds under this lease.
+      }
+
+      // ANT-800: ACTIVE path is V4-only (H1). V3 broadcast is closed: the
+      // passkey-signed authorization carries `maxTotalFee` and the V4 program
+      // enforces `total ≤ maxTotalFee` (FeeExceedsMax). Fee recipients stay
+      // canonical (relayer signer + treasury PDA) — never caller-chosen (M1).
+      let signature: string | null;
+      if (dto.asset === "SOL") {
+        const out = await this.idempotency.broadcastWithResolveThenAct({
+          pid,
+          nonce: slotNonce,
+          chain: BROADCAST_CHAIN_SOLANA,
+          entryPoint: "withdraw",
+          broadcast: async () =>
+            adapter
+              .sponsoredWithdrawSolV4(
+                pid,
+                authorityCompressed,
+                this.pubkeyOr400(PublicKey, dto.to, "Destination"),
+                amount,
+                version,
+                networkFee,
+                maxTotalFee,
+                nonce,
+                expiry,
+                assertion,
+                this.relayer(),
+                undefined,
+                await this.derivationAuthority(pid),
+              )
+              .then((sig) => ({ signature: sig, result: null })),
+          resolveState: () => this.resolveSvmState(adapter, pid, chain.address, chainNonce),
+        });
+        signature = out.signature;
+      } else {
+        const mint = this.pubkeyOr400(PublicKey, dto.asset, "Asset mint");
+        const out = await this.idempotency.broadcastWithResolveThenAct({
+          pid,
+          nonce: slotNonce,
+          chain: BROADCAST_CHAIN_SOLANA,
+          entryPoint: "withdraw",
+          broadcast: async () =>
+            adapter
+              .sponsoredWithdrawTokenV4(
+                pid,
+                authorityCompressed,
+                mint,
+                this.pubkeyOr400(PublicKey, dto.to, "Destination"),
+                amount,
+                version,
+                networkFee,
+                maxTotalFee,
+                nonce,
+                expiry,
+                assertion as never,
+                this.relayer(),
+                undefined,
+              )
+              .then((sig) => ({ signature: sig, result: null })),
+          resolveState: () => this.resolveSvmState(adapter, pid, chain.address, chainNonce),
+        });
+        signature = out.signature;
+      }
+      if (!signature) {
+        // Proven landed but unattributed (nonce consumed, history unreadable):
+        // reconcile what can be reconciled and alert — never rebroadcast.
+        await this.security.log(pid, RelayerH1Events.resolveLanded, {
+          entryPoint: "withdraw",
+          chain: BROADCAST_CHAIN_SOLANA,
+          nonce: dto.nonce,
+          unattributed: true,
+        });
+        throw new ServiceUnavailableException(
+          "The withdrawal landed but its receipt is unreadable — support has been alerted, please check your balance before retrying",
+        );
+      }
+      await this.markAgentWithdrawBroadcast(pid, agent, signature);
+
+      const confirmation = await adapter.waitForConfirmation(signature, 8, 1000);
+      if (confirmation === "failed") {
+        // Post-confirmation failure: alert, never rebroadcast (H2.iii).
+        await this.idempotency.recordOutcome(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw", "failed", signature);
+        // Post-confirmation failure is not an intent rejection (closed H1.ii
+        // cause set): legacy-namespace alert row, never rebroadcast.
+        await this.security.log(pid, "withdraw.confirm_failed", {
+          entryPoint: "withdraw",
+          chain: BROADCAST_CHAIN_SOLANA,
+          signature,
+        });
+      }
+      const status = confirmation === "confirmed" ? "confirmed" : "pending";
+      await this.security.log(pid, "withdraw.submitted", {
+        signature,
+        amount: amount.toString(),
+        asset: dto.asset,
+        networkFee: networkFee.toString(),
+        protocolFee: protocolFee.toString(),
+        feePolicyVersion: version,
+        ...(feePolicyWarning ? { feePolicyWarning } : {}),
+      });
+      if (status === "confirmed") {
+        await this.idempotency.recordOutcome(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw", "confirmed", signature);
+        await this.security.log(pid, RelayerH1Events.resolveLanded, {
+          chain: BROADCAST_CHAIN_SOLANA,
+          entryPoint: "withdraw",
+          nonce: dto.nonce,
+          signature,
+        });
+      }
+      await this.reconcile(pid, adapter, signature, networkFee, protocolFee, leg).catch((err) =>
+        this.logger.warn(`withdraw reconcile failed for ${signature}: ${(err as Error).message}`),
+      );
       return {
-        signature: claim.signature,
+        signature,
         networkFeeLamports: networkFee.toString(),
         protocolFeeLamports: protocolFee.toString(),
-        status: "confirmed",
+        status,
+        ...(feePolicyWarning ? { feePolicyWarning } : {}),
       };
+    } finally {
+      await this.idempotency
+        .releaseSendLease(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw", ownerToken)
+        .catch(() => undefined);
     }
-    if (claim.decision === "duplicate") {
-      const resolved = await this.resolveDuplicateSlot(
-        pid,
-        adapter,
-        chain.address,
-        "withdraw",
-        slotNonce,
-        chainNonce,
-        networkFee,
-        protocolFee,
-      );
-      if (resolved) return resolved;
-      // Proven non-landing → fall through to the single allowed broadcast.
-    }
-
-    // ANT-800: ACTIVE path is V4-only (H1). V3 broadcast is closed: the
-    // passkey-signed authorization carries `maxTotalFee` and the V4 program
-    // enforces `total ≤ maxTotalFee` (FeeExceedsMax). Fee recipients stay
-    // canonical (relayer signer + treasury PDA) — never caller-chosen (M1).
-    let signature: string | null;
-    if (dto.asset === "SOL") {
-      const out = await this.idempotency.broadcastWithResolveThenAct({
-        pid,
-        nonce: slotNonce,
-        chain: BROADCAST_CHAIN_SOLANA,
-        entryPoint: "withdraw",
-        broadcast: async () =>
-          adapter
-            .sponsoredWithdrawSolV4(
-              pid,
-              authorityCompressed,
-              this.pubkeyOr400(PublicKey, dto.to, "Destination"),
-              amount,
-              version,
-              networkFee,
-              maxTotalFee,
-              nonce,
-              expiry,
-              assertion,
-              this.relayer(),
-              undefined,
-              await this.derivationAuthority(pid),
-            )
-            .then((sig) => ({ signature: sig, result: null })),
-        resolveState: () => this.resolveSvmState(adapter, pid, chain.address, chainNonce),
-      });
-      signature = out.signature;
-    } else {
-      const mint = this.pubkeyOr400(PublicKey, dto.asset, "Asset mint");
-      const out = await this.idempotency.broadcastWithResolveThenAct({
-        pid,
-        nonce: slotNonce,
-        chain: BROADCAST_CHAIN_SOLANA,
-        entryPoint: "withdraw",
-        broadcast: () =>
-          adapter
-            .sponsoredWithdrawTokenV4(
-              pid,
-              authorityCompressed,
-              mint,
-              this.pubkeyOr400(PublicKey, dto.to, "Destination"),
-              amount,
-              version,
-              networkFee,
-              maxTotalFee,
-              nonce,
-              expiry,
-              assertion as never,
-              this.relayer(),
-              undefined,
-            )
-            .then((sig) => ({ signature: sig, result: null })),
-        resolveState: () => this.resolveSvmState(adapter, pid, chain.address, chainNonce),
-      });
-      signature = out.signature;
-    }
-    if (!signature) {
-      // Proven landed but unattributed (nonce consumed, history unreadable):
-      // reconcile what can be reconciled and alert — never rebroadcast.
-      await this.security.log(pid, RelayerH1Events.resolveLanded, {
-        entryPoint: "withdraw",
-        chain: BROADCAST_CHAIN_SOLANA,
-        nonce: dto.nonce,
-        unattributed: true,
-      });
-      throw new ServiceUnavailableException(
-        "The withdrawal landed but its receipt is unreadable — support has been alerted, please check your balance before retrying",
-      );
-    }
-    await this.markAgentWithdrawBroadcast(pid, agent, signature);
-
-    const confirmation = await adapter.waitForConfirmation(signature, 8, 1000);
-    if (confirmation === "failed") {
-      // Post-confirmation failure: alert, never rebroadcast (H2.iii).
-      await this.idempotency.recordOutcome(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw", "failed", signature);
-      // Post-confirmation failure is not an intent rejection (closed H1.ii
-      // cause set): legacy-namespace alert row, never rebroadcast.
-      await this.security.log(pid, "withdraw.confirm_failed", {
-        entryPoint: "withdraw",
-        chain: BROADCAST_CHAIN_SOLANA,
-        signature,
-      });
-    }
-    const status = confirmation === "confirmed" ? "confirmed" : "pending";
-    await this.security.log(pid, "withdraw.submitted", {
-      signature,
-      amount: amount.toString(),
-      asset: dto.asset,
-      networkFee: networkFee.toString(),
-      protocolFee: protocolFee.toString(),
-      feePolicyVersion: version,
-      ...(feePolicyWarning ? { feePolicyWarning } : {}),
-    });
-    if (status === "confirmed") {
-      await this.idempotency.recordOutcome(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw", "confirmed", signature);
-      await this.security.log(pid, RelayerH1Events.resolveLanded, {
-        chain: BROADCAST_CHAIN_SOLANA,
-        entryPoint: "withdraw",
-        nonce: dto.nonce,
-        signature,
-      });
-    }
-    await this.reconcile(pid, adapter, signature, networkFee, protocolFee, leg).catch((err) =>
-      this.logger.warn(`withdraw reconcile failed for ${signature}: ${(err as Error).message}`),
-    );
-    return {
-      signature,
-      networkFeeLamports: networkFee.toString(),
-      protocolFeeLamports: protocolFee.toString(),
-      status,
-      ...(feePolicyWarning ? { feePolicyWarning } : {}),
-    };
   }
 
   /**

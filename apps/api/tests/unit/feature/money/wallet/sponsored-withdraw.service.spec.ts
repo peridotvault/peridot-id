@@ -2,7 +2,8 @@ import { BadRequestException, ConflictException, ServiceUnavailableException, Un
 import { SponsoredWithdrawService } from "../../../../../src/modules/money/services/wallet/sponsored-withdraw.service";
 import { SOLANA_DEVNET_REFERENCE, SOLANA_TESTNET_REFERENCE } from "../../../../../src/shared/chains";
 import { AgentPaymentGateError } from "../../../../../src/shared/agent-payment-dispatch";
-import { mockSecurity, mockIdempotency, mockBreaker, solanaRelayerConfig, minimalChainsStub, COSE_HEX } from "../../../../fixtures/factories";
+import { mockSecurity, mockIdempotency, mockBreaker, solanaRelayerConfig, minimalChainsStub, inMemoryRelayerPrisma, COSE_HEX } from "../../../../fixtures/factories";
+import { RelayerIdempotencyService } from "../../../../../src/modules/money/services/relayer/relayer-idempotency.service";
 
 
 const ACCOUNT_ID = "50997bcf-f3e3-406b-bc77-7108593ef5cb";
@@ -89,6 +90,7 @@ function makeGate() {
     })),
     recheck: jest.fn(async () => ({ intent: {}, plan: agentPlan(), deadlineMs: Date.now() + 60_000 })),
     admitOperation: jest.fn(async () => ({ intent: {}, attempt: {}, replay: false })),
+    findBoundOperation: jest.fn(async () => null),
     markBroadcast: jest.fn(async () => ({ intent: {}, attempt: null })),
     chainExpiryBound: (deadlineMs: number) => Math.floor(deadlineMs / 1000) - 30,
   };
@@ -1226,5 +1228,289 @@ describe("SponsoredWithdrawService hardening round 3 (N2 Solana operation bindin
       expect.any(String),
       "withdraw",
     );
+  });
+});
+
+describe("SponsoredWithdrawService hardening round 4 (N7 restart, N8 lease)", () => {
+  const agentDto = {
+    ...base,
+    agentPaymentIntentId: "payment-intent-1",
+    agentPaymentVersion: 3,
+    agentPaymentClaimId: "claim-1",
+  };
+  const firstActionDto = {
+    ...base,
+    nonce: "0",
+    quotedNetworkFeeLamports: "908000",
+    maxTotalFeeLamports: "1362000",
+    agentPaymentIntentId: "payment-intent-1",
+    agentPaymentVersion: 3,
+    agentPaymentClaimId: "claim-1",
+    activation: {
+      expiry: 1_000_300,
+      feePolicyVersion: 2,
+      quotedActivationLamports: "908000",
+      maxTotalFeeLamports: "1362000",
+      assertion: assertion as never,
+    },
+  };
+
+  function installStatefulGate(gate: ReturnType<typeof makeGate>) {
+    const state: {
+      hash: string | null;
+      operation: unknown;
+      chainTxHash: string | null;
+      signedOperationRef: string | null;
+    } = { hash: null, operation: null, chainTxHash: null, signedOperationRef: null };
+    Object.assign(gate, {
+      findBoundOperation: jest.fn(async () =>
+        state.hash
+          ? {
+              operationHash: state.hash,
+              operation: state.operation,
+              chainTxHash: state.chainTxHash,
+              signedOperationRef: state.signedOperationRef,
+            }
+          : null,
+      ),
+      admitOperation: jest.fn(async (args: { operationHash: string; operation: unknown }) => {
+        if (state.hash) {
+          if (state.hash !== args.operationHash) {
+            throw new AgentPaymentGateError(
+              "conflict",
+              "claim_bound",
+              "Payment dispatch claim is already bound to a different signed operation — recover the original operation",
+            );
+          }
+          return {
+            intent: {},
+            attempt: { boundOperationHash: state.hash, boundOperation: state.operation },
+            replay: true,
+          };
+        }
+        state.hash = args.operationHash;
+        state.operation = args.operation;
+        return { intent: {}, attempt: { boundOperationHash: state.hash, boundOperation: state.operation }, replay: false };
+      }),
+      markBroadcast: jest.fn(async (args: { chainTxHash: string; signedOperationRef: string }) => {
+        state.chainTxHash = args.chainTxHash;
+        state.signedOperationRef = args.signedOperationRef;
+        return { intent: {}, attempt: null };
+      }),
+    });
+    return state;
+  }
+
+  function useRealIdempotency(service: unknown, security: unknown) {
+    const prisma = inMemoryRelayerPrisma();
+    (service as { idempotency: unknown }).idempotency = new RelayerIdempotencyService(
+      prisma as never,
+      security as never,
+    );
+    return prisma;
+  }
+
+  async function waitForRow(prisma: ReturnType<typeof inMemoryRelayerPrisma>) {
+    for (let i = 0; i < 100; i++) {
+      const row = [...prisma.rows.values()][0];
+      if (row && row.sendLeaseToken) return row;
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    throw new Error("relayer slot row not created");
+  }
+
+  it("N7: restart after activation resumes the originally authorized spend leg under the same binding", async () => {
+    adapterMock.isActivated.mockResolvedValue(false);
+    adapterMock.getNonce.mockResolvedValue(0n);
+    adapterMock.getNonceOf.mockResolvedValue(0n);
+    adapterMock.sponsoredActivatePlusWithdrawSolV4.mockReset();
+    adapterMock.sponsoredActivatePlusWithdrawSolV4.mockRejectedValue(
+      new Error("TxTooLarge: composite exceeds packet ceiling"),
+    );
+    adapterMock.sponsoredWithdrawSolV4.mockRejectedValue(new Error("interrupted-before-spend"));
+    const { service, gate, security } = setup();
+    const state = installStatefulGate(gate);
+    useRealIdempotency(service, security);
+
+    await expect(service.withdraw(IDENTITY_ID, firstActionDto)).rejects.toThrow("interrupted-before-spend");
+    expect(adapterMock.activateV4).toHaveBeenCalledTimes(1);
+    expect(state.hash).toBeTruthy();
+    const boundHash = state.hash;
+    const compositeCalls = adapterMock.sponsoredActivatePlusWithdrawSolV4.mock.calls.length;
+    const activateCalls = adapterMock.activateV4.mock.calls.length;
+    const spendCalls = adapterMock.sponsoredWithdrawSolV4.mock.calls.length;
+
+    // Activation succeeded; the spend leg was interrupted. The account is now
+    // ACTIVE and the spend nonce is still unconsumed.
+    adapterMock.isActivated.mockResolvedValue(true);
+    adapterMock.sponsoredWithdrawSolV4.mockResolvedValue("sig-spend-resumed");
+    const retry = await service.withdraw(IDENTITY_ID, firstActionDto);
+    expect(retry.signature).toBe("sig-spend-resumed");
+    expect(retry.activation).toEqual({ mode: "svm-fallback-2step" });
+    expect(state.hash).toBe(boundHash);
+    expect(adapterMock.sponsoredActivatePlusWithdrawSolV4).toHaveBeenCalledTimes(compositeCalls);
+    expect(adapterMock.activateV4).toHaveBeenCalledTimes(activateCalls);
+    expect(adapterMock.sponsoredWithdrawSolV4).toHaveBeenCalledTimes(spendCalls + 1);
+  });
+
+  it("N7/stale-nonce: identical bound replay after landing returns+attaches the original signature before stale-nonce rejection", async () => {
+    const { service, gate, security } = setup();
+    const state = installStatefulGate(gate);
+    useRealIdempotency(service, security);
+    gate.markBroadcast.mockRejectedValueOnce(new Error("db write failed"));
+    const first = await service.withdraw(IDENTITY_ID, agentDto);
+    expect(first.signature).toBe("sig-sponsor-sol");
+    const sends = adapterMock.sponsoredWithdrawSolV4.mock.calls.length;
+    const boundHash = state.hash;
+    // Spend landed → chain nonce advanced; attachment was lost.
+    adapterMock.getNonce.mockResolvedValue(8n);
+    adapterMock.getNonceOf.mockResolvedValue(8n);
+    const replay = await service.withdraw(IDENTITY_ID, agentDto);
+    expect(replay.signature).toBe("sig-sponsor-sol");
+    expect(adapterMock.sponsoredWithdrawSolV4).toHaveBeenCalledTimes(sends);
+    expect(gate.markBroadcast).toHaveBeenCalledTimes(2);
+    expect(gate.markBroadcast).toHaveBeenLastCalledWith(
+      expect.objectContaining({ chainTxHash: "sig-sponsor-sol", signedOperationRef: "solana:sig-sponsor-sol" }),
+    );
+    expect(state.hash).toBe(boundHash);
+
+    // Genuinely different operation on the same bound claim is still rejected.
+    const different = await service
+      .withdraw(IDENTITY_ID, { ...agentDto, expiry: 1_000_350 })
+      .catch((e: unknown) => e);
+    expect(different).toBeInstanceOf(ConflictException);
+    expect((different as ConflictException).getResponse()).toMatchObject({ reason: "claim_bound" });
+    expect(adapterMock.sponsoredWithdrawSolV4).toHaveBeenCalledTimes(sends);
+  });
+
+  it("N7: a landed first-action spend replays and attaches the original signature while active", async () => {
+    adapterMock.isActivated.mockResolvedValue(false);
+    adapterMock.getNonce.mockResolvedValue(0n);
+    adapterMock.getNonceOf.mockResolvedValue(0n);
+    adapterMock.sponsoredActivatePlusWithdrawSolV4.mockReset();
+    adapterMock.sponsoredActivatePlusWithdrawSolV4.mockResolvedValue("sig-composite-landed");
+    const { service, gate, security } = setup();
+    installStatefulGate(gate);
+    useRealIdempotency(service, security);
+    gate.markBroadcast.mockRejectedValueOnce(new Error("db write failed"));
+    const first = await service.withdraw(IDENTITY_ID, firstActionDto);
+    expect(first.signature).toBe("sig-composite-landed");
+    const compositeCalls = adapterMock.sponsoredActivatePlusWithdrawSolV4.mock.calls.length;
+
+    // Composite landed (activation + spend), attachment was lost, nonce advanced.
+    adapterMock.isActivated.mockResolvedValue(true);
+    adapterMock.getNonce.mockResolvedValue(1n);
+    adapterMock.getNonceOf.mockResolvedValue(1n);
+    const replay = await service.withdraw(IDENTITY_ID, firstActionDto);
+    expect(replay.signature).toBe("sig-composite-landed");
+    expect(adapterMock.sponsoredActivatePlusWithdrawSolV4).toHaveBeenCalledTimes(compositeCalls);
+    expect(adapterMock.activateV4).not.toHaveBeenCalled();
+    expect(adapterMock.sponsoredWithdrawSolV4).not.toHaveBeenCalled();
+    expect(gate.markBroadcast).toHaveBeenCalledTimes(2);
+    expect(gate.markBroadcast).toHaveBeenLastCalledWith(
+      expect.objectContaining({ chainTxHash: "sig-composite-landed", signedOperationRef: "solana:sig-composite-landed" }),
+    );
+  });
+
+  it("N8: concurrent identical withdrawals broadcast exactly once under an exclusive send lease (active)", async () => {
+    const { service, gate, security } = setup();
+    installStatefulGate(gate);
+    useRealIdempotency(service, security);
+    let release!: (sig: string) => void;
+    const pending = new Promise<string>((resolve) => {
+      release = resolve;
+    });
+    adapterMock.sponsoredWithdrawSolV4.mockImplementation(() => pending);
+    const settle = (p: Promise<{ signature: string }>) =>
+      p.then(
+        (v) => ({ ok: true as const, v }),
+        (e: unknown) => ({ ok: false as const, e }),
+      );
+    const p1 = settle(service.withdraw(IDENTITY_ID, agentDto));
+    const p2 = settle(service.withdraw(IDENTITY_ID, agentDto));
+    for (let i = 0; i < 50 && adapterMock.sponsoredWithdrawSolV4.mock.calls.length === 0; i++) {
+      await Promise.resolve();
+    }
+    await new Promise((r) => setTimeout(r, 0));
+    expect(adapterMock.sponsoredWithdrawSolV4).toHaveBeenCalledTimes(1);
+    release("sig-race");
+    const outcomes = await Promise.all([p1, p2]);
+    expect(outcomes.filter((o) => o.ok)).toHaveLength(1);
+    expect(outcomes.find((o) => o.ok)).toMatchObject({ ok: true, v: { signature: "sig-race" } });
+    const rejected = outcomes.find((o) => !o.ok) as { ok: false; e: unknown };
+    expect(rejected.e).toBeInstanceOf(ServiceUnavailableException);
+    expect(adapterMock.sponsoredWithdrawSolV4).toHaveBeenCalledTimes(1);
+  });
+
+  it("N8: concurrent identical first-action withdrawals broadcast exactly once under a send lease", async () => {
+    adapterMock.isActivated.mockResolvedValue(false);
+    adapterMock.getNonce.mockResolvedValue(0n);
+    adapterMock.getNonceOf.mockResolvedValue(0n);
+    adapterMock.sponsoredActivatePlusWithdrawSolV4.mockReset();
+    let release!: (sig: string) => void;
+    const pending = new Promise<string>((resolve) => {
+      release = resolve;
+    });
+    adapterMock.sponsoredActivatePlusWithdrawSolV4.mockImplementation(() => pending);
+    const { service, gate, security } = setup();
+    installStatefulGate(gate);
+    useRealIdempotency(service, security);
+    const settle = (p: Promise<{ signature: string }>) =>
+      p.then(
+        (v) => ({ ok: true as const, v }),
+        (e: unknown) => ({ ok: false as const, e }),
+      );
+    const p1 = settle(service.withdraw(IDENTITY_ID, firstActionDto));
+    const p2 = settle(service.withdraw(IDENTITY_ID, firstActionDto));
+    for (let i = 0; i < 50 && adapterMock.sponsoredActivatePlusWithdrawSolV4.mock.calls.length === 0; i++) {
+      await Promise.resolve();
+    }
+    await new Promise((r) => setTimeout(r, 0));
+    expect(adapterMock.sponsoredActivatePlusWithdrawSolV4).toHaveBeenCalledTimes(1);
+    release("sig-first-race");
+    const outcomes = await Promise.all([p1, p2]);
+    expect(outcomes.filter((o) => o.ok)).toHaveLength(1);
+    expect(outcomes.find((o) => o.ok)).toMatchObject({ ok: true, v: { signature: "sig-first-race" } });
+    const rejected = outcomes.find((o) => !o.ok) as { ok: false; e: unknown };
+    expect(rejected.e).toBeInstanceOf(ServiceUnavailableException);
+    expect(adapterMock.sponsoredActivatePlusWithdrawSolV4).toHaveBeenCalledTimes(1);
+    expect(adapterMock.sponsoredWithdrawSolV4).not.toHaveBeenCalled();
+    expect(adapterMock.activateV4).not.toHaveBeenCalled();
+  });
+
+  it("N8: expired lease recovery resumes once on chain non-landing", async () => {
+    const { service, gate, security } = setup();
+    installStatefulGate(gate);
+    const relayerPrisma = useRealIdempotency(service, security);
+    const deadSend = jest.fn(() => new Promise<string>(() => undefined));
+    adapterMock.sponsoredWithdrawSolV4.mockImplementation(deadSend);
+    void service.withdraw(IDENTITY_ID, agentDto).catch(() => undefined);
+    const row = await waitForRow(relayerPrisma);
+    row.sendLeaseToken = "dead-owner";
+    row.sendLeaseUntil = new Date(Date.now() - 1000);
+    adapterMock.sponsoredWithdrawSolV4.mockResolvedValueOnce("sig-recovered");
+    const resumed = await service.withdraw(IDENTITY_ID, agentDto);
+    expect(resumed.signature).toBe("sig-recovered");
+    expect(deadSend).toHaveBeenCalledTimes(1);
+  });
+
+  it("N8: expired lease with chain evidence of landing never rebroadcasts", async () => {
+    const { service, gate, security } = setup();
+    installStatefulGate(gate);
+    const relayerPrisma = useRealIdempotency(service, security);
+    const deadSend = jest.fn(() => new Promise<string>(() => undefined));
+    adapterMock.sponsoredWithdrawSolV4.mockImplementation(deadSend);
+    void service.withdraw(IDENTITY_ID, agentDto).catch(() => undefined);
+    const row = await waitForRow(relayerPrisma);
+    row.sendLeaseToken = "dead-owner";
+    row.sendLeaseUntil = new Date(Date.now() - 1000);
+    // Spend landed (nonce advanced) while the original owner was gone; slot
+    // has no recorded signature: park via chain evidence, never rebroadcast.
+    adapterMock.getNonce.mockResolvedValue(8n);
+    adapterMock.getNonceOf.mockResolvedValue(8n);
+    adapterMock.getHistory.mockResolvedValue([]);
+    const landed = await service.withdraw(IDENTITY_ID, agentDto).catch((e: unknown) => e);
+    expect(landed).toBeInstanceOf(ServiceUnavailableException);
+    expect(deadSend).toHaveBeenCalledTimes(1);
   });
 });

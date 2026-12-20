@@ -331,3 +331,49 @@ describe("AgentPaymentsRepository hardening round 3 (real repository)", () => {
     ).resolves.toBe(false);
   });
 });
+
+describe("AgentPaymentsRepository bound operation lookup (N6/N7)", () => {
+  it("returns the persisted bound descriptor only for the owned active claim", async () => {
+    // Reuse the minimal fake Prisma shape used by this spec.
+    const { AgentPaymentsRepository: Repo } = await import(
+      "../../../../../src/modules/money/repositories/agent-payments/agent-payments.repository"
+    );
+    const intents = new Map<string, any>();
+    const attempts: any[] = [];
+    intents.set("intent-1", { id: "intent-1", pid: "ifal@pid", dispatchClaimId: "claim-1", status: "submitting" });
+    attempts.push({
+      id: "att-1",
+      intentId: "intent-1",
+      dispatchClaimId: "claim-1",
+      boundOperationHash: "a".repeat(64),
+      boundOperation: { kind: "solana_withdraw", relay: { networkFeeLamports: "1" } },
+      chainTxHash: null,
+      signedOperationRef: null,
+    });
+    const db = {
+      agentPaymentIntent: {
+        findFirst: async ({ where }: any) =>
+          [...intents.values()].find((r) => r.id === where.id && r.pid === where.pid) ?? null,
+      },
+      agentPaymentAttempt: {
+        findFirst: async ({ where }: any) =>
+          attempts.find((r) => r.intentId === where.intentId && r.dispatchClaimId === where.dispatchClaimId) ?? null,
+      },
+    };
+    const repo = new Repo(db as never);
+    await expect(
+      repo.findBoundDispatchOperation({ id: "intent-1", pid: "ifal@pid", dispatchClaimId: "claim-1" }),
+    ).resolves.toEqual({
+      operationHash: "a".repeat(64),
+      operation: { kind: "solana_withdraw", relay: { networkFeeLamports: "1" } },
+      chainTxHash: null,
+      signedOperationRef: null,
+    });
+    await expect(
+      repo.findBoundDispatchOperation({ id: "intent-1", pid: "other@pid", dispatchClaimId: "claim-1" }),
+    ).resolves.toBeNull();
+    await expect(
+      repo.findBoundDispatchOperation({ id: "intent-1", pid: "ifal@pid", dispatchClaimId: "claim-2" }),
+    ).resolves.toBeNull();
+  });
+});

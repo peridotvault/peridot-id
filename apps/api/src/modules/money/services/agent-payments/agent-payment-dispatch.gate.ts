@@ -30,6 +30,7 @@ import {
   type AdmitDispatchOperationResult,
   type AgentPaymentAttemptRow,
   type AgentPaymentIntentRow,
+  type BoundDispatchOperation,
 } from "../../repositories/agent-payments/agent-payments.repository";
 import {
   AGENT_PAYMENTS_ENABLED_KEY,
@@ -240,6 +241,22 @@ export class AgentPaymentDispatchGate {
       operationHash: input.operationHash,
       operation: input.operation,
       now: input.now ?? new Date(),
+    });
+  }
+
+  /**
+   * N6/N7: resolve the persisted bound operation descriptor for a claim before
+   * re-deriving any operation identity (replay/restart routing).
+   */
+  async findBoundOperation(input: {
+    pid: string;
+    intentId: string;
+    claimId: string;
+  }): Promise<BoundDispatchOperation | null> {
+    return this.repo.findBoundDispatchOperation({
+      id: input.intentId,
+      pid: input.pid,
+      dispatchClaimId: input.claimId,
     });
   }
 

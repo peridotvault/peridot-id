@@ -1,7 +1,8 @@
 import { BadRequestException, ConflictException, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from "@nestjs/common";
 import { keccak256, fromAscii, toHex, EvmAdapter, buildErc20Transfer } from "@peridotvault/pid-evm";
 import { EvmActivationService, deployGasEstimateFor, DEPLOY_GAS_ESTIMATE_DEFAULT, ACTIVATION_IN_PROGRESS } from "../../../../../src/modules/money/services/account/evm-activation.service";
-import { mockSecurity, mockIdempotency, mockBreaker, COSE_HEX } from "../../../../fixtures/factories";
+import { mockSecurity, mockIdempotency, mockBreaker, inMemoryRelayerPrisma, COSE_HEX } from "../../../../fixtures/factories";
+import { RelayerIdempotencyService } from "../../../../../src/modules/money/services/relayer/relayer-idempotency.service";
 import { coseToRawXy } from "../../../../../src/shared/cose";
 import { AgentPaymentGateError } from "../../../../../src/shared/agent-payment-dispatch";
 
@@ -21,6 +22,7 @@ function makeGate() {
     })),
     recheck: jest.fn(async () => ({ intent: {}, plan: {}, deadlineMs: Date.now() + 60_000 })),
     admitOperation: jest.fn(async () => ({ intent: {}, attempt: {}, replay: false })),
+    findBoundOperation: jest.fn(async () => null),
     markBroadcast: jest.fn(async () => ({ intent: {}, attempt: null })),
     chainExpiryBound: (deadlineMs: number) => Math.floor(deadlineMs / 1000) - 30,
   };
@@ -1448,5 +1450,222 @@ describe("EVM agent-payment hardening round 3 (N2 operation binding)", () => {
       .catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ConflictException);
     expect((err as ConflictException).getResponse()).toMatchObject({ reason: "claim_bound" });
+  });
+
+  function installStatefulGate(gate: ReturnType<typeof makeGate>) {
+    const state: {
+      hash: string | null;
+      operation: unknown;
+      chainTxHash: string | null;
+      signedOperationRef: string | null;
+    } = { hash: null, operation: null, chainTxHash: null, signedOperationRef: null };
+    Object.assign(gate, {
+      findBoundOperation: jest.fn(async () =>
+        state.hash
+          ? {
+              operationHash: state.hash,
+              operation: state.operation,
+              chainTxHash: state.chainTxHash,
+              signedOperationRef: state.signedOperationRef,
+            }
+          : null,
+      ),
+      admitOperation: jest.fn(async (args: { operationHash: string; operation: unknown }) => {
+        if (state.hash) {
+          if (state.hash !== args.operationHash) {
+            throw new AgentPaymentGateError(
+              "conflict",
+              "claim_bound",
+              "Payment dispatch claim is already bound to a different signed operation — recover the original operation",
+            );
+          }
+          return {
+            intent: {},
+            attempt: { boundOperationHash: state.hash, boundOperation: state.operation },
+            replay: true,
+          };
+        }
+        state.hash = args.operationHash;
+        state.operation = args.operation;
+        return { intent: {}, attempt: { boundOperationHash: state.hash, boundOperation: state.operation }, replay: false };
+      }),
+      markBroadcast: jest.fn(async (args: { chainTxHash: string; signedOperationRef: string }) => {
+        state.chainTxHash = args.chainTxHash;
+        state.signedOperationRef = args.signedOperationRef;
+        return { intent: {}, attempt: null };
+      }),
+    });
+    return state;
+  }
+
+  function useRealIdempotency(service: unknown, security: unknown) {
+    const prisma = inMemoryRelayerPrisma();
+    (service as { idempotency: unknown }).idempotency = new RelayerIdempotencyService(
+      prisma as never,
+      security as never,
+    );
+    return prisma;
+  }
+
+  it("N6: identical DTO replays the original result across a gas-price change without claim_bound or rebroadcast", async () => {
+    code = "0x6080604052";
+    balance = "0x" + (10n ** 18n).toString(16);
+    const { service, prisma, gate, security } = setup("0x" + "11".repeat(32));
+    (prisma.agentPaymentIntent.findFirst as jest.Mock).mockResolvedValue(intent());
+    mockExecuteLeg(service as never, "0xfirst");
+    const state = installStatefulGate(gate);
+    useRealIdempotency(service, security);
+    gate.markBroadcast.mockRejectedValueOnce(new Error("db write failed"));
+    const dto = executeDto();
+    const first = await service.execute({ pid: IDENTITY_ID }, "97", dto);
+    expect(first.txHash).toBe("0xfirst");
+    const boundHash = state.hash;
+    const firstData = (service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx.mock.calls[0][3];
+    // Gas price rises 1% — within the drift bound, but changes fresh fee data.
+    gasPrice = "0x" + Math.floor(1_000_000_000 * 1.01).toString(16);
+    const replay = await service.execute({ pid: IDENTITY_ID }, "97", dto);
+    expect(replay.txHash).toBe("0xfirst");
+    expect(replay.networkFeeWei).toBe(first.networkFeeWei);
+    expect(replay.protocolFeeWei).toBe(first.protocolFeeWei);
+    expect(state.hash).toBe(boundHash);
+    expect((service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx).toHaveBeenCalledTimes(1);
+    expect((service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx.mock.calls[0][3]).toBe(firstData);
+  });
+
+  it("N6: crash after admission before slot/broadcast resumes the original signed operation with persisted parameters", async () => {
+    code = "0x6080604052";
+    balance = "0x" + (10n ** 18n).toString(16);
+    const { service, prisma, gate, security } = setup("0x" + "11".repeat(32));
+    (prisma.agentPaymentIntent.findFirst as jest.Mock).mockResolvedValue(intent());
+    mockExecuteLeg(service as never, "0xresumed");
+    const state = installStatefulGate(gate);
+    const idem = (service as unknown as { idempotency: { claimSlot: jest.Mock } }).idempotency;
+    idem.claimSlot.mockRejectedValueOnce(new Error("crash before slot"));
+    const dto = executeDto();
+    await expect(service.execute({ pid: IDENTITY_ID }, "97", dto)).rejects.toThrow("crash before slot");
+    expect((service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx).not.toHaveBeenCalled();
+    expect(state.hash).toBeTruthy();
+    const boundHash = state.hash;
+    const persisted = state.operation as { relay: { execData: string; networkFeeWei: string; protocolFeeWei: string } };
+    // Gas price moves within drift before the retry; persisted parameters must win.
+    gasPrice = "0x" + Math.floor(1_000_000_000 * 1.02).toString(16);
+    useRealIdempotency(service, security);
+    const resumed = await service.execute({ pid: IDENTITY_ID }, "97", dto);
+    expect(resumed.txHash).toBe("0xresumed");
+    expect(state.hash).toBe(boundHash);
+    expect((service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx).toHaveBeenCalledTimes(1);
+    expect((service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx.mock.calls[0][3]).toBe(persisted.relay.execData);
+    expect(resumed.networkFeeWei).toBe(persisted.relay.networkFeeWei);
+    expect(resumed.protocolFeeWei).toBe(persisted.relay.protocolFeeWei);
+  });
+
+  it("N6: a genuinely different signed authorization on a bound claim is rejected claim_bound before broadcast", async () => {
+    code = "0x6080604052";
+    balance = "0x" + (10n ** 18n).toString(16);
+    const { service, prisma, gate, security } = setup("0x" + "11".repeat(32));
+    (prisma.agentPaymentIntent.findFirst as jest.Mock).mockResolvedValue(intent());
+    mockExecuteLeg(service as never, "0xfirst");
+    const state = installStatefulGate(gate);
+    useRealIdempotency(service, security);
+    gate.markBroadcast.mockRejectedValueOnce(new Error("db write failed"));
+    const dto = executeDto();
+    await service.execute({ pid: IDENTITY_ID }, "97", dto);
+    const boundHash = state.hash;
+    const other = await service
+      .execute({ pid: IDENTITY_ID }, "97", executeDto({ deadline: 1_000_000_320 }))
+      .catch((e: unknown) => e);
+    expect(other).toBeInstanceOf(ConflictException);
+    expect((other as ConflictException).getResponse()).toMatchObject({ reason: "claim_bound" });
+    expect(state.hash).toBe(boundHash);
+    expect((service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx).toHaveBeenCalledTimes(1);
+  });
+
+  it("N8: concurrent identical executions broadcast exactly once under an exclusive send lease", async () => {
+    code = "0x6080604052";
+    balance = "0x" + (10n ** 18n).toString(16);
+    const { service, prisma, gate, security } = setup("0x" + "11".repeat(32));
+    (prisma.agentPaymentIntent.findFirst as jest.Mock).mockResolvedValue(intent());
+    mockExecuteLeg(service as never, "0xrace");
+    installStatefulGate(gate);
+    useRealIdempotency(service, security);
+    let release!: (receipt: unknown) => void;
+    const pending = new Promise((resolve) => {
+      release = resolve;
+    });
+    const send = jest.fn(() => pending);
+    (service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx = send;
+    const dto = executeDto();
+    const settle = (p: Promise<{ txHash: string }>) =>
+      p.then(
+        (v) => ({ ok: true as const, v }),
+        (e: unknown) => ({ ok: false as const, e }),
+      );
+    const p1 = settle(service.execute({ pid: IDENTITY_ID }, "97", dto));
+    const p2 = settle(service.execute({ pid: IDENTITY_ID }, "97", dto));
+    for (let i = 0; i < 50 && send.mock.calls.length === 0; i++) await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(send).toHaveBeenCalledTimes(1);
+    release({ hash: "0xrace", from: "0xrelayer", costWei: "100000000000000", l1FeeWei: "0" });
+    const outcomes = await Promise.all([p1, p2]);
+    expect(outcomes.filter((o) => o.ok)).toHaveLength(1);
+    expect(outcomes.find((o) => o.ok)).toMatchObject({ ok: true, v: { txHash: "0xrace" } });
+    const rejected = outcomes.find((o) => !o.ok) as { ok: false; e: unknown };
+    expect(rejected.e).toBeInstanceOf(ServiceUnavailableException);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("N8: expired lease recovery resumes once on chain non-landing and never rebroadcasts after landing", async () => {
+    code = "0x6080604052";
+    balance = "0x" + (10n ** 18n).toString(16);
+    const { service, prisma, gate, security } = setup("0x" + "11".repeat(32));
+    (prisma.agentPaymentIntent.findFirst as jest.Mock).mockResolvedValue(intent());
+    mockExecuteLeg(service as never, "0xdead");
+    installStatefulGate(gate);
+    const relayerPrisma = useRealIdempotency(service, security);
+    (service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx = jest.fn(
+      () => new Promise(() => undefined),
+    );
+    const dto = executeDto();
+    void service.execute({ pid: IDENTITY_ID }, "97", dto).catch(() => undefined);
+    for (let i = 0; i < 100 && relayerPrisma.rows.size === 0; i++) await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    const row = [...relayerPrisma.rows.values()][0];
+    expect(row).toBeDefined();
+    row.sendLeaseToken = "dead-owner";
+    row.sendLeaseUntil = new Date(Date.now() - 1000);
+    const resumedSend = jest.fn(async () => ({
+      hash: "0xresumed",
+      from: "0xrelayer",
+      costWei: "100000000000000",
+      l1FeeWei: "0",
+    }));
+    (service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx = resumedSend;
+    const resumed = await service.execute({ pid: IDENTITY_ID }, "97", dto);
+    expect(resumed.txHash).toBe("0xresumed");
+    expect(resumedSend).toHaveBeenCalledTimes(1);
+  });
+
+  it("N8: expired lease with chain evidence of landing parks without a second broadcast", async () => {
+    code = "0x6080604052";
+    balance = "0x" + (10n ** 18n).toString(16);
+    const { service, prisma, gate, security } = setup("0x" + "11".repeat(32));
+    (prisma.agentPaymentIntent.findFirst as jest.Mock).mockResolvedValue(intent());
+    mockExecuteLeg(service as never, "0xdead");
+    installStatefulGate(gate);
+    const relayerPrisma = useRealIdempotency(service, security);
+    const deadSend = jest.fn(() => new Promise(() => undefined));
+    (service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx = deadSend;
+    const dto = executeDto();
+    void service.execute({ pid: IDENTITY_ID }, "97", dto).catch(() => undefined);
+    for (let i = 0; i < 100 && relayerPrisma.rows.size === 0; i++) await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    const row = [...relayerPrisma.rows.values()][0];
+    row.sendLeaseToken = "dead-owner";
+    row.sendLeaseUntil = new Date(Date.now() - 1000);
+    viewOverrides[sel("nonce()")] = word("1");
+    const err = await service.execute({ pid: IDENTITY_ID }, "97", dto).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ServiceUnavailableException);
+    expect(deadSend).toHaveBeenCalledTimes(1);
+    expect(row.status).toBe("resolved-landed");
   });
 });

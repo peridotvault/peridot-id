@@ -4,7 +4,7 @@
 import { ConflictException, ServiceUnavailableException } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { RelayerIdempotencyService } from "../../../../../src/modules/money/services/relayer/relayer-idempotency.service";
-import { mockSecurity } from "../../../../fixtures/factories";
+import { mockSecurity, inMemoryRelayerPrisma } from "../../../../fixtures/factories";
 
 const PID = "pid_01HASH";
 
@@ -276,5 +276,31 @@ describe("RelayerIdempotencyService", () => {
     prisma.rows.get(`${PID}|4|solana|rotate`)!.updatedAt = new Date(Date.now() - 20 * 60 * 1000);
     await expect(service.assertNoInflightRotation(PID, "solana", 4n)).resolves.toBeUndefined();
     expect(prisma.rows.get(`${PID}|4|solana|rotate`)?.status).toBe("expired");
+  });
+});
+
+describe("RelayerIdempotencyService N8 send lease", () => {
+  it("grants one exclusive in-flight lease and exposes the slot snapshot", async () => {
+    const prisma = inMemoryRelayerPrisma();
+    const service = new RelayerIdempotencyService(prisma as never, mockSecurity() as never);
+    const claim = await service.claimSlot(PID, "7", "solana", "hash-a", "withdraw");
+    expect(claim.decision).toBe("proceed");
+    const now = new Date("2026-12-20T12:00:00Z");
+    const first = await service.acquireSendLease(PID, "7", "solana", "withdraw", "owner-a", now);
+    expect(first).toMatchObject({ acquired: true, signature: null, status: "claimed" });
+    const second = await service.acquireSendLease(PID, "7", "solana", "withdraw", "owner-b", now);
+    expect(second.acquired).toBe(false);
+    const snapshot = await service.lookupSlot(PID, "7", "solana", "withdraw");
+    expect(snapshot).toEqual({ txBytesHash: "hash-a", signature: null, status: "claimed" });
+    // Expired lease can be taken over; releasing the stale owner never clobbers it.
+    const later = new Date(now.getTime() + 61_000);
+    const takeover = await service.acquireSendLease(PID, "7", "solana", "withdraw", "owner-b", later);
+    expect(takeover.acquired).toBe(true);
+    await service.releaseSendLease(PID, "7", "solana", "withdraw", "owner-a");
+    const stillHeld = await service.acquireSendLease(PID, "7", "solana", "withdraw", "owner-c", later);
+    expect(stillHeld.acquired).toBe(false);
+    await service.releaseSendLease(PID, "7", "solana", "withdraw", "owner-b");
+    const freed = await service.acquireSendLease(PID, "7", "solana", "withdraw", "owner-c", later);
+    expect(freed.acquired).toBe(true);
   });
 });

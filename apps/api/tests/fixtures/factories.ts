@@ -1,3 +1,5 @@
+import { Prisma } from "@prisma/client";
+
 // Shared Jest doubles for API specs. Only hosts fixtures that are byte-identical
 // across files — tailored mocks (stateful route-test Maps, session/device stores,
 // per-file row factories with file-specific ids/addresses) stay per-file;
@@ -25,6 +27,9 @@ export function mockIdempotency() {
     recordSubmission: jest.fn(async () => undefined),
     recordOutcome: jest.fn(async () => undefined),
     assertNoInflightRotation: jest.fn(async () => undefined),
+    lookupSlot: jest.fn(async () => null),
+    acquireSendLease: jest.fn(async () => ({ acquired: true, signature: null, status: "claimed" })),
+    releaseSendLease: jest.fn(async () => undefined),
     broadcastWithResolveThenAct: jest.fn(
       async (opts: { broadcast: () => Promise<{ signature: string; result: null }> }) => {
         const out = await opts.broadcast();
@@ -123,4 +128,100 @@ export function minimalChainsStub() {
     networkLabelFor: jest.fn(() => "devnet"),
     invalidate: jest.fn(),
   };
+}
+
+/** N8: in-memory relayer_broadcasts table for real RelayerIdempotencyService tests. */
+export function inMemoryRelayerPrisma() {
+  type Row = {
+    id: string;
+    pid: string;
+    nonce: string;
+    chain: string;
+    entryPoint: string;
+    txBytesHash: string;
+    signature: string | null;
+    status: string;
+    sendLeaseToken: string | null;
+    sendLeaseUntil: Date | null;
+    createdAt: Date;
+    updatedAt: Date;
+  };
+  const rows = new Map<string, Row>();
+  const key = (w: { pid: string; nonce: string; chain: string; entryPoint: string }) =>
+    `${w.pid}|${w.nonce}|${w.chain}|${w.entryPoint}`;
+  const matches = (row: Row, where: Record<string, unknown>): boolean => {
+    for (const field of ["pid", "nonce", "chain", "entryPoint"] as const) {
+      if (where[field] !== undefined && row[field] !== where[field]) return false;
+    }
+    if (where.sendLeaseToken !== undefined && row.sendLeaseToken !== where.sendLeaseToken) return false;
+    if (Array.isArray(where.OR)) {
+      const ok = (where.OR as Record<string, unknown>[]).some((branch) => {
+        if (branch.sendLeaseToken === null) return row.sendLeaseToken === null;
+        if (branch.sendLeaseUntil === null) return row.sendLeaseUntil === null;
+        const lt = branch.sendLeaseUntil as { lt?: Date } | undefined;
+        if (lt?.lt) return row.sendLeaseUntil != null && row.sendLeaseUntil.getTime() < new Date(lt.lt).getTime();
+        return false;
+      });
+      if (!ok) return false;
+    }
+    return true;
+  };
+  const relayerBroadcast = {
+    findUnique: jest.fn(async ({ where }: { where: { pid_nonce_chain_entryPoint: { pid: string; nonce: string; chain: string; entryPoint: string } } }) => {
+      const row = rows.get(key(where.pid_nonce_chain_entryPoint));
+      return row ? { ...row } : null;
+    }),
+    findFirst: jest.fn(async ({ where }: { where: { pid?: string; chain?: string; entryPoint?: string; status?: { in: string[] } } }) => {
+      for (const row of rows.values()) {
+        if (where.pid && row.pid !== where.pid) continue;
+        if (where.chain && row.chain !== where.chain) continue;
+        if (where.entryPoint && row.entryPoint !== where.entryPoint) continue;
+        if (where.status?.in && !where.status.in.includes(row.status)) continue;
+        return { ...row };
+      }
+      return null;
+    }),
+    create: jest.fn(async ({ data }: { data: Partial<Row> & { pid: string; nonce: string; chain: string; entryPoint: string; txBytesHash: string } }) => {
+      const k = key(data);
+      if (rows.has(k)) {
+        throw new Prisma.PrismaClientKnownRequestError("Unique constraint failed", {
+          code: "P2002",
+          clientVersion: "test",
+        });
+      }
+      const row: Row = {
+        id: data.id ?? `rb-${rows.size + 1}`,
+        pid: data.pid,
+        nonce: data.nonce,
+        chain: data.chain,
+        entryPoint: data.entryPoint,
+        txBytesHash: data.txBytesHash,
+        signature: data.signature ?? null,
+        status: data.status ?? "claimed",
+        sendLeaseToken: data.sendLeaseToken ?? null,
+        sendLeaseUntil: data.sendLeaseUntil ?? null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      rows.set(k, row);
+      return { ...row };
+    }),
+    update: jest.fn(async ({ where, data }: { where: { pid_nonce_chain_entryPoint: { pid: string; nonce: string; chain: string; entryPoint: string } }; data: Partial<Row> }) => {
+      const k = key(where.pid_nonce_chain_entryPoint);
+      const row = rows.get(k);
+      if (!row) throw new Error("row not found");
+      Object.assign(row, data, { updatedAt: new Date() });
+      return { ...row };
+    }),
+    updateMany: jest.fn(async ({ where, data }: { where: Record<string, unknown>; data: Partial<Row> }) => {
+      let count = 0;
+      for (const row of rows.values()) {
+        if (!matches(row, where)) continue;
+        Object.assign(row, data, { updatedAt: new Date() });
+        count += 1;
+      }
+      return { count };
+    }),
+  };
+  return { rows, relayerBroadcast };
 }
