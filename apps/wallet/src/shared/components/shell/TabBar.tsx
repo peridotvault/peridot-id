@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Pressable } from "../ui/Pressable";
 import { Compass, Banknote, ChartLine, House } from "../icons";
 import { ProfileMenu } from "./ProfileMenu";
+import { ProfileAvatar } from "./ProfileButton";
 import { useHeaderProfile } from "../../hooks/useHeaderProfile";
 import { useAccountMenu } from "../../hooks/useAccountMenu";
 import { useWideLayout } from "../../hooks/useWideLayout";
@@ -43,10 +44,19 @@ export function TabBar({
   // same account popover the top bar used to carry.
   const goProfile = () => go("profile");
   const openProfile = () => (current === "profile" ? accountMenu.openMenu() : go("profile"));
+  // The row itself is the button: the avatar is presentational here (the
+  // interactive ProfileMenu would nest a second <button> inside the Tab).
   const profileTab = (
     <Tab
       side
-      leading={<ProfileMenu {...profile} menu={accountMenu} onAvatarPress={goProfile} />}
+      leading={
+        <ProfileAvatar
+          displayName={profile.displayName}
+          avatarUrl={profile.avatarUrl}
+          pid={profile.pid}
+          level={profile.level}
+        />
+      }
       a11yLabel="Profile"
       active={current === "profile"}
       onPress={goProfile}
