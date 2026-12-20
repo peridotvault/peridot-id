@@ -365,6 +365,10 @@ describe("RelayerIdempotencyService N8 send lease", () => {
       broadcastStartedAt: null,
       sendLeaseToken: null,
       sendLeaseUntil: null,
+      sendProtocol: 2,
+      activationStartedAt: null,
+      activationPreparedSignature: null,
+      activationPreparedRaw: null,
     };
     expect(planSlotSend(base)).toEqual({ kind: "fresh" });
     expect(planSlotSend({ ...base, broadcastStartedAt: new Date() })).toMatchObject({
@@ -384,5 +388,88 @@ describe("RelayerIdempotencyService N8 send lease", () => {
       reason: "parked",
     });
     expect(planSlotSend({ ...base, status: "submitted" })).toMatchObject({ kind: "refuse" });
+  });
+
+  it("N11: legacy NULL sendProtocol is never fresh; exact prepared identity still recovers", () => {
+    const base = {
+      txBytesHash: "h",
+      signature: null,
+      status: "claimed",
+      preparedSignature: null,
+      preparedRaw: null,
+      broadcastStartedAt: null,
+      sendLeaseToken: null,
+      sendLeaseUntil: null,
+      sendProtocol: 2 as number | null,
+      activationStartedAt: null,
+      activationPreparedSignature: null,
+      activationPreparedRaw: null,
+    };
+    expect(planSlotSend({ ...base, sendProtocol: null })).toMatchObject({ kind: "refuse", reason: "parked" });
+    expect(planSlotSend({ ...base, sendProtocol: 3 })).toMatchObject({ kind: "refuse", reason: "parked" });
+    expect(
+      planSlotSend({ ...base, sendProtocol: null, preparedSignature: "sig-legacy", preparedRaw: "raw-legacy" }),
+    ).toEqual({ kind: "recover-prepared", preparedSignature: "sig-legacy", preparedRaw: "raw-legacy" });
+  });
+
+  it("N10: activation leg states plan safely (never fresh without a persisted identity)", () => {
+    const base = {
+      txBytesHash: "h",
+      signature: null,
+      status: "claimed",
+      preparedSignature: null,
+      preparedRaw: null,
+      broadcastStartedAt: null,
+      sendLeaseToken: null,
+      sendLeaseUntil: null,
+      sendProtocol: 2 as number | null,
+      activationStartedAt: null as Date | null,
+      activationPreparedSignature: null as string | null,
+      activationPreparedRaw: null as string | null,
+    };
+    expect(planSlotSend({ ...base, activationStartedAt: new Date() })).toMatchObject({
+      kind: "refuse",
+      reason: "parked",
+    });
+    expect(
+      planSlotSend({
+        ...base,
+        activationStartedAt: new Date(),
+        activationPreparedSignature: "sig-act",
+        activationPreparedRaw: "raw-act",
+      }),
+    ).toEqual({ kind: "recover-activation", activationSignature: "sig-act", activationRaw: "raw-act" });
+  });
+
+  it("N10: activation leg writes are owner-fenced and write-once; distinct from spend identity", async () => {
+    const prisma = inMemoryRelayerPrisma();
+    const service = new RelayerIdempotencyService(prisma as never, mockSecurity() as never);
+    await service.claimSlot(PID, "7", "solana", "hash-a", "withdraw");
+    const now = new Date("2026-12-20T12:00:00Z");
+    expect((await service.acquireSendLease(PID, "7", "solana", "withdraw", "owner-a", now)).acquired).toBe(true);
+    expect(
+      await service.recordActivationPrepared(PID, "7", "solana", "withdraw", "owner-a", "sig-act", "raw-act", now),
+    ).toBe(false);
+    expect(await service.markActivationStarted(PID, "7", "solana", "withdraw", "owner-a", now)).toBe(true);
+    expect(await service.markActivationStarted(PID, "7", "solana", "withdraw", "owner-a", now)).toBe(false);
+    expect(
+      await service.recordActivationPrepared(PID, "7", "solana", "withdraw", "owner-b", "sig-act", "raw-act", now),
+    ).toBe(false);
+    expect(
+      await service.recordActivationPrepared(PID, "7", "solana", "withdraw", "owner-a", "sig-act", "raw-act", now),
+    ).toBe(true);
+    const row = prisma.rows.get(`${PID}|7|solana|withdraw`);
+    expect(row?.activationPreparedSignature).toBe("sig-act");
+    expect(row?.activationPreparedRaw).toBe("raw-act");
+    expect(row?.activationStartedAt).toEqual(now);
+    expect(row?.preparedSignature).toBeNull();
+    expect(row?.signature).toBeNull();
+    const later = new Date(now.getTime() + 61_000);
+    expect((await service.acquireSendLease(PID, "7", "solana", "withdraw", "owner-b", later)).acquired).toBe(true);
+    expect(
+      await service.recordActivationPrepared(PID, "7", "solana", "withdraw", "owner-b", "sig-other", "other", later),
+    ).toBe(false);
+    expect(await service.markActivationStarted(PID, "7", "solana", "withdraw", "owner-b", later)).toBe(false);
+    expect(row?.activationPreparedSignature).toBe("sig-act");
   });
 });

@@ -37,12 +37,18 @@ export function mockIdempotency() {
       broadcastStartedAt: null,
       sendLeaseToken: null,
       sendLeaseUntil: null,
+      sendProtocol: 2,
+      activationStartedAt: null,
+      activationPreparedSignature: null,
+      activationPreparedRaw: null,
     })),
     acquireSendLease: jest.fn(async () => ({ acquired: true, signature: null, status: "claimed" })),
     renewSendLease: jest.fn(async () => true),
     startSendLeaseHeartbeat: jest.fn(() => () => undefined),
     markBroadcastStarted: jest.fn(async () => true),
     recordPrepared: jest.fn(async () => true),
+    markActivationStarted: jest.fn(async () => true),
+    recordActivationPrepared: jest.fn(async () => true),
     recordExactLanded: jest.fn(async () => true),
     releaseSendLease: jest.fn(async () => undefined),
     leaseLostError: jest.fn(() => new Error("lease lost")),
@@ -162,19 +168,48 @@ export function inMemoryRelayerPrisma() {
     preparedSignature: string | null;
     preparedRaw: string | null;
     broadcastStartedAt: Date | null;
+    sendProtocol: number | null;
+    activationStartedAt: Date | null;
+    activationPreparedSignature: string | null;
+    activationPreparedRaw: string | null;
     createdAt: Date;
     updatedAt: Date;
   };
   const rows = new Map<string, Row>();
   const key = (w: { pid: string; nonce: string; chain: string; entryPoint: string }) =>
     `${w.pid}|${w.nonce}|${w.chain}|${w.entryPoint}`;
+  const matchesValue = (actual: unknown, expected: unknown): boolean => {
+    if (expected === undefined) return true;
+    if (expected === null) return actual === null || actual === undefined;
+    if (expected instanceof Date) {
+      return actual instanceof Date && actual.getTime() === expected.getTime();
+    }
+    if (typeof expected === "object" && expected !== null) {
+      const e = expected as { in?: unknown[]; not?: unknown };
+      if (e.in && !e.in.includes(actual)) return false;
+      if ("not" in e) {
+        if (e.not === null && (actual === null || actual === undefined)) return false;
+        if (e.not !== null && actual === e.not) return false;
+      }
+      return true;
+    }
+    return actual === expected;
+  };
   const matches = (row: Row, where: Record<string, unknown>): boolean => {
     for (const field of ["pid", "nonce", "chain", "entryPoint"] as const) {
       if (where[field] !== undefined && row[field] !== where[field]) return false;
     }
-    if (where.sendLeaseToken !== undefined && row.sendLeaseToken !== where.sendLeaseToken) return false;
-    if (where.signature !== undefined && row.signature !== where.signature) return false;
-    if (where.preparedSignature !== undefined && row.preparedSignature !== where.preparedSignature) return false;
+    for (const field of [
+      "sendLeaseToken",
+      "signature",
+      "preparedSignature",
+      "broadcastStartedAt",
+      "sendProtocol",
+      "activationStartedAt",
+      "activationPreparedSignature",
+    ] as const) {
+      if (field in where && !matchesValue(row[field], where[field])) return false;
+    }
     if (where.status !== undefined) {
       const st = where.status as string | { in?: string[] };
       if (typeof st === "string") {
@@ -230,6 +265,10 @@ export function inMemoryRelayerPrisma() {
         preparedSignature: data.preparedSignature ?? null,
         preparedRaw: data.preparedRaw ?? null,
         broadcastStartedAt: data.broadcastStartedAt ?? null,
+        sendProtocol: data.sendProtocol ?? null,
+        activationStartedAt: data.activationStartedAt ?? null,
+        activationPreparedSignature: data.activationPreparedSignature ?? null,
+        activationPreparedRaw: data.activationPreparedRaw ?? null,
         createdAt: new Date(),
         updatedAt: new Date(),
       };

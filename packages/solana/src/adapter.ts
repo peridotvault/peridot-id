@@ -1390,7 +1390,17 @@ export class SolanaAdapter {
 
   async send(tx: Transaction, signers: Keypair[], hooks?: TxSendHooks): Promise<string> {
     const sendRaw = this.rpc.sendRawTransaction?.bind(this.rpc);
-    if (!sendRaw) return this.rpc.sendTransaction(tx, signers);
+    if (!sendRaw) {
+      // N10 compatibility: the `sendTransaction` fallback signs inside the RPC
+      // call and cannot run `beforeSend`. Refuse to broadcast unpersisted when
+      // a preparation hook is supplied (fail closed rather than skip it).
+      if (hooks?.beforeSend) {
+        throw new Error(
+          "raw transaction send unavailable — refusing to broadcast without persisting the prepared identity",
+        );
+      }
+      return this.rpc.sendTransaction(tx, signers);
+    }
     tx.sign(...signers);
     if (!tx.signature) throw new Error("signed transaction missing signature");
     const signature = base58Encode(tx.signature);

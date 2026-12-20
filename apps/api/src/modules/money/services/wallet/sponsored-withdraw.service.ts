@@ -339,6 +339,123 @@ export class SponsoredWithdrawService {
     };
   }
 
+  /**
+   * N10: owner-fenced activation leg. Persists the exact signed activation
+   * envelope BEFORE its first network send — distinct from the withdrawal's
+   * `prepared*` funding identity.
+   */
+  private preparedActivationHooks(
+    pid: string,
+    slotNonce: string,
+    ownerToken: string,
+    onPrepared: (prepared: PreparedTx) => void,
+  ): { beforeSend: (prepared: PreparedTx) => Promise<void> } {
+    return {
+      beforeSend: async (prepared: PreparedTx) => {
+        const recorded = await this.idempotency.recordActivationPrepared(
+          pid,
+          slotNonce,
+          BROADCAST_CHAIN_SOLANA,
+          "withdraw",
+          ownerToken,
+          prepared.signature,
+          prepared.raw,
+        );
+        if (!recorded) throw this.sendOwnershipLost();
+        onPrepared(prepared);
+      },
+    };
+  }
+
+  private async failActivation(
+    pid: string,
+    slotNonce: string,
+    activationSignature: string,
+    ownerToken: string,
+  ): Promise<never> {
+    // N10: terminal failure WITHOUT writing the activation signature into the
+    // slot `signature` column — that column is the withdrawal/funding identity.
+    await this.idempotency.recordOutcome(
+      pid,
+      slotNonce,
+      BROADCAST_CHAIN_SOLANA,
+      "withdraw",
+      "failed",
+      undefined,
+      ownerToken,
+    );
+    await this.security.log(pid, "withdraw.confirm_failed", {
+      entryPoint: "withdraw",
+      chain: BROADCAST_CHAIN_SOLANA,
+      signature: activationSignature,
+      firstAction: true,
+      phase: "activation",
+    });
+    throw new ServiceUnavailableException(
+      "Activation transaction failed on chain — check the wallet status before retrying",
+    );
+  }
+
+  /**
+   * N10: prove the activation leg by its exact persisted signature. Landed
+   * returns; failed records terminal failure; unknown/pending never creates a
+   * new activation envelope (only identical persisted bytes or park).
+   */
+  private async resolveActivationOutcome(
+    pid: string,
+    adapter: SolanaAdapter,
+    slotNonce: string,
+    activationSignature: string,
+    activationRaw: string | null,
+    ownerToken: string,
+    phase: "after-send" | "recover",
+  ): Promise<void> {
+    if (phase === "recover") {
+      const status = await this.preparedSolanaStatus(adapter, activationSignature);
+      if (status === "landed") return;
+      if (status === "failed") await this.failActivation(pid, slotNonce, activationSignature, ownerToken);
+      if (status === "unreadable" || !activationRaw) {
+        await this.parkUnreconciledSolana(pid, slotNonce, ownerToken);
+        throw new ServiceUnavailableException(
+          "The activation outcome is unclear and the request was parked for operator review — no funds moved twice",
+        );
+      }
+      // Proven absent: resend the IDENTICAL persisted activation bytes.
+      const resend = (adapter as unknown as { sendRawTransaction?: (raw: string) => Promise<string> })
+        .sendRawTransaction;
+      if (typeof resend !== "function") {
+        await this.parkUnreconciledSolana(pid, slotNonce, ownerToken);
+        throw new ServiceUnavailableException(
+          "The activation outcome is unclear and the request was parked for operator review — no funds moved twice",
+        );
+      }
+      const stillOwned = await this.idempotency.renewSendLease(
+        pid,
+        slotNonce,
+        BROADCAST_CHAIN_SOLANA,
+        "withdraw",
+        ownerToken,
+      );
+      if (!stillOwned) throw this.sendOwnershipLost();
+      const sent = await resend.call(adapter, activationRaw);
+      if (sent && sent !== activationSignature) {
+        await this.parkUnreconciledSolana(pid, slotNonce, ownerToken);
+        throw new ServiceUnavailableException(
+          "Recovered activation identity mismatch — parked for operator review",
+        );
+      }
+    }
+    const confirmation = await adapter.waitForConfirmation(activationSignature, 8, 1000);
+    if (confirmation === "failed") {
+      await this.failActivation(pid, slotNonce, activationSignature, ownerToken);
+    }
+    if (confirmation !== "confirmed") {
+      throw new ServiceUnavailableException(
+        "Activation is still confirming — check the wallet status before retrying",
+      );
+    }
+  }
+
   private async parkUnreconciledSolana(
     pid: string,
     slotNonce: string,
@@ -1150,6 +1267,22 @@ export class SponsoredWithdrawService {
         );
       }
 
+      let activationProven = false;
+      if (plan.kind === "recover-activation") {
+        // N10: advance to the spend leg ONLY from a proven activation outcome;
+        // reuse the exact persisted activation identity (never a new envelope).
+        await this.resolveActivationOutcome(
+          pid,
+          adapter,
+          slotNonce,
+          plan.activationSignature,
+          plan.activationRaw,
+          ownerToken,
+          "recover",
+        );
+        activationProven = true;
+      }
+
       const hooks = this.preparedHooks(pid, slotNonce, ownerToken);
       const resolveState = async (): Promise<ChainStateResolution> => {
         const slot = await this.idempotency
@@ -1160,7 +1293,7 @@ export class SponsoredWithdrawService {
       };
       let mode: Exclude<ActivationMode, "none"> = "svm-fallback-2step";
       let out: { signature: string | null };
-      if (bound && active) {
+      if ((bound && active) || activationProven) {
         // N7: activation already succeeded before interruption. Resume ONLY
         // the originally authorized spend leg under the SAME immutable binding
         // (same slot key/hash, original persisted relay fee) — never re-activate
@@ -1284,7 +1417,51 @@ export class SponsoredWithdrawService {
           await this.security.log(pid, "withdraw.first_action_fallback", { reason: "tx-too-large", mode });
           const relayer = this.relayer();
           await this.recheckAgentWithdraw(pid, agent);
-          await adapter.activateV4(pid, authorityCompressed, version, networkFee, activateLeg.maxTotalFeeLamports, first.expiry, relayer, undefined, activateAssertion);
+          // N10: enter the owner-fenced durable activation leg BEFORE signing
+          // or broadcasting; a lost owner cannot start or send activation.
+          const activationStarted = await this.idempotency.markActivationStarted(
+            pid,
+            slotNonce,
+            BROADCAST_CHAIN_SOLANA,
+            "withdraw",
+            ownerToken,
+          );
+          if (!activationStarted) throw this.sendOwnershipLost();
+          const activationCapture: { prepared: PreparedTx | null } = { prepared: null };
+          const returnedActivationSignature = await adapter.activateV4(
+            pid,
+            authorityCompressed,
+            version,
+            networkFee,
+            activateLeg.maxTotalFeeLamports,
+            first.expiry,
+            relayer,
+            undefined,
+            activateAssertion,
+            this.preparedActivationHooks(pid, slotNonce, ownerToken, (prepared) => {
+              activationCapture.prepared = prepared;
+            }),
+          );
+          const persistedActivation = activationCapture.prepared as PreparedTx | null;
+          if (!persistedActivation) {
+            await this.parkUnreconciledSolana(pid, slotNonce, ownerToken);
+            throw new ServiceUnavailableException(
+              "Activation was sent without a persisted identity — parked for operator review; no funds moved twice",
+            );
+          }
+          if (returnedActivationSignature && returnedActivationSignature !== persistedActivation.signature) {
+            await this.parkUnreconciledSolana(pid, slotNonce, ownerToken);
+            throw new ServiceUnavailableException("Activation identity mismatch — parked for operator review");
+          }
+          await this.resolveActivationOutcome(
+            pid,
+            adapter,
+            slotNonce,
+            persistedActivation.signature,
+            persistedActivation.raw,
+            ownerToken,
+            "after-send",
+          );
           const fallbackSpend = async (): Promise<{ signature: string; result: null }> => {
             if (dto.asset === "SOL") {
               return adapter
@@ -2158,6 +2335,13 @@ export class SponsoredWithdrawService {
           agent,
           feePolicyWarning,
           leg,
+        );
+      }
+      if (plan.kind === "recover-activation") {
+        // N10: an activation leg belongs to the first-action path; never sign
+        // a fresh active envelope over an in-flight/unresolved activation.
+        throw new ServiceUnavailableException(
+          "Withdrawal activation is still in flight — check the wallet status before retrying",
         );
       }
 

@@ -388,6 +388,14 @@ model RelayerBroadcast {
   // N8-A: set when a send attempt begins without a persisted identity (legacy/
   // fallback paths). Such a slot cannot be proven absent and is parked.
   broadcastStartedAt DateTime? @db.Timestamptz(3)
+  // N11: creation-protocol marker stamped only by new code at atomic slot
+  // creation (null = pre-upgrade legacy-ambiguous slot; never treated fresh).
+  sendProtocol Int?
+  // N10: Solana first-action fallback activation leg — distinct persisted
+  // signed-envelope identity (never the withdrawal's funding identity).
+  activationStartedAt        DateTime? @db.Timestamptz(3)
+  activationPreparedSignature String?
+  activationPreparedRaw       String?
   createdAt   DateTime @default(now()) @db.Timestamptz(3)
   updatedAt   DateTime @updatedAt @db.Timestamptz(3)
 

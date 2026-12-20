@@ -65,6 +65,12 @@ export const ROTATION_SLOT_TTL_MS = 15 * 60 * 1000;
 /** N8: exclusive in-flight send lease TTL; recovery after expiry is evidence-based. */
 export const SEND_LEASE_TTL_MS = 60_000;
 
+/**
+ * N11: slot creation protocol. Only new code stamps this at atomic slot
+ * creation; pre-upgrade rows keep NULL and are legacy-ambiguous (never fresh).
+ */
+export const CURRENT_SEND_PROTOCOL = 2;
+
 export interface SendLeaseResult {
   acquired: boolean;
   signature: string | null;
@@ -84,6 +90,12 @@ export interface SlotState extends SlotSnapshot {
   broadcastStartedAt: Date | null;
   sendLeaseToken: string | null;
   sendLeaseUntil: Date | null;
+  /** N11: NULL = pre-upgrade legacy-ambiguous slot. */
+  sendProtocol: number | null;
+  /** N10: Solana first-action fallback activation leg (distinct from spend). */
+  activationStartedAt: Date | null;
+  activationPreparedSignature: string | null;
+  activationPreparedRaw: string | null;
 }
 
 /** N8-A: signed envelope identity captured locally before any network send. */
@@ -96,6 +108,7 @@ export type SlotSendPlan =
   | { kind: "recorded"; signature: string; status: string }
   | { kind: "refuse"; status: string; reason: "parked" | "in-flight" | "terminal" }
   | { kind: "recover-prepared"; preparedSignature: string; preparedRaw: string | null }
+  | { kind: "recover-activation"; activationSignature: string; activationRaw: string | null }
   | { kind: "fresh" };
 
 /** Slot statuses that may be resumed after an expired/absent lease with chain evidence. */
@@ -104,11 +117,14 @@ export function isRecoverableDuplicateStatus(status: string | null): boolean {
 }
 
 /**
- * N8-A/B: decide exclusively from the CURRENT slot row read after acquiring
- * the send lease. A recorded signature always wins; terminal/parked or
- * already-started-without-identity slots never broadcast; a persisted signed
- * envelope is recovered by identical identity; only a clean never-sent slot
- * may create a new envelope.
+ * N8-A/B + N10/N11: decide exclusively from the CURRENT slot row read after
+ * acquiring the send lease. A recorded signature always wins; terminal/parked
+ * or already-started-without-identity slots never broadcast; a persisted spend
+ * envelope is recovered by identical identity; a persisted activation envelope
+ * is recovered (never re-signed) by identical identity; a legacy/pre-upgrade
+ * row (NULL/unknown sendProtocol) is never fresh — it parks unless an exact
+ * persisted identity exists; only a clean new-protocol never-sent slot may
+ * create a new envelope.
  */
 export function planSlotSend(slot: SlotState): SlotSendPlan {
   if (slot.signature) return { kind: "recorded", signature: slot.signature, status: slot.status };
@@ -122,6 +138,22 @@ export function planSlotSend(slot: SlotState): SlotSendPlan {
     return { kind: "recover-prepared", preparedSignature: slot.preparedSignature, preparedRaw: slot.preparedRaw };
   }
   if (slot.broadcastStartedAt) {
+    return { kind: "refuse", status: slot.status, reason: "parked" };
+  }
+  if (slot.activationPreparedSignature) {
+    return {
+      kind: "recover-activation",
+      activationSignature: slot.activationPreparedSignature,
+      activationRaw: slot.activationPreparedRaw,
+    };
+  }
+  if (slot.activationStartedAt) {
+    // Activation leg began with no persisted identity: nothing can be resent
+    // and a new activation envelope is forbidden.
+    return { kind: "refuse", status: slot.status, reason: "parked" };
+  }
+  if (slot.sendProtocol !== CURRENT_SEND_PROTOCOL) {
+    // N11: pre-upgrade ambiguous slot (or a protocol newer than this code).
     return { kind: "refuse", status: slot.status, reason: "parked" };
   }
   return { kind: "fresh" };
@@ -159,7 +191,17 @@ export class RelayerIdempotencyService {
     if (!existing) {
       try {
         await this.prisma.relayerBroadcast.create({
-          data: { pid, nonce, chain, entryPoint, txBytesHash, status: "claimed" },
+          data: {
+            pid,
+            nonce,
+            chain,
+            entryPoint,
+            txBytesHash,
+            status: "claimed",
+            // N11: new atomic slot creation stamps the protocol; only rows
+            // created here are ever considered fresh by planSlotSend.
+            sendProtocol: CURRENT_SEND_PROTOCOL,
+          },
         });
       } catch (err) {
         // Concurrent identical claims both passed the check: the unique index
@@ -220,6 +262,10 @@ export class RelayerIdempotencyService {
       broadcastStartedAt: row.broadcastStartedAt ?? null,
       sendLeaseToken: row.sendLeaseToken ?? null,
       sendLeaseUntil: row.sendLeaseUntil ?? null,
+      sendProtocol: row.sendProtocol ?? null,
+      activationStartedAt: row.activationStartedAt ?? null,
+      activationPreparedSignature: row.activationPreparedSignature ?? null,
+      activationPreparedRaw: row.activationPreparedRaw ?? null,
     };
   }
 
@@ -362,6 +408,83 @@ export class RelayerIdempotencyService {
       data: {
         preparedSignature,
         preparedRaw,
+        sendLeaseUntil: new Date(now.getTime() + leaseMs),
+      },
+    });
+    return updated.count > 0;
+  }
+
+  /**
+   * N10: enter the Solana first-action fallback activation leg. Owner-fenced
+   * CAS before signing/broadcast; the marker is never cleared, so a takeover
+   * cannot see the slot as fresh while the activation leg is in flight.
+   */
+  async markActivationStarted(
+    pid: string,
+    nonce: string,
+    chain: string,
+    entryPoint: SponsoredEntryPoint,
+    ownerToken: string,
+    now: Date = new Date(),
+    leaseMs: number = SEND_LEASE_TTL_MS,
+  ): Promise<boolean> {
+    const updated = await this.prisma.relayerBroadcast.updateMany({
+      where: {
+        pid,
+        nonce,
+        chain,
+        entryPoint,
+        sendLeaseToken: ownerToken,
+        sendProtocol: CURRENT_SEND_PROTOCOL,
+        signature: null,
+        status: { in: ["claimed", "rebroadcast"] },
+        preparedSignature: null,
+        broadcastStartedAt: null,
+        activationStartedAt: null,
+        activationPreparedSignature: null,
+      },
+      data: {
+        activationStartedAt: now,
+        sendLeaseUntil: new Date(now.getTime() + leaseMs),
+      },
+    });
+    return updated.count > 0;
+  }
+
+  /**
+   * N10: persist the exact signed activation envelope identity BEFORE its
+   * first network send. Owner-token fenced, write-once, distinct from the
+   * spend identity (`prepared*`) so it is never treated as funding provenance.
+   */
+  async recordActivationPrepared(
+    pid: string,
+    nonce: string,
+    chain: string,
+    entryPoint: SponsoredEntryPoint,
+    ownerToken: string,
+    activationSignature: string,
+    activationRaw: string | null,
+    now: Date = new Date(),
+    leaseMs: number = SEND_LEASE_TTL_MS,
+  ): Promise<boolean> {
+    const updated = await this.prisma.relayerBroadcast.updateMany({
+      where: {
+        pid,
+        nonce,
+        chain,
+        entryPoint,
+        sendLeaseToken: ownerToken,
+        sendProtocol: CURRENT_SEND_PROTOCOL,
+        signature: null,
+        status: { in: ["claimed", "rebroadcast"] },
+        preparedSignature: null,
+        broadcastStartedAt: null,
+        activationStartedAt: { not: null },
+        activationPreparedSignature: null,
+      },
+      data: {
+        activationPreparedSignature: activationSignature,
+        activationPreparedRaw: activationRaw,
         sendLeaseUntil: new Date(now.getTime() + leaseMs),
       },
     });

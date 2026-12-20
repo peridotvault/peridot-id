@@ -1767,6 +1767,13 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
           ownerToken,
         );
       }
+      if (plan.kind === "recover-activation") {
+        // N10/N11: an EVM slot never carries an activation leg; never sign a
+        // fresh envelope over unknown state.
+        throw new ServiceUnavailableException(
+          "Execute slot is in an unresolved activation state — check the wallet status before retrying",
+        );
+      }
       const out = await this.idempotency.broadcastWithResolveThenAct({
         pid,
         nonce: slotNonce,

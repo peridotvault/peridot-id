@@ -58,7 +58,13 @@ const adapterMock = {
   sponsoredActivatePlusWithdrawSolV4: jest.fn(async () => "sig-first-action") as jest.Mock,
   sponsoredActivatePlusWithdrawTokenV4: jest.fn(async () => "sig-first-action-token") as jest.Mock,
   sponsoredActivatePlusExecuteV4: jest.fn(async () => "sig-first-action-exec") as jest.Mock,
-  activateV4: jest.fn(async () => "sig-activate") as jest.Mock,
+  activateV4: jest.fn(async (...args: unknown[]) => {
+    const hooks = args[9] as
+      | { beforeSend?: (p: { signature: string; raw: string }) => Promise<void> }
+      | undefined;
+    await hooks?.beforeSend?.({ signature: "sig-activate", raw: "cmF3LWFjdGl2YXRl" });
+    return "sig-activate";
+  }) as jest.Mock,
   sponsoredWithdrawSolV4: jest.fn(async () => "sig-spend-sol") as jest.Mock,
   sponsoredWithdrawTokenV4: jest.fn(async () => "sig-spend-token") as jest.Mock,
   sponsoredExecuteV4: jest.fn(async () => "sig-spend-exec") as jest.Mock,
@@ -1331,6 +1337,9 @@ describe("SponsoredWithdrawService hardening round 4 (N7 restart, N8 lease)", ()
       new Error("TxTooLarge: composite exceeds packet ceiling"),
     );
     adapterMock.sponsoredWithdrawSolV4.mockRejectedValue(new Error("interrupted-before-spend"));
+    (adapterMock.parseTransaction as jest.Mock).mockImplementation(async (sig: string) =>
+      sig === "sig-activate" ? { signature: "sig-activate", err: null, fee: 5000 } : { signature: sig, fee: 5000 },
+    );
     const { service, gate, security } = setup();
     const state = installStatefulGate(gate);
     useRealIdempotency(service, security);
@@ -1681,5 +1690,363 @@ describe("SponsoredWithdrawService hardening round 4 (N7 restart, N8 lease)", ()
     expect(err).toBeInstanceOf(ServiceUnavailableException);
     expect(adapterMock.getHistory).not.toHaveBeenCalled();
     expect(state.chainTxHash).toBeNull();
+  });
+
+  function resetFirstActionAdapter() {
+    adapterMock.isActivated.mockResolvedValue(false);
+    adapterMock.getNonce.mockResolvedValue(0n);
+    adapterMock.getNonceOf.mockResolvedValue(0n);
+    (adapterMock.sponsoredActivatePlusWithdrawSolV4 as jest.Mock).mockReset();
+    (adapterMock.sponsoredActivatePlusWithdrawSolV4 as jest.Mock).mockRejectedValue(
+      new Error("TxTooLarge: composite exceeds packet ceiling"),
+    );
+    (adapterMock.activateV4 as jest.Mock).mockImplementation(async (...args: unknown[]) => {
+      const hooks = args[9] as
+        | { beforeSend?: (p: { signature: string; raw: string }) => Promise<void> }
+        | undefined;
+      await hooks?.beforeSend?.({ signature: "sig-activate", raw: "cmF3LWFjdGl2YXRl" });
+      return "sig-activate";
+    });
+    (adapterMock.parseTransaction as jest.Mock).mockImplementation(async (sig: string) => ({
+      signature: sig,
+      err: null,
+      fee: 5000,
+    }));
+    adapterMock.waitForConfirmation.mockResolvedValue("confirmed");
+    (adapterMock.sponsoredWithdrawSolV4 as jest.Mock).mockResolvedValue("sig-spend-sol");
+  }
+
+  it("N10: old owner resuming before activation construction cannot broadcast after takeover", async () => {
+    resetFirstActionAdapter();
+    (adapterMock.sponsoredWithdrawSolV4 as jest.Mock).mockResolvedValue("sig-spend-B");
+    const { service, gate, security } = setup();
+    installStatefulGate(gate);
+    const relayerPrisma = useRealIdempotency(service, security);
+    const realIdem = (service as unknown as { idempotency: RelayerIdempotencyService }).idempotency;
+    const realMark = realIdem.markActivationStarted.bind(realIdem);
+    let releaseA!: () => void;
+    const paused = new Promise<void>((r) => {
+      releaseA = r;
+    });
+    let firstMark = true;
+    jest.spyOn(realIdem, "markActivationStarted").mockImplementation(async (...args) => {
+      if (firstMark) {
+        firstMark = false;
+        await paused;
+      }
+      return realMark(...args);
+    });
+    const a = service.withdraw(IDENTITY_ID, firstActionDto).then(
+      (v) => ({ ok: true as const, v }),
+      (e: unknown) => ({ ok: false as const, e }),
+    );
+    const row = await waitForRow(relayerPrisma);
+    for (let i = 0; i < 200 && !(row.broadcastStartedAt === null && row.sendLeaseToken !== null); i++) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    // A's lease expires while it is suspended before entering the activation leg.
+    row.sendLeaseToken = "dead-owner";
+    row.sendLeaseUntil = new Date(Date.now() - 1000);
+    const b = await service.withdraw(IDENTITY_ID, firstActionDto);
+    expect(b.signature).toBe("sig-spend-B");
+    expect(adapterMock.activateV4).toHaveBeenCalledTimes(1);
+    releaseA();
+    const aOut = await a;
+    expect(aOut.ok).toBe(false);
+    expect((aOut as { ok: false; e: unknown }).e).toBeInstanceOf(ServiceUnavailableException);
+    expect(adapterMock.activateV4).toHaveBeenCalledTimes(1);
+    expect(adapterMock.sponsoredWithdrawSolV4).toHaveBeenCalledTimes(1);
+    expect(row.activationPreparedSignature).toBe("sig-activate");
+    expect(row.preparedSignature).toBeNull();
+  });
+
+  it("N10: takeover while activation is being constructed parks and blocks the old owner's send", async () => {
+    resetFirstActionAdapter();
+    const { service, gate, security } = setup();
+    installStatefulGate(gate);
+    const relayerPrisma = useRealIdempotency(service, security);
+    let releaseConstruction!: () => void;
+    const construction = new Promise<void>((r) => {
+      releaseConstruction = r;
+    });
+    let activationSendAttempted = false;
+    (adapterMock.activateV4 as jest.Mock).mockImplementation(async (...args: unknown[]) => {
+      const hooks = args[9] as
+        | { beforeSend?: (p: { signature: string; raw: string }) => Promise<void> }
+        | undefined;
+      await construction;
+      await hooks?.beforeSend?.({ signature: "sig-activate", raw: "cmF3LWFjdGl2YXRl" });
+      activationSendAttempted = true;
+      return "sig-activate";
+    });
+    const a = service.withdraw(IDENTITY_ID, firstActionDto).then(
+      (v) => ({ ok: true as const, v }),
+      (e: unknown) => ({ ok: false as const, e }),
+    );
+    const row = await waitForRow(relayerPrisma);
+    for (let i = 0; i < 200 && !row.activationStartedAt; i++) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    expect(row.activationStartedAt).not.toBeNull();
+    expect(row.activationPreparedSignature).toBeNull();
+    row.sendLeaseToken = "dead-owner";
+    row.sendLeaseUntil = new Date(Date.now() - 1000);
+    const bErr = await service.withdraw(IDENTITY_ID, firstActionDto).catch((e: unknown) => e);
+    expect(bErr).toBeInstanceOf(ServiceUnavailableException);
+    expect(row.status).toBe("parked-unreconciled");
+    expect(adapterMock.activateV4).toHaveBeenCalledTimes(1);
+    expect(adapterMock.sponsoredWithdrawSolV4).not.toHaveBeenCalled();
+    releaseConstruction();
+    const aOut = await a;
+    expect(aOut.ok).toBe(false);
+    expect((aOut as { ok: false; e: unknown }).e).toBeInstanceOf(ServiceUnavailableException);
+    expect(activationSendAttempted).toBe(false);
+    expect(row.activationPreparedSignature).toBeNull();
+  });
+
+  it("N10: live activation RPC beyond TTL keeps lease exclusivity and no competing activation", async () => {
+    jest.useFakeTimers();
+    try {
+      jest.setSystemTime(new Date("2026-12-20T12:00:00Z"));
+      resetFirstActionAdapter();
+      const { service, gate, security } = setup();
+      installStatefulGate(gate);
+      const relayerPrisma = useRealIdempotency(service, security);
+      let releaseActivation!: (sig: string) => void;
+      const pending = new Promise<string>((r) => {
+        releaseActivation = r;
+      });
+      (adapterMock.activateV4 as jest.Mock).mockImplementation(async (...args: unknown[]) => {
+        const hooks = args[9] as
+          | { beforeSend?: (p: { signature: string; raw: string }) => Promise<void> }
+          | undefined;
+        await hooks?.beforeSend?.({ signature: "sig-activate", raw: "cmF3LWFjdGl2YXRl" });
+        return pending;
+      });
+      const a = service.withdraw(IDENTITY_ID, firstActionDto).then(
+        (v) => ({ ok: true as const, v }),
+        (e: unknown) => ({ ok: false as const, e }),
+      );
+      let row = [...relayerPrisma.rows.values()][0];
+      for (let i = 0; i < 500 && !row?.activationPreparedSignature; i++) {
+        await Promise.resolve();
+        row = [...relayerPrisma.rows.values()][0];
+      }
+      expect(row.activationPreparedSignature).toBe("sig-activate");
+      await jest.advanceTimersByTimeAsync(125_000);
+      const bErr = await service.withdraw(IDENTITY_ID, firstActionDto).catch((e: unknown) => e);
+      expect(bErr).toBeInstanceOf(ServiceUnavailableException);
+      expect(adapterMock.activateV4).toHaveBeenCalledTimes(1);
+      expect(row.sendLeaseToken).not.toBeNull();
+      releaseActivation("sig-activate");
+      const aOut = await a;
+      expect(aOut.ok).toBe(true);
+      if (aOut.ok) expect(aOut.v.signature).toBe("sig-spend-sol");
+      expect(adapterMock.activateV4).toHaveBeenCalledTimes(1);
+      expect(adapterMock.sponsoredWithdrawSolV4).toHaveBeenCalledTimes(1);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("N10: restart after ambiguous activation recovers identical bytes and never treats activation as deposit", async () => {
+    resetFirstActionAdapter();
+    (adapterMock.activateV4 as jest.Mock).mockImplementationOnce(async (...args: unknown[]) => {
+      const hooks = args[9] as
+        | { beforeSend?: (p: { signature: string; raw: string }) => Promise<void> }
+        | undefined;
+      await hooks?.beforeSend?.({ signature: "sig-activate", raw: "cmF3LWFjdGl2YXRl" });
+      throw new Error("rpc timeout after submit");
+    });
+    const { service, gate, security } = setup();
+    installStatefulGate(gate);
+    const relayerPrisma = useRealIdempotency(service, security);
+    await expect(service.withdraw(IDENTITY_ID, firstActionDto)).rejects.toThrow("rpc timeout after submit");
+    const row = [...relayerPrisma.rows.values()][0];
+    expect(row.activationPreparedSignature).toBe("sig-activate");
+    expect(row.activationPreparedRaw).toBe("cmF3LWFjdGl2YXRl");
+    expect(row.preparedSignature).toBeNull();
+    expect(row.signature).toBeNull();
+    expect(gate.markBroadcast).not.toHaveBeenCalled();
+    (adapterMock.parseTransaction as jest.Mock).mockImplementation(async (sig: string) =>
+      sig === "sig-activate" ? null : { signature: sig, err: null, fee: 5000 },
+    );
+    (adapterMock.sendRawTransaction as jest.Mock).mockResolvedValue("sig-activate");
+    (adapterMock.sponsoredWithdrawSolV4 as jest.Mock).mockResolvedValue("sig-spend-after");
+    const retry = await service.withdraw(IDENTITY_ID, firstActionDto);
+    expect(retry.signature).toBe("sig-spend-after");
+    expect(adapterMock.activateV4).toHaveBeenCalledTimes(1);
+    expect(adapterMock.sendRawTransaction).toHaveBeenCalledWith("cmF3LWFjdGl2YXRl");
+    expect(adapterMock.sponsoredWithdrawSolV4).toHaveBeenCalledTimes(1);
+    expect(gate.markBroadcast).toHaveBeenCalledWith(
+      expect.objectContaining({ chainTxHash: "sig-spend-after", signedOperationRef: "solana:sig-spend-after" }),
+    );
+    expect(gate.markBroadcast).not.toHaveBeenCalledWith(
+      expect.objectContaining({ chainTxHash: "sig-activate" }),
+    );
+  });
+
+  it("N10: ambiguous activation outcome parks without a second activation envelope", async () => {
+    resetFirstActionAdapter();
+    (adapterMock.activateV4 as jest.Mock).mockImplementationOnce(async (...args: unknown[]) => {
+      const hooks = args[9] as
+        | { beforeSend?: (p: { signature: string; raw: string }) => Promise<void> }
+        | undefined;
+      await hooks?.beforeSend?.({ signature: "sig-activate", raw: "cmF3LWFjdGl2YXRl" });
+      throw new Error("rpc timeout after submit");
+    });
+    const { service, gate, security } = setup();
+    installStatefulGate(gate);
+    const relayerPrisma = useRealIdempotency(service, security);
+    await expect(service.withdraw(IDENTITY_ID, firstActionDto)).rejects.toThrow("rpc timeout after submit");
+    const row = [...relayerPrisma.rows.values()][0];
+    (adapterMock.parseTransaction as jest.Mock).mockRejectedValue(new Error("rpc down"));
+    const err = await service.withdraw(IDENTITY_ID, firstActionDto).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ServiceUnavailableException);
+    expect(row.status).toBe("parked-unreconciled");
+    expect(adapterMock.activateV4).toHaveBeenCalledTimes(1);
+    expect(adapterMock.sponsoredWithdrawSolV4).not.toHaveBeenCalled();
+    expect(relayerPrisma.rows.size).toBe(1);
+  });
+
+  it("N10: spend is not attempted until activation is proven landed", async () => {
+    resetFirstActionAdapter();
+    (adapterMock.waitForConfirmation as unknown as jest.Mock).mockResolvedValueOnce("pending");
+    const { service, gate, security } = setup();
+    installStatefulGate(gate);
+    const relayerPrisma = useRealIdempotency(service, security);
+    await expect(service.withdraw(IDENTITY_ID, firstActionDto)).rejects.toThrow("Activation is still confirming");
+    const row = [...relayerPrisma.rows.values()][0];
+    expect(row.activationPreparedSignature).toBe("sig-activate");
+    expect(adapterMock.sponsoredWithdrawSolV4).not.toHaveBeenCalled();
+    // Retry: exact activation signature now observed landed -> spend proceeds.
+    const retry = await service.withdraw(IDENTITY_ID, firstActionDto);
+    expect(retry.signature).toBe("sig-spend-sol");
+    expect(adapterMock.activateV4).toHaveBeenCalledTimes(1);
+    expect(adapterMock.sponsoredWithdrawSolV4).toHaveBeenCalledTimes(1);
+  });
+
+  it("N10: normal fallback persists the activation identity before send, then spends; activation is not deposit provenance", async () => {
+    resetFirstActionAdapter();
+    const { service, gate, security } = setup();
+    installStatefulGate(gate);
+    const relayerPrisma = useRealIdempotency(service, security);
+    let persistedBeforeSend = false;
+    (adapterMock.activateV4 as jest.Mock).mockImplementation(async (...args: unknown[]) => {
+      const hooks = args[9] as
+        | { beforeSend?: (p: { signature: string; raw: string }) => Promise<void> }
+        | undefined;
+      await hooks?.beforeSend?.({ signature: "sig-activate", raw: "cmF3LWFjdGl2YXRl" });
+      persistedBeforeSend = [...relayerPrisma.rows.values()][0]?.activationPreparedSignature === "sig-activate";
+      return "sig-activate";
+    });
+    (adapterMock.sponsoredWithdrawSolV4 as jest.Mock).mockResolvedValue("sig-spend-sol");
+    const res = await service.withdraw(IDENTITY_ID, firstActionDto);
+    expect(res.signature).toBe("sig-spend-sol");
+    expect(res.activation).toEqual({ mode: "svm-fallback-2step" });
+    expect(persistedBeforeSend).toBe(true);
+    const row = [...relayerPrisma.rows.values()][0];
+    expect(row.activationPreparedSignature).toBe("sig-activate");
+    expect(row.preparedSignature).toBeNull();
+    expect(row.signature).toBe("sig-spend-sol");
+    expect(gate.markBroadcast).toHaveBeenCalledWith(
+      expect.objectContaining({ chainTxHash: "sig-spend-sol", signedOperationRef: "solana:sig-spend-sol" }),
+    );
+    expect(gate.markBroadcast).not.toHaveBeenCalledWith(
+      expect.objectContaining({ chainTxHash: "sig-activate" }),
+    );
+  });
+
+  it("N11: legacy pre-upgrade first-action slot after lease expiry parks with no activation or spend", async () => {
+    resetFirstActionAdapter();
+    const { service, gate, security } = setup();
+    installStatefulGate(gate);
+    const relayerPrisma = useRealIdempotency(service, security);
+    (adapterMock.sponsoredActivatePlusWithdrawSolV4 as jest.Mock).mockRejectedValueOnce(
+      new Error("revert simulated"),
+    );
+    await expect(service.withdraw(IDENTITY_ID, firstActionDto)).rejects.toThrow("revert simulated");
+    const row = [...relayerPrisma.rows.values()][0];
+    expect(row.sendProtocol).toBe(2);
+    row.sendProtocol = null;
+    row.sendLeaseToken = "old-owner";
+    row.sendLeaseUntil = new Date(Date.now() - 1000);
+    const err = await service.withdraw(IDENTITY_ID, firstActionDto).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ServiceUnavailableException);
+    expect(row.status).toBe("parked-unreconciled");
+    expect(adapterMock.activateV4).not.toHaveBeenCalled();
+    expect(adapterMock.sponsoredActivatePlusWithdrawSolV4).toHaveBeenCalledTimes(1);
+    expect(adapterMock.sponsoredWithdrawSolV4).not.toHaveBeenCalled();
+  });
+
+  it("N10: failed activation records terminal failure without storing activation as funding identity", async () => {
+    resetFirstActionAdapter();
+    (adapterMock.waitForConfirmation as unknown as jest.Mock).mockResolvedValueOnce("failed");
+    const { service, gate, security } = setup();
+    installStatefulGate(gate);
+    const relayerPrisma = useRealIdempotency(service, security);
+    await expect(service.withdraw(IDENTITY_ID, firstActionDto)).rejects.toThrow(
+      "Activation transaction failed on chain",
+    );
+    const row = [...relayerPrisma.rows.values()][0];
+    expect(row.status).toBe("failed");
+    expect(row.signature).toBeNull();
+    expect(row.preparedSignature).toBeNull();
+    expect(row.activationPreparedSignature).toBe("sig-activate");
+    const err = await service.withdraw(IDENTITY_ID, firstActionDto).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ServiceUnavailableException);
+    expect(adapterMock.activateV4).toHaveBeenCalledTimes(1);
+    expect(adapterMock.sponsoredWithdrawSolV4).not.toHaveBeenCalled();
+    expect(gate.markBroadcast).not.toHaveBeenCalled();
+  });
+
+  it("N11: legacy pre-upgrade slot after lease expiry parks with no new envelope", async () => {
+    const { service, security } = setup();
+    const relayerPrisma = useRealIdempotency(service, security);
+    (adapterMock.sponsoredWithdrawSolV4 as jest.Mock).mockRejectedValueOnce(new Error("revert simulated"));
+    await expect(service.withdraw(IDENTITY_ID, base)).rejects.toThrow("revert simulated");
+    const row = [...relayerPrisma.rows.values()][0];
+    expect(row.sendProtocol).toBe(2);
+    expect(row.preparedSignature).toBeNull();
+    // Migration-shaped pre-upgrade row: sendProtocol NULL, expired lease.
+    row.sendProtocol = null;
+    row.sendLeaseToken = "old-owner";
+    row.sendLeaseUntil = new Date(Date.now() - 1000);
+    const fresh = jest.fn(async () => "sig-new-envelope");
+    (adapterMock.sponsoredWithdrawSolV4 as jest.Mock).mockImplementation(fresh);
+    const err = await service.withdraw(IDENTITY_ID, base).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ServiceUnavailableException);
+    expect(fresh).not.toHaveBeenCalled();
+    expect(row.status).toBe("parked-unreconciled");
+    expect(row.signature).toBeNull();
+  });
+
+  it("N11: legacy slot with an exact persisted prepared identity still recovers identically", async () => {
+    const { service, security } = setup();
+    const relayerPrisma = useRealIdempotency(service, security);
+    const sender = jest.fn(async (...args: unknown[]) => {
+      const hooks = args[args.length - 1] as {
+        beforeSend?: (p: { signature: string; raw: string }) => Promise<void>;
+      };
+      await hooks?.beforeSend?.({ signature: "sig-legacy-prep", raw: "cmF3" });
+      throw new Error("revert simulated");
+    });
+    (adapterMock.sponsoredWithdrawSolV4 as jest.Mock).mockImplementationOnce(sender);
+    await expect(service.withdraw(IDENTITY_ID, base)).rejects.toThrow("revert simulated");
+    const row = [...relayerPrisma.rows.values()][0];
+    expect(row.preparedSignature).toBe("sig-legacy-prep");
+    row.sendProtocol = null;
+    row.sendLeaseToken = "old-owner";
+    row.sendLeaseUntil = new Date(Date.now() - 1000);
+    (adapterMock.parseTransaction as jest.Mock).mockImplementation(async (sig: string) =>
+      sig === "sig-legacy-prep" ? { signature: "sig-legacy-prep", err: null, fee: 5000 } : null,
+    );
+    const res = await service.withdraw(IDENTITY_ID, base);
+    expect(res.signature).toBe("sig-legacy-prep");
+    expect(res.status).toBe("confirmed");
+    expect(sender).toHaveBeenCalledTimes(1);
+    expect(adapterMock.sponsoredWithdrawSolV4).toHaveBeenCalledTimes(1);
+    expect(row.status).toBe("resolved-landed");
   });
 });

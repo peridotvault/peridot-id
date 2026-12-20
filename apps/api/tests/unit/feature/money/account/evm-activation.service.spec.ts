@@ -1741,4 +1741,76 @@ describe("EVM agent-payment hardening round 3 (N2 operation binding)", () => {
     expect(sender).toHaveBeenCalledTimes(1);
     expect(row.signature).toBe("0xprepared");
   });
+
+  it("N11: pre-upgrade legacy slot after lease expiry parks without a new signed envelope", async () => {
+    code = "0x6080604052";
+    balance = "0x" + (10n ** 18n).toString(16);
+    const { service, prisma, gate, security } = setup("0x" + "11".repeat(32));
+    (prisma.agentPaymentIntent.findFirst as jest.Mock).mockResolvedValue(intent());
+    installStatefulGate(gate);
+    (service as unknown as { estimateTxGas: jest.Mock }).estimateTxGas = jest.fn(async () => 100_000n);
+    const relayerPrisma = useRealIdempotency(service, security);
+    const failing = jest.fn(async () => {
+      throw new Error("execution reverted");
+    });
+    (service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx = failing;
+    const dto = executeDto();
+    await expect(service.execute({ pid: IDENTITY_ID }, "97", dto)).rejects.toThrow("execution reverted");
+    const row = [...relayerPrisma.rows.values()][0];
+    expect(row).toBeDefined();
+    expect(row.sendProtocol).toBe(2);
+    expect(row.preparedSignature).toBeNull();
+    // Migration-shaped pre-upgrade legacy row: sendProtocol NULL, expired lease.
+    row.sendProtocol = null;
+    row.sendLeaseToken = "old-owner";
+    row.sendLeaseUntil = new Date(Date.now() - 1000);
+    row.status = "claimed";
+    row.signature = null;
+    row.broadcastStartedAt = null;
+    const sender = jest.fn(async () => ({
+      hash: "0xnew",
+      from: "0xrelayer",
+      costWei: "100000000000000",
+      l1FeeWei: "0",
+    }));
+    (service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx = sender;
+    const err = await service.execute({ pid: IDENTITY_ID }, "97", dto).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ServiceUnavailableException);
+    expect(sender).not.toHaveBeenCalled();
+    expect(failing).toHaveBeenCalledTimes(1);
+    expect(row.status).toBe("parked-unreconciled");
+    expect(row.signature).toBeNull();
+  });
+
+  it("N11: legacy slot with exact persisted prepared identity still recovers without a new envelope", async () => {
+    code = "0x6080604052";
+    balance = "0x" + (10n ** 18n).toString(16);
+    const { service, prisma, gate, security } = setup("0x" + "11".repeat(32));
+    (prisma.agentPaymentIntent.findFirst as jest.Mock).mockResolvedValue(intent());
+    installStatefulGate(gate);
+    (service as unknown as { estimateTxGas: jest.Mock }).estimateTxGas = jest.fn(async () => 100_000n);
+    const relayerPrisma = useRealIdempotency(service, security);
+    const sender = jest.fn(async (...args: unknown[]) => {
+      const onSigned = args[4] as ((p: { signature: string; raw: string }) => Promise<void>) | undefined;
+      await onSigned?.({ signature: "0xlegacy-prepared", raw: "0xlegacy-raw" });
+      throw new Error("execution reverted");
+    });
+    (service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx = sender;
+    const dto = executeDto();
+    await expect(service.execute({ pid: IDENTITY_ID }, "97", dto)).rejects.toThrow("execution reverted");
+    const row = [...relayerPrisma.rows.values()][0];
+    expect(row.preparedSignature).toBe("0xlegacy-prepared");
+    row.sendProtocol = null;
+    row.sendLeaseToken = "old-owner";
+    row.sendLeaseUntil = new Date(Date.now() - 1000);
+    row.status = "claimed";
+    row.signature = null;
+    row.broadcastStartedAt = null;
+    const status = jest.fn(async () => "landed" as const);
+    (service as unknown as { preparedExecuteStatus: unknown }).preparedExecuteStatus = status;
+    const res = await service.execute({ pid: IDENTITY_ID }, "97", dto);
+    expect(res.txHash).toBe("0xlegacy-prepared");
+    expect(sender).toHaveBeenCalledTimes(1);
+    expect(status).toHaveBeenCalledWith("97", "0xlegacy-prepared");
+  });
 });
