@@ -1,24 +1,39 @@
 // MCP client consent (apps/docs/insight.mdx). The MCP client sent
 // the browser to `/oauth/authorize`, which parked a pending request and sent it
 // here. Nothing is granted until this page says so — and the page shows the real
-// client name, the requested scopes and which accounts are handed over.
+// client name, the signed-in PID, the stack environment, the requested scopes
+// and which accounts are handed over.
 import { useCallback, useEffect, useState } from "react";
 import type { McpConsentView } from "@peridotvault/pid-types";
 import { usePeridot } from "../../shared/app/AppContext";
+import { clearConsentLink, consentRequestOf } from "../../shared/app/consentResume";
 import { UIButton } from "../../shared/components/ui/UIButton";
 import { ConsentShell } from "../../feat/auth/components/ConsentShell";
 
-/** What a scope lets the client do, in the user's words. */
+/** What a scope lets the client do, in the user's words (matches MCP tools). */
 const SCOPE_LABEL: Record<string, string> = {
-  "wallet:read": "Read your balances and activity",
-  "payments:read": "Read the payment requests it prepares",
+  "wallet:read": "Read your PID, display name, linked provider names and Asset Classification research",
+  "payments:read": "Read the payment requests and receipts it created for you",
   "payments:request": "Request payments for your review in PeridotID",
-  "rebalance:write": "Read and update your rebalance plan preferences",
-  "risk:write": "Read and update your risk profile",
+  "rebalance:write": "Update your saved rebalance plan preferences",
+  "risk:write": "Update your saved risk profile level",
 };
 
-/** Route-private: the request id rides the URL, never the grant itself. */
-const requestId = (): string | null => new URLSearchParams(window.location.search).get("request");
+function statusOf(value: unknown): number | null {
+  if (!value || typeof value !== "object") return null;
+  const code = (value as { statusCode?: unknown }).statusCode;
+  return typeof code === "number" ? code : null;
+}
+
+function failureMessage(status: number | null): string {
+  if (status === 409) {
+    return "This consent screen was opened under a different account. Sign in as the account it belongs to and review the request again.";
+  }
+  if (status === 403 || status === 404) {
+    return "This authorization request is no longer valid for the signed-in account. Start again from the app.";
+  }
+  return "Could not complete the authorization. Start again from the app.";
+}
 
 export function Consent() {
   const { peridot } = usePeridot();
@@ -27,39 +42,89 @@ export function Consent() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    const id = requestId();
+  const loadView = useCallback(async () => {
+    const id = consentRequestOf(window.location.pathname, window.location.search);
     if (!id) {
-      setError("This link is missing its authorization request.");
+      clearConsentLink();
+      setView(null);
+      setError("This link is missing or has an invalid authorization request.");
       return;
     }
-    void (async () => {
+    setError(null);
+    try {
       const res = await peridot.agent.consentRequest(id);
       if (Array.isArray(res) || !("clientName" in res)) {
-        setError("This authorization request is no longer valid.");
+        clearConsentLink();
+        setView(null);
+        setError(
+          statusOf(res) === 403
+            ? failureMessage(403)
+            : "This authorization request is no longer valid.",
+        );
+        return;
+      }
+      if (!(Date.parse(res.expiresAt) > Date.now())) {
+        clearConsentLink();
+        setView(null);
+        setError("This authorization request has expired.");
         return;
       }
       setView(res);
       // Payment source defaults to all of the user's EVM accounts; unselecting
       // is the narrowing action, and the grant stores exactly what was shown.
       setSelected(res.accounts.map((a) => a.id));
-    })();
+    } catch {
+      setView(null);
+      setError("Could not load this authorization request. Check your connection and try again.");
+    }
   }, [peridot]);
+
+  useEffect(() => {
+    void loadView();
+  }, [loadView]);
+
+  // Expiry while the page sits open: drop the pending link and require restart.
+  useEffect(() => {
+    if (!view) return;
+    const remaining = Date.parse(view.expiresAt) - Date.now();
+    if (!(remaining > 0)) {
+      clearConsentLink();
+      setView(null);
+      setError("This authorization request has expired.");
+      return;
+    }
+    const timer = setTimeout(() => {
+      clearConsentLink();
+      setView(null);
+      setError("This authorization request has expired.");
+    }, Math.min(remaining, 2 ** 31 - 1));
+    return () => clearTimeout(timer);
+  }, [view]);
 
   const decide = useCallback(
     async (decision: "approve" | "deny") => {
-      const id = requestId();
+      const id = consentRequestOf(window.location.pathname, window.location.search);
       if (!id) return;
       setBusy(true);
       setError(null);
-      const res = await peridot.agent.consent(id, decision, decision === "approve" ? selected : undefined);
-      if ("redirectTo" in res) {
-        // Back to the client with the code (or `error=access_denied`).
-        window.location.replace(res.redirectTo);
-        return;
+      try {
+        const res = await peridot.agent.consent(id, decision, decision === "approve" ? selected : undefined);
+        if ("redirectTo" in res) {
+          clearConsentLink();
+          // Back to the client with the code (or `error=access_denied`).
+          window.location.replace(res.redirectTo);
+          return;
+        }
+        // Owner switch / expired / consumed / owner-binding conflict: never
+        // retry under the switched account; require a fresh view.
+        clearConsentLink();
+        setView(null);
+        setError(failureMessage(statusOf(res)));
+        setBusy(false);
+      } catch {
+        setBusy(false);
+        setError("Could not complete the authorization. Check your connection and start again from the app.");
       }
-      setBusy(false);
-      setError("Could not complete the authorization. Start again from the app.");
     },
     [peridot, selected],
   );
@@ -67,14 +132,27 @@ export function Consent() {
   const toggle = (id: string) =>
     setSelected((current) => (current.includes(id) ? current.filter((x) => x !== id) : [...current, id]));
 
+  const hasRequest = consentRequestOf(window.location.pathname, window.location.search) !== null;
+
   return (
-    <ConsentShell>
+    <ConsentShell pid={view?.pid ?? null}>
       <h1 className="self-start text-left text-xl font-semibold text-foreground">
         {view ? `Connect ${view.clientName}` : "Authorize app"}
       </h1>
       {!view && !error && <p role="status" className="text-xs text-muted-foreground">Loading the request…</p>}
       {view && (
         <>
+          <div className="flex flex-col gap-1 rounded-md border border-border bg-card/60 p-3 text-xs text-muted-foreground">
+            <span>
+              Signed in as <span className="font-medium text-foreground">{view.pid}</span>
+            </span>
+            <span>
+              Environment:{" "}
+              <span className="font-medium text-foreground">
+                {view.environment === "testnet" ? "Testnet (test money)" : "Mainnet (real money)"}
+              </span>
+            </span>
+          </div>
           <p className="text-sm text-muted-foreground">
             <span className="text-foreground">{view.clientName}</span> wants to use your PeridotID identity over MCP.
             It never gets your keys and cannot sign for you.
@@ -116,6 +194,9 @@ export function Consent() {
         <p role="alert" className="text-sm text-danger">
           {error}
         </p>
+      )}
+      {!view && error && hasRequest && (
+        <UIButton title="Review again" variant="outline" onPress={() => void loadView()} />
       )}
     </ConsentShell>
   );

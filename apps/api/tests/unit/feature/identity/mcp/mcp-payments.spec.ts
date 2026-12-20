@@ -39,7 +39,7 @@ function setup(overrides: { payments?: Record<string, jest.Mock> } = {}) {
       status: "pending_approval",
       version: 2,
       expiresAt: "2026-12-20T12:10:00.000Z",
-      approvalUrl: "https://peridot.id/agent/payments/pay-1",
+      approvalUrl: "https://peridot.id/agent/payments/pay-1?env=mainnet",
       provider: "mock",
       providerVersion: "1.0.0",
       privacyMode: "basic",
@@ -106,7 +106,7 @@ describe("MCP agent payment tools", () => {
       expiresInSeconds: 600,
     });
     const body = JSON.parse(toolText(out));
-    expect(body.approvalUrl).toBe("https://peridot.id/agent/payments/pay-1");
+    expect(body.approvalUrl).toBe("https://peridot.id/agent/payments/pay-1?env=mainnet");
     expect(JSON.stringify(body)).not.toMatch(/privateKey|signature|access_token/i);
   });
 

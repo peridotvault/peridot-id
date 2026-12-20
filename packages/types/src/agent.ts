@@ -10,6 +10,10 @@ export interface McpConsentAccount {
 
 /** What the consent screen shows. The request is consumed by one decision. */
 export interface McpConsentView {
+  /** The authenticated identity that loaded this consent; consent is bound to it. */
+  pid: string;
+  /** Stack environment this consent belongs to (mainnet has identity authority). */
+  environment: "mainnet" | "testnet";
   clientId: string;
   clientName: string;
   /** The `/mcp` URL the access token will be addressed to. */

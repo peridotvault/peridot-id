@@ -37,7 +37,7 @@ function setup() {
       status: "pending_approval",
       version: 2,
       expiresAt: new Date().toISOString(),
-      approvalUrl: "https://peridot.id/agent/payments/pay-1",
+      approvalUrl: "https://peridot.id/agent/payments/pay-1?env=mainnet",
       provider: "mock",
       providerVersion: "1.0.0",
       privacyMode: "basic",
@@ -112,11 +112,20 @@ describe("McpService", () => {
 
   it("rejects unknown arguments instead of passing them through", async () => {
     const { service } = setup();
-    const out = await service.handle(
-      rpc("tools/call", { name: "peridot.get_identity", arguments: { extra: "x" } }),
-      AUTH,
-    );
-    expect((out.body as any).result.isError).toBe(true);
+    for (const args of [
+      { extra: "x" },
+      // Object.prototype names are not schema properties: own-property
+      // membership must reject them instead of passing validation.
+      JSON.parse('{"toString":"x"}'),
+      JSON.parse('{"constructor":"x"}'),
+      JSON.parse('{"__proto__":"x"}'),
+    ]) {
+      const out = await service.handle(
+        rpc("tools/call", { name: "peridot.get_identity", arguments: args }),
+        AUTH,
+      );
+      expect((out.body as any).result.isError).toBe(true);
+    }
   });
 
   it("returns the identity with bounded lists and no email", async () => {

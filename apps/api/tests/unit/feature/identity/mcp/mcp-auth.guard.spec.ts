@@ -8,6 +8,9 @@ import { McpAuthGuard } from "../../../../../src/modules/identity/api/mcp/mcp-au
 const SECRET = "test-secret";
 const RESOURCE = "https://api.peridot.id/mcp";
 const PID = "ifal@pid";
+const CLIENTS = JSON.stringify([
+  { clientId: "claude", name: "Claude", redirectUris: ["https://claude.ai/api/mcp/auth_callback"] },
+]);
 
 function token(overrides: Record<string, unknown> = {}, options: Record<string, unknown> = {}): string {
   return sign(
@@ -17,14 +20,33 @@ function token(overrides: Record<string, unknown> = {}, options: Record<string, 
   );
 }
 
-function setup(grant: unknown = { id: "grant-1", lastUsedAt: new Date(), scopes: ["wallet:read"] }) {
+function setup(
+  grant: unknown = { id: "grant-1", lastUsedAt: new Date(), scopes: ["wallet:read"] },
+  opts: { identity?: { status: string } | null; clients?: string } = {},
+) {
+  const identity = opts.identity === undefined ? { status: "active" } : opts.identity;
   const prisma = {
     mcpOAuthGrant: {
       findFirst: jest.fn(async () => grant as any),
       updateMany: jest.fn(async () => ({ count: 1 })),
     },
+    identity: {
+      findUnique: jest.fn(async () => identity as any),
+    },
   };
-  const oauth = { resourceUrl: () => RESOURCE };
+  const clients = opts.clients ?? CLIENTS;
+  const oauth = {
+    resourceUrl: () => RESOURCE,
+    isClientEnabled: (clientId: string) => {
+      try {
+        const parsed = JSON.parse(clients) as Array<{ clientId?: string }>;
+        if (!clients.trim()) return ["claude", "chatgpt"].includes(clientId);
+        return Array.isArray(parsed) && parsed.some((c) => c.clientId === clientId);
+      } catch {
+        return false;
+      }
+    },
+  };
   const config = { getOrThrow: () => SECRET };
   const guard = new McpAuthGuard(
     config as unknown as ConfigService,
@@ -56,7 +78,7 @@ describe("McpAuthGuard", () => {
     );
   });
 
-  it("accepts a live grant and attaches the token scope", async () => {
+  it("accepts a live grant for an active identity and attaches the token scope", async () => {
     const { guard } = setup();
     const { ctx, req } = context(`Bearer ${token()}`);
     await expect(guard.canActivate(ctx)).resolves.toBe(true);
@@ -92,6 +114,43 @@ describe("McpAuthGuard", () => {
     const { guard } = setup(null);
     const { ctx } = context(`Bearer ${token()}`);
     await expect(guard.canActivate(ctx)).rejects.toMatchObject({ status: 401 });
+  });
+
+  // M1: a deleted/missing/suspended identity loses all MCP authority even when
+  // an active grant row still exists (e.g. a missed revocation or suspension).
+  for (const [label, identity] of [
+    ["deleted", { status: "deleted" }],
+    ["suspended", { status: "suspended" }],
+    ["missing", null],
+  ] as const) {
+    it(`rejects an active grant when the identity is ${label}`, async () => {
+      const { guard, prisma } = setup(undefined, { identity });
+      const { ctx } = context(`Bearer ${token()}`);
+      await expect(guard.canActivate(ctx)).rejects.toMatchObject({ status: 401 });
+      expect(prisma.identity.findUnique).toHaveBeenCalledWith({
+        where: { pid: PID },
+        select: { status: true },
+      });
+    });
+  }
+
+  // M3: removing a client from MCP_OAUTH_CLIENTS (or setting `[]`) stops its
+  // already-issued access tokens at the next request.
+  it("rejects an active grant whose client is no longer registered", async () => {
+    const { guard } = setup(undefined, { clients: "[]" });
+    const { ctx } = context(`Bearer ${token()}`);
+    await expect(guard.canActivate(ctx)).rejects.toMatchObject({ status: 401 });
+  });
+
+  it("still accepts a grant whose client remains registered", async () => {
+    const { guard } = setup(undefined, {
+      clients: JSON.stringify([
+        { clientId: "chatgpt", name: "ChatGPT", redirectUris: ["https://chatgpt.com/connector_platform_oauth_redirect"] },
+        { clientId: "claude", name: "Claude", redirectUris: ["https://claude.ai/api/mcp/auth_callback"] },
+      ]),
+    });
+    const { ctx } = context(`Bearer ${token()}`);
+    await expect(guard.canActivate(ctx)).resolves.toBe(true);
   });
 
   it("caps requests per PID", async () => {

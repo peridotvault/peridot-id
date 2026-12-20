@@ -6,12 +6,13 @@
 import { Body, Controller, Delete, Get, Post, Req, Res, UseGuards } from "@nestjs/common";
 import { Request, Response } from "express";
 import { McpAuthGuard, type McpAuth } from "./mcp-auth.guard";
+import { MainnetOnlyGuard } from "../../../../shared/mainnet-only.guard";
 import { McpService } from "../../services/mcp/mcp.service";
 
 type McpRequest = Request & { mcpAuth?: McpAuth };
 
 @Controller("mcp")
-@UseGuards(McpAuthGuard)
+@UseGuards(MainnetOnlyGuard, McpAuthGuard)
 export class McpController {
   constructor(private readonly mcp: McpService) {}
 

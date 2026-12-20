@@ -4,7 +4,7 @@ import { NestFactory } from "@nestjs/core";
 import { NestExpressApplication } from "@nestjs/platform-express";
 import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger";
 import cookieParser from "cookie-parser";
-import type { NextFunction, Request, Response } from "express";
+import { urlencoded, type NextFunction, type Request, type Response } from "express";
 import helmet from "helmet";
 import { AppModule } from "./app.module";
 import { PrismaExceptionFilter, Sanitize500Filter } from "./shared/prisma-exception.filter";
@@ -13,6 +13,37 @@ import { PrismaService } from "./shared/db/prisma.service";
 import { identityRouteForbidden, networkConsistencyError, pidNetwork } from "./shared/network";
 import { mainnetApiBase } from "./shared/app-config";
 import { identityProxy } from "./shared/identity-proxy";
+
+/**
+ * Request body parsers (bodyParser: false; Nest's automatic registration is
+ * skipped). Exported so HTTP tests exercise the real middleware chain.
+ *
+ * - JSON: 64kb cap everywhere; inbound DOKU notifies are UNSIGNED (no published
+ *   signing contract — ANT-271): never trust the body; keep raw bytes only so
+ *   the persisted event is an exact copy, then corroborate server-side before
+ *   any terminal write. The service layer enforces a tighter per-webhook byte
+ *   budget before persisting.
+ * - urlencoded: standard OAuth token requests (`application/x-www-form-urlencoded`)
+ *   are accepted ONLY on `/oauth/token`, non-extended and with the same 64kb cap
+ *   (L2). Extended off keeps nested objects out; duplicate keys become arrays and
+ *   the controller rejects them explicitly.
+ */
+export function installBodyParsers(app: NestExpressApplication): void {
+  // Token responses AND errors (401/400/413 from any parser/guard) are never
+  // cacheable; set before parsing so early middleware errors carry it too.
+  app.use("/oauth/token", (_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Pragma", "no-cache");
+    next();
+  });
+  app.useBodyParser("json", {
+    limit: "64kb",
+    verify: (req: unknown, _res: unknown, buf: Buffer) => {
+      (req as { rawBody?: string }).rawBody = buf.toString("utf8");
+    },
+  });
+  app.use("/oauth/token", urlencoded({ extended: false, limit: "64kb" }));
+}
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { bodyParser: false });
@@ -129,17 +160,7 @@ async function bootstrap(): Promise<void> {
     }
   }
 
-  // Inbound DOKU notifies are UNSIGNED (no published signing contract — ANT-271):
-  // never trust the body; keep raw bytes only so the persisted event is an
-  // exact copy, then corroborate server-side before any terminal write.
-  // Explicit 64kb route-level cap (body-parser default is 100kb); the service
-  // layer enforces a tighter per-webhook byte budget before persisting.
-  app.useBodyParser("json", {
-    limit: "64kb",
-    verify: (req: unknown, _res: unknown, buf: Buffer) => {
-      (req as { rawBody?: string }).rawBody = buf.toString("utf8");
-    },
-  });
+  installBodyParsers(app);
 
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
   // ANT-285(b): P2002→409 / P2025→404 globally; unhandled 500s sanitized.
@@ -159,4 +180,8 @@ async function bootstrap(): Promise<void> {
   await app.listen(config.get<number>("PORT", 3300));
 }
 
-void bootstrap();
+// Only start the server when executed as the entrypoint (tests import
+// installBodyParsers from this module).
+if (require.main === module) void bootstrap();
+
+export { bootstrap };

@@ -1,6 +1,6 @@
 ---
 title: Insight
-description: What AI assistants can read, and how to disconnect one
+description: What AI assistants can read, request, and how to disconnect one
 ---
 
 Insight is where you see which AI assistants (MCP clients such as ChatGPT) can
@@ -8,15 +8,21 @@ read this identity, and revoke any of them. Connections start in the assistant's
 own connector settings — PeridotID never asks for a password, key or seed phrase.
 
 Consent asks for the scopes listed below (read tools plus any write-preference
-scopes you approve). It never grants spending power: only a transaction
-signature moves funds.
+or payment scopes you approve). It never grants spending power: no MCP tool can
+approve, sign or move funds; only a transaction signature made in the wallet
+moves funds. The consent screen shows the signed-in PID, the stack environment
+and the exact client, scopes and selectable accounts; consent is bound to that
+PID (switching accounts requires reloading the request).
 
 ## Connect an assistant
 
 The API is an OAuth 2.1 authorization server and the MCP resource is
 `<API_URL>/mcp` (Streamable HTTP, JSON response mode, stateless). Add the
 connector in the assistant's settings, approve the consent screen, and it appears
-in **Settings → AI assistants**, where you can disconnect it.
+in **Settings → AI assistants**, where you can disconnect it. The MCP surface
+exists on the mainnet stack only; the testnet stack answers `404` for `/mcp`,
+`/oauth/*`, `/.well-known/oauth-*` and `/v1/agent/*` (no shadow-identity
+authority).
 
 ### Endpoints
 
@@ -24,38 +30,53 @@ in **Settings → AI assistants**, where you can disconnect it.
 |---|---|
 | `GET /.well-known/oauth-authorization-server` | Authorization-server metadata |
 | `GET /.well-known/oauth-protected-resource` | Resource metadata (discovered from the `/mcp` 401) |
-| `GET /oauth/authorize` | Browser entry; redirects to the consent screen |
-| `GET /oauth/consent/:requestId` | Renders the pending request for the signed-in owner |
-| `POST /oauth/authorize/consent` | Allow or deny, with the selected accounts |
-| `POST /oauth/token` | `authorization_code` and `refresh_token` grants |
+| `GET /oauth/authorize` | Browser entry; redirects to the consent screen with `request` and `env` |
+| `GET /oauth/consent/:requestId` | Renders the pending request for the signed-in owner (binds the request to that PID) |
+| `POST /oauth/authorize/consent` | Allow or deny, with the selected accounts; must come from the PID that viewed the request |
+| `POST /oauth/token` | `authorization_code` and `refresh_token` grants. Accepts JSON and standard `application/x-www-form-urlencoded` (64kb cap, non-extended; duplicate keys rejected) |
 
 Clients must use PKCE `S256`, and every redirect URI must match a registered one
-exactly — there is no dynamic client registration.
+exactly — there is no dynamic client registration. Refresh requests may narrow
+`scope`; a supplied `client_id` or `resource` must match the grant/server.
 
 ### Scopes
 
 | Scope | Allows |
 |---|---|
-| `wallet:read` | Identity and Asset Classification research/recommendations |
-| `payments:read` | Reserved for the payment tools (not available yet) |
+| `wallet:read` | Read your PID, display name, linked provider names and Asset Classification research/recommendations |
+| `payments:read` | Read payment requests and receipts this connection created for you |
+| `payments:request` | Request a payment for your review in PeridotID — never approves, signs or sends it |
 | `rebalance:write` | Update saved rebalance target tokens — never moves funds |
 | `risk:write` | Update your saved risk profile level — never moves funds |
 
+Payment scopes are never granted by default: they must be explicitly requested,
+and existing grants are not retroactively extended.
+
 ### Tools
+
+All ten tools are declared on the MCP surface. Payment tools are bounded to
+requests this connection created and remain subject to the deployment's agent
+payments flag (default off; the bundled provider is a mock).
 
 | Tool | Scope | Read-only |
 |---|---|---|
-| `peridot.get_identity` | `wallet:read` | yes |
+| `peridot.get_identity` | `wallet:read` | yes — PID, display name and at most 20 provider names |
 | `peridot.get_class_recommendations` | `wallet:read` | yes — class evidence + top catalog tokens; includes a wallet link for personal rebalance review |
 | `peridot.get_risk_profile` | `wallet:read` | yes — saved risk profile level (1–10) |
 | `peridot.set_risk_profile` | `risk:write` | no — writes the risk profile only; swaps still require wallet approval |
 | `peridot.get_rebalance_preferences` | `wallet:read` | yes — saved target token symbols per class (plus risk level) |
 | `peridot.set_rebalance_preferences` | `rebalance:write` | no — writes preferences only; swaps still require wallet approval |
+| `peridot.request_payment` | `payments:request` | no — creates (or replays by idempotency key) a payment for wallet review; returns the bound review link, never spending authority |
+| `peridot.get_payment` | `payments:read` | yes — status/terms of a payment created by this connection |
+| `peridot.list_payments` | `payments:read` | yes — bounded cursor page (1–50) of this connection's payments |
+| `peridot.get_payment_receipt` | `payments:read` | yes — corroborated receipt only for completed/refunded payments |
 
 Rebalance recommendations are planning information, not financial advice. The
 assistant never sees balances through this tool and cannot execute a swap;
 reviewing and signing happens in the PeridotID wallet (including its rebalance
-plan sheet and Swap passkey confirmation).
+plan sheet and Swap passkey confirmation). Payment review/approval, funding
+signing and dispatch also happen only in the wallet with owner signatures; the
+payment tools cannot execute, sign, delegate or cancel a funding transfer.
 
 ### Connect ChatGPT or Claude
 
@@ -70,34 +91,60 @@ These two public clients (PKCE `S256`, no client secret) are registered by
 default when `MCP_OAUTH_CLIENTS` is empty; set that variable to replace them with
 your own list. The wallet must be signed in on the same browser to approve the
 consent screen; the connection then appears in **Settings → AI assistants**.
+Consent links survive login (including the Google OAuth round trip) in the same
+tab and carry `env=mainnet|testnet` so the wallet addresses the issuing stack.
 
 There is deliberately no tool that reads RPC, builds calldata, fetches a URL,
 runs SQL or signs an arbitrary message. Tool results are bounded, and a scope the
-grant does not carry is refused per call.
+grant does not carry is refused per call. Tool arguments accept only own
+properties declared in the tool schema.
 
-### Access tokens
+### Access tokens and revocation
 
 Access tokens live 10 minutes and are bound to the resource URL as their
-audience, so they work only at `/mcp`. Disconnecting a client in
-**Settings → AI assistants → Disconnect** kills its refresh family immediately; a
-live access token stops working at the next request.
+audience, so they work only at `/mcp`. Every `/mcp` request rechecks the live
+grant, the live identity status (a deleted/suspended identity loses all MCP
+authority) and live client registration. Disconnecting a client in
+**Settings → AI assistants → Disconnect** kills its grant and refresh family
+immediately; a live access token stops working at the next request. Deleting the
+identity revokes all grants, refresh tokens, unredeemed codes and pending
+consents in the same transaction.
+
+Removing a client from `MCP_OAUTH_CLIENTS` (or setting `MCP_OAUTH_CLIENTS=[]`)
+is a live kill switch for that client: its existing access tokens are rejected
+at the next request and its refresh tokens are rejected and the grant revoked.
+Clients still present in the allowlist keep working. Unsetting the variable
+returns to the built-in default clients — that is not a disable operation. The
+payment feature flag is not a general MCP kill switch; use grant revocation or
+client removal.
 
 ## Operator configuration
 
 | Variable | Purpose |
 |---|---|
-| `MCP_OAUTH_CLIENTS` | JSON array of `{ clientId, name, redirectUris }`; empty uses the built-in ChatGPT/Claude public clients, malformed values fail closed |
+| `MCP_OAUTH_CLIENTS` | JSON array of `{ clientId, name, redirectUris }`; empty/unset uses the built-in ChatGPT/Claude public clients, `[]` disables all clients (including existing access/refresh), malformed values fail closed |
 | `MCP_RESOURCE_URL` | Explicit public `/mcp` URL; defaults to `<API_URL>/mcp` |
-| `MCP_ACCESS_TTL` | Access token lifetime (default `10m`) |
-| `MCP_REFRESH_TTL` | Refresh token lifetime (default `30d`) |
-| `MCP_CONSENT_TTL` | Pending consent lifetime (default `10m`) |
-| `MCP_CODE_TTL` | Authorization code lifetime (default `60s`) |
 
 Register each client's exact redirect URI from its documentation. Plain `http`
 is accepted only for loopback hosts, so a local client works and a remote one
 cannot be downgraded.
 
+### Fixed timings
+
+These are code constants in `apps/api/src/shared/app-config.ts`, not
+environment variables:
+
+| Constant | Value |
+|---|---|
+| `MCP_ACCESS_TTL` | 10 minutes |
+| `MCP_REFRESH_TTL` | 30 days |
+| `MCP_CONSENT_TTL` | 10 minutes |
+| `MCP_CODE_TTL` | 60 seconds |
+
 ## Not available
 
-Payments, scheduled payments, and any tool that can move funds. The payment
-prepare/approve/receipt flow is a separate stage.
+No tool approves, signs, submits or executes a payment or swap, and no tool can
+read wallet balances, private keys, signing material or OAuth tokens. Payment
+tools can only request a review and read the resulting request/receipt for the
+same connection. Live payment providers and fund movement remain outside the
+MCP seam.

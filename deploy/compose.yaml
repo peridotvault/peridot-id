@@ -117,10 +117,8 @@ services:
       # MCP server OAuth (empty = built-in ChatGPT/Claude public clients).
       MCP_OAUTH_CLIENTS: ${MCP_OAUTH_CLIENTS:-}
       MCP_RESOURCE_URL: ${MCP_RESOURCE_URL:-}
-      MCP_ACCESS_TTL: ${MCP_ACCESS_TTL:-10m}
-      MCP_REFRESH_TTL: ${MCP_REFRESH_TTL:-30d}
-      MCP_CONSENT_TTL: ${MCP_CONSENT_TTL:-10m}
-      MCP_CODE_TTL: ${MCP_CODE_TTL:-60s}
+      # MCP token/code/consent TTLs are code constants in
+      # apps/api/src/shared/app-config.ts (not env-tunable).
       # WebAuthn RP ID derives from the wallet host by default (generic —
       # no per-env pin). Pin explicitly only for passkey continuity when
       # rotating domains with existing credentials.

@@ -14,6 +14,7 @@ import {
   AgentPaymentError,
   type AgentPaymentsPort,
 } from "../../../../shared/agent-payments";
+import { pidNetwork } from "../../../../shared/network";
 import type { McpAuth } from "./mcp-auth.types";
 import { MCP_TOOLS, ToolInputError, validateToolArgs, type McpTool } from "./mcp-tools";
 
@@ -216,7 +217,7 @@ export class McpService {
     const base = (process.env.WALLET_URL ?? "https://peridot.id").replace(/\/+$/, "");
     return {
       classes: out,
-      wallet_url: `${base}/insight`,
+      wallet_url: `${base}/insight?env=${pidNetwork(process.env.PID_NETWORK)}`,
       disclaimer: "Profile-based planning information, not financial advice. Review and sign every swap in the wallet.",
     };
   }
@@ -227,7 +228,7 @@ export class McpService {
     return {
       riskLevel: row?.riskLevel ?? null,
       updatedAt: row?.updatedAt.toISOString() ?? null,
-      wallet_url: `${base}/insight`,
+      wallet_url: `${base}/insight?env=${pidNetwork(process.env.PID_NETWORK)}`,
     };
   }
 
@@ -259,7 +260,7 @@ export class McpService {
       riskLevel: row?.riskLevel ?? null,
       targets: row?.targets ?? {},
       updatedAt: row?.updatedAt.toISOString() ?? null,
-      wallet_url: `${base}/insight`,
+      wallet_url: `${base}/insight?env=${pidNetwork(process.env.PID_NETWORK)}`,
     };
   }
 

@@ -1687,6 +1687,9 @@ model McpOAuthRequest {
   state         String?
   codeChallenge String
   status        McpOAuthRequestStatus @default(pending)
+  // L1: first PID that loaded the consent view; consent must come from it.
+  viewedPid     String?
+  viewedAt      DateTime?             @db.Timestamptz(3)
   expiresAt     DateTime              @db.Timestamptz(3)
   consumedAt    DateTime?             @db.Timestamptz(3)
   createdAt     DateTime              @default(now()) @db.Timestamptz(3)

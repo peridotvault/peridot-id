@@ -288,16 +288,18 @@ export function validateToolArgs(tool: McpTool, raw: unknown): Record<string, st
   if (typeof raw !== "object" || Array.isArray(raw)) throw new ToolInputError("arguments must be an object");
   const args = raw as Record<string, unknown>;
   for (const key of Object.keys(args)) {
-    if (!(key in tool.inputSchema.properties)) throw new ToolInputError(`unknown argument: ${key}`);
+    // Own-property membership only: inherited names (`toString`, `__proto__`, …)
+    // are not schema properties and must never pass validation.
+    if (!Object.hasOwn(tool.inputSchema.properties, key)) throw new ToolInputError(`unknown argument: ${key}`);
   }
   const out: Record<string, string> = {};
   for (const key of tool.inputSchema.required) {
-    if (typeof args[key] !== "string" || !(args[key] as string).length) {
+    if (!Object.hasOwn(args, key) || typeof args[key] !== "string" || !(args[key] as string).length) {
       throw new ToolInputError(`${key} is required`);
     }
   }
   for (const [key, prop] of Object.entries(tool.inputSchema.properties)) {
-    const value = args[key];
+    const value = Object.hasOwn(args, key) ? args[key] : undefined;
     if (value === undefined) continue;
     if (typeof value !== "string") throw new ToolInputError(`${key} must be a string`);
     if (prop.maxLength !== undefined && value.length > prop.maxLength) {

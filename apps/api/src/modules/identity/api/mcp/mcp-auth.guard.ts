@@ -7,7 +7,11 @@
 //      token can never be replayed against /mcp and vice versa;
 //   3. the grant is still active and still bound to this client + resource,
 //      so revoking a connection kills live tokens at the next request;
-//   4. the per-PID request bucket.
+//   4. the client is still registered in the live MCP_OAUTH_CLIENTS set
+//      (removing a client / `[]` disables existing access tokens too — M3);
+//   5. the identity is still active in this stack's authoritative identity
+//      table (deleted/suspended/missing loses all MCP authority — M1);
+//   6. the per-PID request bucket.
 // Anything unverifiable is a 401 with `WWW-Authenticate`, which is how an MCP
 // client discovers where to authorize.
 import { CanActivate, ExecutionContext, HttpException, HttpStatus, Injectable, Logger } from "@nestjs/common";
@@ -86,6 +90,20 @@ export class McpAuthGuard implements CanActivate {
       select: { id: true, lastUsedAt: true, scopes: true },
     });
     if (!grant) return this.reject(res, "invalid_token", "The grant is no longer active");
+    // M3: registration is live enablement. Removing the client (or `[]`) stops
+    // its existing access tokens here without waiting for per-grant revocation.
+    if (!this.oauth.isClientEnabled(clientId)) {
+      return this.reject(res, "invalid_token", "The grant is no longer active");
+    }
+    // M1: the grant row is not identity authority. A deleted/suspended/missing
+    // identity must never keep calling tools through an old active grant.
+    const identity = await this.prisma.identity.findUnique({
+      where: { pid },
+      select: { status: true },
+    });
+    if (!identity || identity.status !== "active") {
+      return this.reject(res, "invalid_token", "The grant is no longer active");
+    }
     // Live narrowing: token-carried scopes never exceed the grant's current scopes.
     const granted = Array.isArray(grant.scopes) ? grant.scopes : [];
     const scopes = tokenScopes.filter((scope) => granted.includes(scope));

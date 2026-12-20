@@ -28,6 +28,8 @@ function pendingRequest(overrides: Record<string, unknown> = {}) {
     state: "st-1",
     codeChallenge: CHALLENGE,
     status: "pending",
+    viewedPid: "ifal@pid",
+    viewedAt: new Date(),
     expiresAt: new Date(Date.now() + 60_000),
     consumedAt: null,
     createdAt: new Date(),
@@ -35,8 +37,11 @@ function pendingRequest(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function setup() {
+function setup(opts: { clients?: string } = {}) {
   const prisma = {
+    identity: {
+      findUnique: jest.fn(async () => ({ status: "active" }) as any),
+    },
     mcpOAuthRequest: {
       create: jest.fn(async ({ data }: any) => ({ id: "req-1", ...data })),
       findUnique: jest.fn(async () => pendingRequest() as any),
@@ -64,7 +69,7 @@ function setup() {
   };
   const config = {
     get: jest.fn((key: string, def?: unknown) => {
-      if (key === "MCP_OAUTH_CLIENTS") return CLIENTS;
+      if (key === "MCP_OAUTH_CLIENTS") return opts.clients ?? CLIENTS;
       if (key === "API_URL") return "https://api.peridot.id";
       if (key === "WALLET_URL") return "https://peridot.id";
       return def;
@@ -283,5 +288,213 @@ describe("OAuthService", () => {
       where: { grantId: "grant-1", revokedAt: null },
       data: { revokedAt: expect.any(Date) },
     });
+  });
+  it("view binds the pending request to the authenticated PID and returns it", async () => {
+    const { service, prisma } = setup();
+    prisma.chainAccount.findMany.mockResolvedValue([
+      { id: "acc-1", address: "0xabc", status: "active", chain: { reference: "56" } },
+    ] as any);
+    const view = await service.view("ifal@pid", "req-1");
+    expect(view.pid).toBe("ifal@pid");
+    expect(view.environment).toBe("mainnet");
+    expect(view.accounts).toEqual([{ id: "acc-1", chainId: 56, address: "0xabc", status: "active" }]);
+    expect(prisma.mcpOAuthRequest.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: "req-1",
+          status: "pending",
+          OR: [{ viewedPid: null }, { viewedPid: "ifal@pid" }],
+        }),
+        data: expect.objectContaining({ viewedPid: "ifal@pid", viewedAt: expect.any(Date) }),
+      }),
+    );
+  });
+
+  it("refuses a consent view bound to a different PID", async () => {
+    const { service, prisma } = setup();
+    prisma.mcpOAuthRequest.findUnique.mockResolvedValue(pendingRequest({ viewedPid: "other@pid" }) as any);
+    await expect(service.view("ifal@pid", "req-1")).rejects.toMatchObject({ status: 403 });
+    expect(prisma.mcpOAuthRequest.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("L1: consent POST from another PID (empty or non-empty accounts) never mints a code", async () => {
+    const { service, prisma } = setup();
+    prisma.mcpOAuthRequest.findUnique.mockResolvedValue(pendingRequest({ viewedPid: "ifal@pid" }) as any);
+    // Viewed by A then POSTed by B: empty selection and a non-empty selection.
+    await expect(service.consent("other@pid", "req-1", "approve", [])).rejects.toMatchObject({ status: 409 });
+    prisma.chainAccount.findMany.mockResolvedValue([{ id: "acc-1" }] as any);
+    await expect(service.consent("other@pid", "req-1", "approve", ["acc-1"])).rejects.toMatchObject({ status: 409 });
+    // An unviewed request cannot be approved by direct POST either.
+    prisma.mcpOAuthRequest.findUnique.mockResolvedValue(pendingRequest({ viewedPid: null }) as any);
+    await expect(service.consent("ifal@pid", "req-1", "approve", [])).rejects.toMatchObject({ status: 409 });
+    expect(prisma.mcpOAuthRequest.updateMany).not.toHaveBeenCalled();
+    expect(prisma.mcpOAuthCode.create).not.toHaveBeenCalled();
+  });
+
+  it("L1: the PID that viewed the request can approve it", async () => {
+    const { service, prisma } = setup();
+    const { redirectTo } = await service.consent("ifal@pid", "req-1", "approve", ["acc-1"]);
+    expect(new URL(redirectTo).searchParams.get("code")).toBeTruthy();
+    expect(prisma.mcpOAuthRequest.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ id: "req-1", viewedPid: "ifal@pid" }) }),
+    );
+    expect(prisma.mcpOAuthCode.create).toHaveBeenCalled();
+  });
+
+  it("M1: a deleted/suspended/missing identity cannot exchange a previously issued code", async () => {
+    for (const identity of [{ status: "deleted" }, { status: "suspended" }, null]) {
+      const { service, prisma, jwt } = setup();
+      prisma.identity.findUnique.mockResolvedValue(identity as any);
+      prisma.mcpOAuthCode.findUnique.mockResolvedValue({
+        id: "code-1",
+        pid: "ifal@pid",
+        clientId: "claude",
+        redirectUri: REDIRECT,
+        resource: RESOURCE,
+        scopes: ["wallet:read"],
+        accountIds: [],
+        codeChallenge: CHALLENGE,
+        expiresAt: new Date(Date.now() + 60_000),
+        consumedAt: null,
+      } as any);
+      await expect(
+        service.token({
+          grant_type: "authorization_code",
+          code: "one-time-code",
+          redirect_uri: REDIRECT,
+          client_id: "claude",
+          code_verifier: VERIFIER,
+        }),
+      ).rejects.toMatchObject({ code: "invalid_grant" });
+      expect(prisma.mcpOAuthGrant.create).not.toHaveBeenCalled();
+      expect(jwt.signAsync).not.toHaveBeenCalled();
+    }
+  });
+
+  function refreshRow(overrides: Record<string, unknown> = {}) {
+    return {
+      id: "rt-1",
+      grantId: "grant-1",
+      rotatedAt: null,
+      revokedAt: null,
+      expiresAt: new Date(Date.now() + 60_000),
+      grant: {
+        id: "grant-1",
+        pid: "ifal@pid",
+        clientId: "claude",
+        resource: RESOURCE,
+        scopes: ["wallet:read", "risk:write"],
+        accountIds: ["acc-1"],
+        status: "active",
+      },
+      ...overrides,
+    };
+  }
+
+  it("M1: a deleted/suspended/missing identity cannot rotate a refresh token", async () => {
+    for (const identity of [{ status: "deleted" }, { status: "suspended" }, null]) {
+      const { service, prisma, jwt } = setup();
+      prisma.mcpOAuthRefreshToken.findUnique.mockResolvedValue(refreshRow() as any);
+      prisma.identity.findUnique.mockResolvedValue(identity as any);
+      await expect(service.token({ grant_type: "refresh_token", refresh_token: "raw" })).rejects.toMatchObject({
+        code: "invalid_grant",
+      });
+      expect(prisma.mcpOAuthGrant.update).toHaveBeenCalledWith({
+        where: { id: "grant-1" },
+        data: { status: "revoked", revokedAt: expect.any(Date) },
+      });
+      expect(prisma.mcpOAuthRefreshToken.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { grantId: "grant-1", revokedAt: null } }),
+      );
+      expect(jwt.signAsync).not.toHaveBeenCalled();
+    }
+  });
+
+  it("M3: rotation rejects and revokes when the grant's client is no longer registered", async () => {
+    const { service, prisma, jwt } = setup({ clients: "[]" });
+    prisma.mcpOAuthRefreshToken.findUnique.mockResolvedValue(refreshRow() as any);
+    await expect(service.token({ grant_type: "refresh_token", refresh_token: "raw" })).rejects.toMatchObject({
+      code: "invalid_grant",
+    });
+    expect(prisma.mcpOAuthGrant.update).toHaveBeenCalledWith({
+      where: { id: "grant-1" },
+      data: { status: "revoked", revokedAt: expect.any(Date) },
+    });
+    expect(jwt.signAsync).not.toHaveBeenCalled();
+  });
+
+  it("M3: code exchange rejects a deregistered client", async () => {
+    const { service, prisma } = setup({ clients: "[]" });
+    await expect(
+      service.token({
+        grant_type: "authorization_code",
+        code: "c",
+        redirect_uri: REDIRECT,
+        client_id: "claude",
+        code_verifier: VERIFIER,
+      }),
+    ).rejects.toMatchObject({ code: "invalid_client" });
+    expect(prisma.mcpOAuthCode.findUnique).not.toHaveBeenCalled();
+  });
+
+  it("M3: an unaffected registered client still rotates after another client is removed", async () => {
+    const otherClients = JSON.stringify([
+      { clientId: "chatgpt", name: "ChatGPT", redirectUris: ["https://chatgpt.com/connector_platform_oauth_redirect"] },
+    ]);
+    const { service, prisma, jwt } = setup({ clients: otherClients });
+    prisma.mcpOAuthRefreshToken.findUnique.mockResolvedValue(
+      refreshRow({
+        grant: {
+          id: "grant-1",
+          pid: "ifal@pid",
+          clientId: "chatgpt",
+          resource: RESOURCE,
+          scopes: ["wallet:read"],
+          accountIds: [],
+          status: "active",
+        },
+      }) as any,
+    );
+    const tokens = await service.token({ grant_type: "refresh_token", refresh_token: "raw" });
+    expect(tokens.scope).toBe("wallet:read");
+    expect(jwt.signAsync).toHaveBeenCalled();
+  });
+
+  it("L2: rotation validates client_id/resource binding and supports downscoping", async () => {
+    {
+      const { service, prisma } = setup();
+      prisma.mcpOAuthRefreshToken.findUnique.mockResolvedValue(refreshRow() as any);
+      await expect(
+        service.token({ grant_type: "refresh_token", refresh_token: "raw", client_id: "chatgpt" }),
+      ).rejects.toMatchObject({ code: "invalid_grant" });
+      await expect(
+        service.token({ grant_type: "refresh_token", refresh_token: "raw", resource: "https://evil.example/mcp" }),
+      ).rejects.toMatchObject({ code: "invalid_grant" });
+      expect(prisma.mcpOAuthRefreshToken.updateMany).not.toHaveBeenCalled();
+    }
+    {
+      const { service, prisma } = setup();
+      prisma.mcpOAuthRefreshToken.findUnique.mockResolvedValue(refreshRow() as any);
+      await expect(
+        service.token({ grant_type: "refresh_token", refresh_token: "raw", scope: "payments:request" }),
+      ).rejects.toMatchObject({ code: "invalid_scope" });
+      expect(prisma.mcpOAuthRefreshToken.updateMany).not.toHaveBeenCalled();
+    }
+    {
+      const { service, prisma, jwt } = setup();
+      prisma.mcpOAuthRefreshToken.findUnique.mockResolvedValue(refreshRow() as any);
+      const tokens = await service.token({
+        grant_type: "refresh_token",
+        refresh_token: "raw",
+        client_id: "claude",
+        resource: RESOURCE,
+        scope: "risk:write",
+      });
+      expect(tokens.scope).toBe("risk:write");
+      expect(jwt.signAsync).toHaveBeenCalledWith(
+        expect.objectContaining({ scope: "risk:write" }),
+        expect.objectContaining({ audience: RESOURCE }),
+      );
+    }
   });
 });

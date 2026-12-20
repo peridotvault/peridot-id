@@ -102,7 +102,7 @@ describe("IdentityService", () => {
     });
   });
 
-  it("deleteAccount revokes all sessions and soft-deletes the identity", async () => {
+  it("deleteAccount revokes all sessions, revokes MCP grants/refresh/codes/requests, and soft-deletes the identity", async () => {
     const updated: Array<Record<string, unknown>> = [];
     const prisma: Record<string, unknown> = {
       $transaction: jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
@@ -118,12 +118,44 @@ describe("IdentityService", () => {
           return { pid: "pid_01HASH", ...(data as Record<string, unknown>) };
         }),
       },
+      mcpOAuthGrant: {
+        findMany: jest.fn(async () => [{ id: "grant-1" }, { id: "grant-2" }]),
+        updateMany: jest.fn(async ({ where, data }: { where: unknown; data: unknown }) => {
+          updated.push({ op: "mcpOAuthGrant.updateMany", where, data });
+          return { count: 1 };
+        }),
+      },
+      mcpOAuthRefreshToken: {
+        updateMany: jest.fn(async ({ where, data }: { where: unknown; data: unknown }) => {
+          updated.push({ op: "mcpOAuthRefreshToken.updateMany", where, data });
+          return { count: 3 };
+        }),
+      },
+      mcpOAuthCode: {
+        updateMany: jest.fn(async ({ where, data }: { where: unknown; data: unknown }) => {
+          updated.push({ op: "mcpOAuthCode.updateMany", where, data });
+          return { count: 1 };
+        }),
+      },
+      mcpOAuthRequest: {
+        updateMany: jest.fn(async ({ where, data }: { where: unknown; data: unknown }) => {
+          updated.push({ op: "mcpOAuthRequest.updateMany", where, data });
+          return { count: 1 };
+        }),
+      },
     };
     const service = new IdentityService(prisma as never);
 
     await service.deleteAccount("pid_01HASH");
 
-    expect(updated).toHaveLength(2);
+    expect(updated.map((u) => u.op)).toEqual([
+      "session.updateMany",
+      "identity.update",
+      "mcpOAuthGrant.updateMany",
+      "mcpOAuthRefreshToken.updateMany",
+      "mcpOAuthCode.updateMany",
+      "mcpOAuthRequest.updateMany",
+    ]);
     expect(updated[0]).toEqual(
       expect.objectContaining({ op: "session.updateMany", where: { device: { pid: "pid_01HASH" } }, data: { revokedAt: expect.any(Date) } }),
     );
@@ -132,6 +164,34 @@ describe("IdentityService", () => {
         op: "identity.update",
         where: { pid: "pid_01HASH" },
         data: expect.objectContaining({ status: "deleted", deletedAt: expect.any(Date) }),
+      }),
+    );
+    expect(updated[2]).toEqual(
+      expect.objectContaining({
+        op: "mcpOAuthGrant.updateMany",
+        where: { id: { in: ["grant-1", "grant-2"] }, status: "active" },
+        data: { status: "revoked", revokedAt: expect.any(Date) },
+      }),
+    );
+    expect(updated[3]).toEqual(
+      expect.objectContaining({
+        op: "mcpOAuthRefreshToken.updateMany",
+        where: { grantId: { in: ["grant-1", "grant-2"] }, revokedAt: null },
+        data: { revokedAt: expect.any(Date) },
+      }),
+    );
+    expect(updated[4]).toEqual(
+      expect.objectContaining({
+        op: "mcpOAuthCode.updateMany",
+        where: { pid: "pid_01HASH", consumedAt: null },
+        data: { consumedAt: expect.any(Date) },
+      }),
+    );
+    expect(updated[5]).toEqual(
+      expect.objectContaining({
+        op: "mcpOAuthRequest.updateMany",
+        where: { viewedPid: "pid_01HASH", status: "pending", consumedAt: null },
+        data: { status: "denied", consumedAt: expect.any(Date) },
       }),
     );
   });

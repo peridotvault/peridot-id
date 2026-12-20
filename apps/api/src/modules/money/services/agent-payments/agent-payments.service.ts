@@ -33,6 +33,7 @@ import {
 } from "../../../../integrations/payments/payment-provider";
 import { resolveServiceUrls } from "../../../../shared/app-config";
 import { AgentPaymentError, type AgentPaymentsPort } from "../../../../shared/agent-payments";
+import { isMcpClientEnabled } from "../../../../shared/mcp-clients";
 import { pidNetwork } from "../../../../shared/network";
 import { isP2002 } from "../../../../shared/db/prisma-error";
 import { SecurityEventService } from "../../../../shared/security/security-event.service";
@@ -1093,6 +1094,10 @@ export class AgentPaymentsService implements AgentPaymentsPort {
     }
   }
 
+  private clientEnabled(clientId: string): boolean {
+    return isMcpClientEnabled(this.config.get<string>("MCP_OAUTH_CLIENTS"), clientId);
+  }
+
   private async loadGrantOrThrow(
     caller: AgentPaymentCaller,
     requiredScope: "payments:request",
@@ -1100,6 +1105,7 @@ export class AgentPaymentsService implements AgentPaymentsPort {
     const grant = await this.repo.findGrant(caller.grantId);
     if (
       (caller.scopes !== undefined && !caller.scopes.includes(requiredScope)) ||
+      !this.clientEnabled(caller.clientId) ||
       !grant ||
       grant.status !== "active" ||
       grant.pid !== caller.pid ||
@@ -1122,6 +1128,7 @@ export class AgentPaymentsService implements AgentPaymentsPort {
     if (
       (caller.scopes !== undefined && !caller.scopes.includes("payments:read")) ||
       status !== "active" ||
+      !this.clientEnabled(caller.clientId) ||
       !grant ||
       grant.status !== "active" ||
       grant.pid !== caller.pid ||
@@ -1249,6 +1256,7 @@ export class AgentPaymentsService implements AgentPaymentsPort {
     if (status !== "active") return "identity_inactive";
     const grant = await this.repo.findGrant(intent.grantId);
     if (
+      !this.clientEnabled(intent.clientId) ||
       !grant ||
       grant.status !== "active" ||
       grant.pid !== intent.pid ||
@@ -1904,7 +1912,10 @@ export class AgentPaymentsService implements AgentPaymentsPort {
 
   private links(): PaymentLinks {
     const base = this.walletUrl();
-    return { approvalUrl: (id: string) => `${base}/agent/payments/${id}` };
+    // L4: the issuing stack environment rides the link so the wallet binds its
+    // API mode to the DB that actually holds this payment.
+    const env = this.environment();
+    return { approvalUrl: (id: string) => `${base}/agent/payments/${id}?env=${env}` };
   }
 
   private validateCursor(cursor?: string): string | undefined {

@@ -4,6 +4,7 @@ import { Peridot, BrowserPasskeySigner } from "@peridotvault/pid-sdk-js";
 import { readPopupParams } from "@peridotvault/pid-sdk-js";
 import { API_BASE_URL, BOOT_NETWORK_MODE } from "./shared/app/config";
 import { clearAgentPaymentLink, resolveAgentPaymentLink } from "./shared/app/agentPaymentResume";
+import { consentPath, resolveConsentLink } from "./shared/app/consentResume";
 import { historyStore } from "./shared/data/historyStore";
 import { forgetApiCache, peekCached, writeCached } from "./shared/data/apiCache";
 import { AppContext } from "./shared/app/AppContext";
@@ -203,6 +204,11 @@ export default function App() {
     urlOwned ? resolveAgentPaymentLink(window.location.pathname, BOOT_NETWORK_MODE) : null,
   );
   const [agentPaymentId, setAgentPaymentId] = useState<string | null>(() => agentRoute?.id ?? null);
+  // MCP consent links survive login the same way (L3): live query for same-page
+  // methods, same-tab pending UUID + network mode after Google returns to `/`.
+  const [consentRequestId] = useState(() =>
+    urlOwned ? resolveConsentLink(window.location.pathname, window.location.search, BOOT_NETWORK_MODE) : null,
+  );
   // A shared /token/<slug> or /token/<slug>/history link: the coin needs Home's
   // loaded balances, so the slug waits here until Home reports that coin exists.
   const initialCoinRoute = useRef(urlOwned ? coinRouteOf(window.location.pathname) : null).current;
@@ -229,6 +235,20 @@ export default function App() {
   const deepApplied = useRef(false);
   useEffect(() => {
     if (deepApplied.current || !session.authed) return;
+    if (consentRequestId) {
+      if (screen !== "home") {
+        if (screen === "consent") deepApplied.current = true;
+        return;
+      }
+      deepApplied.current = true;
+      const target = consentPath(consentRequestId, BOOT_NETWORK_MODE);
+      if (target && window.location.pathname + window.location.search !== target) {
+        window.history.replaceState({}, "", target);
+      }
+      setStack([]);
+      setScreen("consent");
+      return;
+    }
     if (agentRoute) {
       // Wait for post-auth routing to land on Home (it runs async after authed);
       // burning the guard earlier would drop the payment link.
@@ -263,7 +283,7 @@ export default function App() {
     // or refresh opens that overlay on the tab it belongs to.
     setScreen(baseTabOf(deepLink));
     setStack([deepLink]);
-  }, [agentRoute, deepLink, insightSnapshot, session.authed, screen]);
+  }, [agentRoute, consentRequestId, deepLink, insightSnapshot, session.authed, screen]);
   useEffect(() => {
     if (!urlOwned || session.bootstrapping) return;
     if (!session.authed) {

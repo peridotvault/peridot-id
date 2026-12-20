@@ -881,7 +881,7 @@ describe("AgentPaymentsService lifecycle", () => {
     expect(result.status).toBe("pending_approval");
     expect(result.version).toBe(2);
     expect(result.provider).toBe("mock");
-    expect(result.approvalUrl).toBe(`https://peridot.id/agent/payments/${result.id}`);
+    expect(result.approvalUrl).toBe(`https://peridot.id/agent/payments/${result.id}?env=mainnet`);
 
     const view = await service.getUserPayment(PID, result.id);
     expect(view.status).toBe("pending_approval");
@@ -1410,9 +1410,16 @@ describe("AgentPaymentsService lifecycle", () => {
   });
 
   it("includes each persisted requester client in user and agent summaries", async () => {
-    const { service, repo } = setup();
-    const first = await pending(service);
     const otherClient = "pidapp_other_assistant";
+    const { service, repo } = setup({
+      config: {
+        MCP_OAUTH_CLIENTS: JSON.stringify([
+          { clientId: "claude", name: "Claude", redirectUris: ["https://claude.ai/api/mcp/auth_callback"] },
+          { clientId: otherClient, name: "Other", redirectUris: ["https://example.com/cb"] },
+        ]),
+      },
+    });
+    const first = await pending(service);
     const otherCaller = { pid: PID, clientId: otherClient, grantId: OTHER_GRANT };
     repo.grants.set(OTHER_GRANT, makeGrant({ id: OTHER_GRANT, clientId: otherClient }));
     const second = await service.requestPayment(otherCaller, requestInput({ idempotencyKey: "idem-other-client" }));
@@ -2357,3 +2364,34 @@ describe("AgentPaymentsService hardening round 3 N5 provenance", () => {
     expect(attempt?.signedOperationRef).toBeNull();
   });
 });
+
+describe("AgentPaymentsService MCP client deregistration and link environment (M3/L4)", () => {
+  it("M3: rejects MCP payment requests and reads once the client is no longer registered", async () => {
+    const { service } = setup({ config: { MCP_OAUTH_CLIENTS: "[]" } });
+    await expectPaymentError(service.requestPayment(CALLER, requestInput()), "capability_error", "grant_unavailable");
+    await expectPaymentError(service.getPayment(CALLER, PAYMENT_ID_FOR_DEREG), "not_found");
+    await expectPaymentError(service.listPayments(CALLER), "not_found");
+    await expectPaymentError(service.getPaymentReceipt(CALLER, PAYMENT_ID_FOR_DEREG), "not_found");
+  });
+
+  it("M3: an explicitly registered client still works for payment requests", async () => {
+    const clients = JSON.stringify([
+      { clientId: "claude", name: "Claude", redirectUris: ["https://claude.ai/api/mcp/auth_callback"] },
+    ]);
+    const { service } = setup({ config: { MCP_OAUTH_CLIENTS: clients } });
+    const result = await service.requestPayment(CALLER, requestInput());
+    expect(result.status).toBe("pending_approval");
+  });
+
+  it("L4: approval links carry the issuing stack environment", async () => {
+    const mainnet = setup({ config: { PID_NETWORK: "mainnet" } });
+    const mainResult = await mainnet.service.requestPayment(CALLER, requestInput());
+    expect(mainResult.approvalUrl).toBe(`https://peridot.id/agent/payments/${mainResult.id}?env=mainnet`);
+
+    const testnet = setup({ config: { PID_NETWORK: "testnet" } });
+    const testResult = await testnet.service.requestPayment(CALLER, requestInput());
+    expect(testResult.approvalUrl).toBe(`https://peridot.id/agent/payments/${testResult.id}?env=testnet`);
+  });
+});
+
+const PAYMENT_ID_FOR_DEREG = "99999999-9999-4999-8999-999999999999";

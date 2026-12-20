@@ -6,7 +6,8 @@ import {
 } from "../../../../../src/shared/agent-payment-dispatch";
 import { AgentPaymentDispatchGate } from "../../../../../src/modules/money/services/agent-payments/agent-payment-dispatch.gate";
 
-const NOW = new Date("2026-12-20T12:00:00Z");
+// Relative to wall clock: the gate precheck evaluates against Date.now().
+const NOW = new Date();
 const DIGEST = "a".repeat(64);
 
 function basePolicy(overrides: Record<string, any> = {}): DispatchPolicyInput {

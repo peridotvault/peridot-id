@@ -10,6 +10,7 @@ import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
 import { Response } from "express";
 import { resolveServiceUrls } from "../../../../shared/app-config";
 import { CsrfOriginGuard } from "../../../../shared/csrf-origin.guard";
+import { MainnetOnlyGuard } from "../../../../shared/mainnet-only.guard";
 import { AuthenticatedUser, CurrentUser } from "../../../../shared/current-user.decorator";
 import { JwtAuthGuard } from "../../../../shared/jwt-auth.guard";
 import { UserTokenGuard } from "../../../../shared/user-token.guard";
@@ -23,7 +24,7 @@ function one(value: unknown): string | undefined {
 }
 
 @Controller()
-@UseGuards(ThrottlerGuard)
+@UseGuards(MainnetOnlyGuard, ThrottlerGuard)
 export class OAuthController {
   constructor(
     private readonly oauth: OAuthService,
@@ -83,7 +84,12 @@ export class OAuthController {
         state,
       });
       const walletUrl = resolveServiceUrls((key, def) => this.config.get(key, def)).walletUrl.replace(/\/+$/, "");
-      res.redirect(302, `${walletUrl}/consent?request=${encodeURIComponent(requestId)}`);
+      // L4: the issuing stack environment rides the wallet link so the wallet
+      // talks to this stack's DB even if another mode is saved in the browser.
+      res.redirect(
+        302,
+        `${walletUrl}/consent?request=${encodeURIComponent(requestId)}&env=${this.oauth.environment()}`,
+      );
     } catch (err) {
       // A non-protocol failure must stay a 500: redirecting it would tell the
       // client an authorization decision was made when none was.
@@ -122,11 +128,21 @@ export class OAuthController {
     @Body() body: Record<string, unknown>,
     @Res({ passthrough: true }) res: Response,
   ): Promise<McpTokenResponse> {
+    // no-store applies to errors as well as token responses.
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("Pragma", "no-cache");
+    // L2: JSON and form-encoded bodies both land here (main.ts mounts a bounded
+    // urlencoded parser on this route). Reject arrays (duplicate form keys /
+    // JSON arrays) and non-string values instead of silently selecting a value.
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      throw new OAuthError("invalid_request", "Token request parameters are invalid");
+    }
     const flat: Record<string, string | undefined> = {};
-    for (const [key, value] of Object.entries(body ?? {})) {
-      if (typeof value === "string") flat[key] = value;
+    for (const [key, value] of Object.entries(body)) {
+      if (typeof value !== "string") {
+        throw new OAuthError("invalid_request", `Duplicated or invalid token parameter: ${key}`);
+      }
+      flat[key] = value;
     }
     return this.oauth.token(flat);
   }
@@ -138,7 +154,7 @@ export class OAuthController {
 
 /** The owner's view of live MCP connections (revoke revokes the grant + its refresh family). */
 @Controller("v1/agent/oauth")
-@UseGuards(ThrottlerGuard)
+@UseGuards(MainnetOnlyGuard, ThrottlerGuard)
 export class OAuthGrantsController {
   constructor(private readonly oauth: OAuthService) {}
 

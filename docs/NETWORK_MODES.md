@@ -46,6 +46,13 @@ The testnet API has no identity tables. Instead:
 Consequences: one passkey, one login, and the same PID on both networks.
 Mainnet down ⇒ testnet login unavailable (testnet data stays intact).
 
+MCP/OAuth and first-party agent-payment REST are **mainnet-only**: the testnet
+stack answers `404` for `/mcp`, `/oauth/*`, `/.well-known/oauth-*`,
+`/v1/agent/oauth/*` and `/v1/agent/payments/*` (`shared/mainnet-only.guard.ts`).
+Shadow `Identity` rows on testnet default to `active` and are not identity
+authority; until an authoritative mainnet status contract exists, the testnet
+stack does not expose consent, token or payment authority.
+
 ## Apps on the testnet stack
 
 The app registry is per-network (`pid_apps` lives in each stack's own DB, and

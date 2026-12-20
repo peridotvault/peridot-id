@@ -27,6 +27,7 @@ import { AgentPaymentError } from "../../../../shared/agent-payments";
 import { CsrfOriginGuard } from "../../../../shared/csrf-origin.guard";
 import { AuthenticatedUser, CurrentUser } from "../../../../shared/current-user.decorator";
 import { FirstPartySessionGuard } from "../../../../shared/first-party-session.guard";
+import { MainnetOnlyGuard } from "../../../../shared/mainnet-only.guard";
 import { JwtAuthGuard } from "../../../../shared/jwt-auth.guard";
 import {
   AbandonAgentPaymentDispatchDto,
@@ -71,7 +72,7 @@ function mapError(err: unknown): never {
  * signing plan, never spending authority.
  */
 @Controller("v1/agent/payments")
-@UseGuards(ThrottlerGuard)
+@UseGuards(MainnetOnlyGuard, ThrottlerGuard)
 export class AgentPaymentsController {
   constructor(private readonly payments: AgentPaymentsService) {}
 
