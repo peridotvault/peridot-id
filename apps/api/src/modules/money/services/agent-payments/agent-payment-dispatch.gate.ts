@@ -13,6 +13,7 @@ import {
   UnprocessableEntityException,
 } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
+import type { Prisma } from "@prisma/client";
 import { AGENT_PAYMENT_CHAIN_EXPIRY_MARGIN_SECONDS, type AgentPaymentFundingPlan } from "@peridotvault/pid-types";
 import { randomUUID } from "node:crypto";
 import {
@@ -23,7 +24,13 @@ import {
   AgentPaymentGateError,
   evaluateAgentPaymentDispatch,
 } from "../../../../shared/agent-payment-dispatch";
-import { AgentPaymentsRepository, type AgentPaymentAttemptRow, type AgentPaymentIntentRow } from "../../repositories/agent-payments/agent-payments.repository";
+import {
+  AgentPaymentsRepository,
+  type AbandonDispatchClaimResult,
+  type AdmitDispatchOperationResult,
+  type AgentPaymentAttemptRow,
+  type AgentPaymentIntentRow,
+} from "../../repositories/agent-payments/agent-payments.repository";
 import {
   AGENT_PAYMENTS_ENABLED_KEY,
   AGENT_PAYMENTS_MOCK_EXECUTION_KEY,
@@ -38,6 +45,8 @@ export interface GatePrecheckInput {
   chain?: string;
   /** When set, validates a CLAIMED intent (submitting + matching claim) instead of an approved one. */
   claimId?: string;
+  /** N2: when true, a claim already bound to a signed operation is allowed (relayer paths verify identity at admission). */
+  allowBound?: boolean;
 }
 
 export interface GateClaimInput extends GatePrecheckInput {
@@ -99,6 +108,16 @@ export class AgentPaymentDispatchGate {
   }> {
     const ctx = await this.repo.loadDispatchContext(input.intentId, input.pid);
     if (!ctx) throw new AgentPaymentGateError("not_found", "payment_not_found", "Payment not found");
+    if (input.claimId && !input.allowBound) {
+      const attempt = await this.repo.findDispatchAttemptByClaim(input.claimId);
+      if (attempt && (attempt.boundOperationHash || attempt.sendAdmittedAt)) {
+        throw new AgentPaymentGateError(
+          "conflict",
+          "claim_bound",
+          "Payment dispatch claim is already bound to a signed operation — recover the original operation",
+        );
+      }
+    }
     const provider = await this.providerInfo();
     const evaluation = evaluateAgentPaymentDispatch({
       ...ctx.policy,
@@ -199,14 +218,39 @@ export class AgentPaymentDispatchGate {
     return this.recheck(input);
   }
 
-  /** H2.4: close a claimed attempt only for a proven pre-signature rejection. */
+  /**
+   * N2/N3: atomically bind the claim to one immutable signed-operation identity
+   * and record send admission before any broadcast. Same operation replays;
+   * a different operation conflicts `claim_bound`.
+   */
+  async admitOperation(input: {
+    pid: string;
+    intentId: string;
+    claimId: string;
+    expectedVersion: number;
+    operationHash: string;
+    operation: Prisma.InputJsonValue;
+    now?: Date;
+  }): Promise<AdmitDispatchOperationResult> {
+    return this.repo.admitDispatchOperation({
+      id: input.intentId,
+      pid: input.pid,
+      dispatchClaimId: input.claimId,
+      expectedVersion: input.expectedVersion,
+      operationHash: input.operationHash,
+      operation: input.operation,
+      now: input.now ?? new Date(),
+    });
+  }
+
+  /** H2.4/N3: close a claimed attempt only for a proven pre-signature rejection before any admission. */
   async abandon(input: {
     pid: string;
     intentId: string;
     claimId: string;
     expectedVersion: number;
     now?: Date;
-  }): Promise<{ intent: AgentPaymentIntentRow; attempt: AgentPaymentAttemptRow | null } | null> {
+  }): Promise<AbandonDispatchClaimResult | null> {
     return this.repo.abandonDispatchClaim({
       id: input.intentId,
       pid: input.pid,

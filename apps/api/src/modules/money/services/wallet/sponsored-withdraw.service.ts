@@ -26,6 +26,7 @@ import {
   AgentPaymentDispatchGate,
   toNestAgentPaymentError,
 } from "../agent-payments/agent-payment-dispatch.gate";
+import { boundOperationHash } from "../../../../shared/agent-payment-dispatch";
 import { coseToCompressedSecp256r1 } from "../../../../shared/cose";
 import { requireActiveAuthority } from "../../../../shared/activation";
 import { ACCOUNT_TYPE_SMART, SOLANA_NAMESPACE, SolanaSelection, solanaReferenceFor } from "../../../../shared/chains";
@@ -772,7 +773,15 @@ export class SponsoredWithdrawService {
       "first-action",
       first.assertion.signature,
     ]);
-    const claim = await this.idempotency.claimSlot(pid, dto.nonce, BROADCAST_CHAIN_SOLANA, slotHash, "withdraw");
+    const slotNonce = agent ? `agent:${agent.claimId}` : dto.nonce;
+    await this.recheckAgentWithdraw(pid, agent);
+    await this.admitAgentWithdraw(pid, agent, dto, slotHash, {
+      firstAction: true,
+      activationExpiry: first.expiry,
+      activationFeePolicyVersion: first.feePolicyVersion,
+      activationMaxTotalFeeLamports: first.maxTotalFeeLamports,
+    });
+    const claim = await this.idempotency.claimSlot(pid, slotNonce, BROADCAST_CHAIN_SOLANA, slotHash, "withdraw");
     if (claim.decision === "duplicate" && claim.signature) {
       return {
         signature: claim.signature,
@@ -783,7 +792,7 @@ export class SponsoredWithdrawService {
       };
     }
     if (claim.decision === "duplicate") {
-      const resolved = await this.resolveDuplicateSlot(pid, adapter, accountAddress, "withdraw", dto.nonce, chainNonce, networkFee, protocolFee);
+      const resolved = await this.resolveDuplicateSlot(pid, adapter, accountAddress, "withdraw", slotNonce, chainNonce, networkFee, protocolFee);
       if (resolved) return resolved;
     }
 
@@ -836,12 +845,11 @@ export class SponsoredWithdrawService {
         .then((sig) => ({ signature: sig, result: null }));
     };
 
-    await this.recheckAgentWithdraw(pid, agent);
     let out: { signature: string | null };
     try {
       out = await this.idempotency.broadcastWithResolveThenAct({
         pid,
-        nonce: dto.nonce,
+        nonce: slotNonce,
         chain: BROADCAST_CHAIN_SOLANA,
         entryPoint: "withdraw",
         broadcast: broadcastComposite,
@@ -880,7 +888,7 @@ export class SponsoredWithdrawService {
       await this.recheckAgentWithdraw(pid, agent);
       out = await this.idempotency.broadcastWithResolveThenAct({
         pid,
-        nonce: dto.nonce,
+        nonce: slotNonce,
         chain: BROADCAST_CHAIN_SOLANA,
         entryPoint: "withdraw",
         broadcast: fallbackSpend,
@@ -903,7 +911,7 @@ export class SponsoredWithdrawService {
 
     const confirmation = await adapter.waitForConfirmation(signature, 8, 1000);
     if (confirmation === "failed") {
-      await this.idempotency.recordOutcome(pid, dto.nonce, BROADCAST_CHAIN_SOLANA, "withdraw", "failed", signature);
+      await this.idempotency.recordOutcome(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw", "failed", signature);
       await this.security.log(pid, "withdraw.confirm_failed", { entryPoint: "withdraw", chain: BROADCAST_CHAIN_SOLANA, signature, firstAction: true, mode });
     }
     const status = confirmation === "confirmed" ? "confirmed" : "pending";
@@ -918,7 +926,7 @@ export class SponsoredWithdrawService {
       mode,
     });
     if (status === "confirmed") {
-      await this.idempotency.recordOutcome(pid, dto.nonce, BROADCAST_CHAIN_SOLANA, "withdraw", "confirmed", signature);
+      await this.idempotency.recordOutcome(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw", "confirmed", signature);
       await this.security.log(pid, RelayerH1Events.resolveLanded, {
         chain: BROADCAST_CHAIN_SOLANA,
         entryPoint: "withdraw",
@@ -978,6 +986,9 @@ export class SponsoredWithdrawService {
         version: dto.agentPaymentVersion,
         claimId: dto.agentPaymentClaimId,
         sourceAccountId: chainAccountId,
+        // Bound agent withdrawals verify the operation identity at admission
+        // (identical signed operation replays; a different one conflicts).
+        allowBound: true,
         ...(solChain ? { chain: `solana:${solChain.reference}` } : {}),
       });
     } catch (err) {
@@ -1069,6 +1080,58 @@ export class SponsoredWithdrawService {
     if (!agent?.claimId) return;
     try {
       await this.agentPayments.recheck({ pid, intentId: agent.intentId, claimId: agent.claimId });
+    } catch (err) {
+      throw toNestAgentPaymentError(err);
+    }
+  }
+
+  /**
+   * N2/N3: atomically bind the claim to this exact signed withdraw operation
+   * and record send admission before any relayer slot claim/broadcast. The
+   * identical signed operation replays; anything with a fresh nonce/deadline/
+   * payload conflicts `claim_bound`.
+   */
+  private async admitAgentWithdraw(
+    pid: string,
+    agent: AgentWithdrawContext | null,
+    dto: {
+      asset: string;
+      to: string;
+      depositAddress?: string;
+      amount: string;
+      nonce: string;
+      expiry: number;
+      feePolicyVersion: number;
+      maxTotalFeeLamports: string;
+    },
+    slotHash: string,
+    extra: Record<string, unknown> = {},
+  ): Promise<void> {
+    if (!agent?.claimId) return;
+    const operation = {
+      kind: "solana_withdraw",
+      chain: agent.plan.sourceChain,
+      asset: dto.asset,
+      to: dto.to,
+      depositAddress: dto.depositAddress ?? null,
+      amount: dto.amount,
+      nonce: dto.nonce,
+      expiry: dto.expiry,
+      feePolicyVersion: dto.feePolicyVersion,
+      maxTotalFeeLamports: dto.maxTotalFeeLamports,
+      slotHash,
+      ...extra,
+    };
+    const operationHash = boundOperationHash(["solana_withdraw_v1", operation]);
+    try {
+      await this.agentPayments.admitOperation({
+        pid,
+        intentId: agent.intentId,
+        claimId: agent.claimId,
+        expectedVersion: agent.claimedVersion,
+        operationHash,
+        operation,
+      });
     } catch (err) {
       throw toNestAgentPaymentError(err);
     }
@@ -1286,9 +1349,27 @@ export class SponsoredWithdrawService {
     const nonce = chainNonce;
     const expiry = dto.expiry;
 
+    // Deterministic pre-broadcast token-account check (before admission so a
+    // refused setup never binds the claim).
+    if (dto.asset !== "SOL") {
+      const { PublicKey: TokenPublicKey } = this.pidSolana;
+      const tokenMint = this.pubkeyOr400(TokenPublicKey, dto.asset, "Asset mint");
+      const tokenSourceAta = await adapter.tokenAta(pid, await this.derivationAuthority(pid), tokenMint);
+      if (!(await adapter.hasAccount(tokenSourceAta.toBase58()))) {
+        return this.reject(
+          pid,
+          "withdraw",
+          dto.nonce,
+          "policy-unknown",
+          new BadRequestException("Token account is not registered on this wallet yet"),
+        );
+      }
+    }
+
     // H2: claim the (pid, nonce, chain) slot. Same-signed-intent retries return
     // the recorded signature with no new broadcast; different bytes under the
-    // same nonce throw (conflicting submissions are forbidden).
+    // same nonce throw (conflicting submissions are forbidden). Agent-bound
+    // withdrawals key the slot on the claim binding (N2).
     const slotHash = this.intentHash("withdraw", dto.assertion.signature, [
       dto.asset,
       dto.to,
@@ -1297,9 +1378,12 @@ export class SponsoredWithdrawService {
       dto.expiry,
       version,
     ]);
+    const slotNonce = agent ? `agent:${agent.claimId}` : dto.nonce;
+    await this.recheckAgentWithdraw(pid, agent);
+    await this.admitAgentWithdraw(pid, agent, dto, slotHash);
     const claim = await this.idempotency.claimSlot(
       pid,
-      dto.nonce,
+      slotNonce,
       BROADCAST_CHAIN_SOLANA,
       slotHash,
       "withdraw",
@@ -1318,7 +1402,7 @@ export class SponsoredWithdrawService {
         adapter,
         chain.address,
         "withdraw",
-        dto.nonce,
+        slotNonce,
         chainNonce,
         networkFee,
         protocolFee,
@@ -1327,7 +1411,6 @@ export class SponsoredWithdrawService {
       // Proven non-landing → fall through to the single allowed broadcast.
     }
 
-    await this.recheckAgentWithdraw(pid, agent);
     // ANT-800: ACTIVE path is V4-only (H1). V3 broadcast is closed: the
     // passkey-signed authorization carries `maxTotalFee` and the V4 program
     // enforces `total ≤ maxTotalFee` (FeeExceedsMax). Fee recipients stay
@@ -1336,7 +1419,7 @@ export class SponsoredWithdrawService {
     if (dto.asset === "SOL") {
       const out = await this.idempotency.broadcastWithResolveThenAct({
         pid,
-        nonce: dto.nonce,
+        nonce: slotNonce,
         chain: BROADCAST_CHAIN_SOLANA,
         entryPoint: "withdraw",
         broadcast: async () =>
@@ -1362,19 +1445,9 @@ export class SponsoredWithdrawService {
       signature = out.signature;
     } else {
       const mint = this.pubkeyOr400(PublicKey, dto.asset, "Asset mint");
-      const sourceAta = await adapter.tokenAta(pid, await this.derivationAuthority(pid), mint);
-      if (!(await adapter.hasAccount(sourceAta.toBase58()))) {
-        return this.reject(
-          pid,
-          "withdraw",
-          dto.nonce,
-          "policy-unknown",
-          new BadRequestException("Token account is not registered on this wallet yet"),
-        );
-      }
       const out = await this.idempotency.broadcastWithResolveThenAct({
         pid,
-        nonce: dto.nonce,
+        nonce: slotNonce,
         chain: BROADCAST_CHAIN_SOLANA,
         entryPoint: "withdraw",
         broadcast: () =>
@@ -1417,7 +1490,7 @@ export class SponsoredWithdrawService {
     const confirmation = await adapter.waitForConfirmation(signature, 8, 1000);
     if (confirmation === "failed") {
       // Post-confirmation failure: alert, never rebroadcast (H2.iii).
-      await this.idempotency.recordOutcome(pid, dto.nonce, BROADCAST_CHAIN_SOLANA, "withdraw", "failed", signature);
+      await this.idempotency.recordOutcome(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw", "failed", signature);
       // Post-confirmation failure is not an intent rejection (closed H1.ii
       // cause set): legacy-namespace alert row, never rebroadcast.
       await this.security.log(pid, "withdraw.confirm_failed", {
@@ -1437,7 +1510,7 @@ export class SponsoredWithdrawService {
       ...(feePolicyWarning ? { feePolicyWarning } : {}),
     });
     if (status === "confirmed") {
-      await this.idempotency.recordOutcome(pid, dto.nonce, BROADCAST_CHAIN_SOLANA, "withdraw", "confirmed", signature);
+      await this.idempotency.recordOutcome(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw", "confirmed", signature);
       await this.security.log(pid, RelayerH1Events.resolveLanded, {
         chain: BROADCAST_CHAIN_SOLANA,
         entryPoint: "withdraw",

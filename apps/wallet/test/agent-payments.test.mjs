@@ -21,6 +21,7 @@ import {
 import {
   AgentPaymentsApiError,
   abandonAgentPaymentDispatch,
+  admitAgentPaymentDispatch,
   approveAgentPayment,
   checkAgentPaymentDispatch,
   claimAgentPaymentDispatch,
@@ -34,6 +35,7 @@ import {
   agentPaymentErrorMessage,
   buildAbandonDispatchRequest,
   buildApproveRequest,
+  buildDispatchAdmissionRequest,
   buildDispatchCheckRequest,
   buildDispatchRequest,
   buildRejectRequest,
@@ -65,6 +67,13 @@ import {
   readPendingAgentAction,
   savePendingAgentAction,
 } from "../src/feat/agent/utils/agentPendingActions.ts";
+import {
+  createPendingActionMemory,
+  evidenceRetained,
+  flushPendingAgentAction,
+  persistPendingAction,
+  resolvePendingAction,
+} from "../src/feat/agent/utils/agentPendingSync.ts";
 
 const DIGEST = "a".repeat(64);
 const NOW = Date.parse("2026-12-20T12:00:00Z");
@@ -1092,10 +1101,19 @@ describe("hardening regressions: simulated plans, dispatch claims and verified S
     assert.ok(solBranch.indexOf("checkClaimPolicy(current)") < solBranch.indexOf("sendPhantomTransaction("));
     assert.equal(source.includes("sendPreparedWithPhantom("), false, "external wallet sign no longer combines connect + sign");
 
-    // Returned hashes are stored durably before attaching; definitive pre-sign rejection abandons the claim.
-    assert.match(source, /savePendingAgentAction\(view\.id, \{ kind: "submit"/);
+    // Returned hashes are retained in memory + durably before attaching; definitive pre-sign rejection abandons the claim.
+    assert.match(source, /pendingMemoryRef\.current\.set\(view\.id, action\)/);
+    assert.match(source, /persistPendingAction\(view\.id, action\)/);
+    assert.match(source, /resolvePendingAction\(view\.id, pendingMemoryRef\.current\)/);
     assert.match(source, /abandonClaim\(claimed\)/);
-    assert.match(source, /readPendingAgentAction\(view\.id\)/);
+
+    // N3: external branches admit immediately after the live check and BEFORE the wallet signer.
+    assert.ok(evmBranch.indexOf("checkClaimPolicy(current)") < evmBranch.indexOf("admitExternalClaim(current, prepared)"));
+    assert.ok(evmBranch.indexOf("admitExternalClaim(current, prepared)") < evmBranch.indexOf("sendMetaMaskTransaction("));
+    assert.ok(solBranch.indexOf("checkClaimPolicy(current)") < solBranch.indexOf("admitExternalClaim(current, prepared)"));
+    assert.ok(solBranch.indexOf("admitExternalClaim(current, prepared)") < solBranch.indexOf("sendPhantomTransaction("));
+    // Post-admission catch never abandons.
+    assert.match(source, /if \(admitted\) \{[\s\S]*?if \(claimed && !admitted/);
   });
 });
 
@@ -1253,5 +1271,266 @@ describe("hardening round 2: pre-signer check, abandon, durable retry, external 
       if (prevWindow === undefined) delete globalThis.window;
       else globalThis.window = prevWindow;
     }
+  });
+});
+
+describe("hardening round 3: N3 pre-signer admission and N4 durable attachment", () => {
+  const TX = "0x" + "a".repeat(64);
+  const REF = `evm:56:${TX}`;
+  const submitReq = { expectedVersion: 4, signedOperationRef: REF, chainTxHash: TX, claimId: "claim-1" };
+  const submitAction = { kind: "submit", request: submitReq };
+
+  it("N4: reports durable-save failures explicitly (throwing setItem, absent storage) instead of pretending saved", () => {
+    const throwingSet = {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error("quota exceeded");
+      },
+      removeItem: () => {},
+    };
+    assert.deepEqual(persistPendingAction("pay-1", submitAction, throwingSet), {
+      ok: false,
+      reason: "write_failed",
+    });
+    assert.deepEqual(persistPendingAction("pay-1", submitAction, null), { ok: false, reason: "unavailable" });
+    const okStore = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+    assert.deepEqual(persistPendingAction("pay-1", submitAction, okStore), { ok: true });
+  });
+
+  it("N4: getItem throwing is explicit when memory has no copy; memory still wins when present", () => {
+    const throwingGet = {
+      getItem: () => {
+        throw new Error("storage blocked");
+      },
+      setItem: () => {},
+      removeItem: () => {},
+    };
+    const empty = createPendingActionMemory();
+    assert.deepEqual(resolvePendingAction("pay-1", empty, throwingGet), {
+      action: null,
+      storageError: "read_failed",
+    });
+    assert.deepEqual(resolvePendingAction("pay-1", empty, null), {
+      action: null,
+      storageError: "unavailable",
+    });
+    const memory = createPendingActionMemory();
+    memory.set("pay-1", submitAction);
+    assert.deepEqual(resolvePendingAction("pay-1", memory, throwingGet), {
+      action: submitAction,
+      storageError: null,
+    });
+  });
+
+  it("N4: POSTs directly from the in-memory action even when storage fails; evidence retained on the server clears", async () => {
+    const memory = createPendingActionMemory();
+    memory.set("pay-1", submitAction);
+    const throwingStore = {
+      getItem: () => {
+        throw new Error("blocked");
+      },
+      setItem: () => {
+        throw new Error("blocked");
+      },
+      removeItem: () => {},
+    };
+    assert.equal(persistPendingAction("pay-1", memory.get("pay-1"), throwingStore).ok, false);
+    const updated = {
+      ...makeView({ status: "submitted", version: 5, chainTxHash: TX, signedOperationRef: REF }),
+    };
+    const api = fakeTransport({
+      "POST /v1/agent/payments/pay-1/submission": { ok: true, data: updated },
+    });
+    const action = resolvePendingAction("pay-1", memory, throwingStore).action;
+    assert.deepEqual(action, submitAction);
+    const result = await flushPendingAgentAction({
+      id: "pay-1",
+      action,
+      api,
+      getView: async () => updated,
+    });
+    assert.equal(result.outcome, "retained");
+    assert.equal(api.calls.length, 1);
+    assert.deepEqual(api.calls[0].body, submitReq);
+    assert.equal(result.view.chainTxHash, TX);
+  });
+
+  it("N4: evidence on a recovered attempt alone counts as retained; exact pair required", () => {
+    const view = makeView({
+      status: "completed",
+      chainTxHash: null,
+      signedOperationRef: null,
+      attempts: [{ id: "att-1", chainTxHash: TX, signedOperationRef: REF }],
+    });
+    assert.equal(evidenceRetained(view, submitReq), true);
+    assert.equal(evidenceRetained({ ...view, attempts: [{ id: "att-1", chainTxHash: TX, signedOperationRef: "solana:x" }] }, submitReq), false);
+    assert.equal(evidenceRetained(makeView({ chainTxHash: TX, signedOperationRef: null }), submitReq), false);
+  });
+
+  it("N4: recovered view with null hash is never cleared; POST runs and preserves the returned hash when unconfirmed", async () => {
+    const recovered = makeView({ status: "completed", version: 5, chainTxHash: null, signedOperationRef: null });
+    const api = fakeTransport({
+      "POST /v1/agent/payments/pay-1/submission": {
+        ok: false,
+        data: { error: { code: "conflict", reason: "already_dispatched", message: "Payment was already dispatched" } },
+      },
+      "GET /v1/agent/payments/pay-1": { ok: true, data: recovered },
+    });
+    const result = await flushPendingAgentAction({
+      id: "pay-1",
+      action: submitAction,
+      api,
+      getView: () => getAgentPayment(api, "pay-1"),
+      currentView: recovered,
+    });
+    assert.equal(result.outcome, "keep");
+    assert.equal(result.recoveryRef, TX);
+    assert.match(result.message, new RegExp(TX));
+    assert.equal(api.calls[0].path, "/v1/agent/payments/pay-1/submission");
+  });
+
+  it("N4: terminal failed view with an outstanding returned hash keeps the local evidence for recovery", async () => {
+    const failed = makeView({ status: "failed", version: 5, chainTxHash: null, signedOperationRef: null });
+    const api = fakeTransport({
+      "POST /v1/agent/payments/pay-1/submission": {
+        ok: false,
+        data: { error: { code: "conflict", reason: "status_failed", message: "Payment is no longer executable" } },
+      },
+      "GET /v1/agent/payments/pay-1": { ok: true, data: failed },
+    });
+    const memory = createPendingActionMemory();
+    memory.set("pay-1", submitAction);
+    const result = await flushPendingAgentAction({
+      id: "pay-1",
+      action: submitAction,
+      api,
+      getView: () => getAgentPayment(api, "pay-1"),
+      currentView: failed,
+    });
+    assert.equal(result.outcome, "keep");
+    assert.equal(result.recoveryRef, TX);
+    assert.deepEqual(memory.get("pay-1"), submitAction, "local evidence preserved for reconciliation");
+    // A failed status alone never triggers a clear.
+    assert.equal(api.calls.some((c) => c.path.endsWith("/submission")), true);
+  });
+
+  it("N4: successful retry clears only when the server returns the exact hash/ref", async () => {
+    const updated = makeView({ status: "submitted", version: 5, chainTxHash: TX, signedOperationRef: REF });
+    const api = fakeTransport({
+      "POST /v1/agent/payments/pay-1/submission": { ok: true, data: updated },
+    });
+    const memory = createPendingActionMemory();
+    memory.set("pay-1", submitAction);
+    const result = await flushPendingAgentAction({
+      id: "pay-1",
+      action: submitAction,
+      api,
+      getView: async () => updated,
+    });
+    assert.equal(result.outcome, "retained");
+    if (result.outcome === "retained" || result.outcome === "cleared") {
+      memory.delete("pay-1");
+      clearPendingAgentAction("pay-1", { getItem: () => null, setItem: () => {}, removeItem: () => {} });
+    }
+    assert.equal(memory.get("pay-1"), null);
+
+    // Server returns a view without the hash -> not retained, keep evidence.
+    const apiMissing = fakeTransport({
+      "POST /v1/agent/payments/pay-1/submission": {
+        ok: true,
+        data: makeView({ status: "submitted", version: 5, chainTxHash: null, signedOperationRef: null }),
+      },
+      "GET /v1/agent/payments/pay-1": {
+        ok: true,
+        data: makeView({ status: "submitted", version: 5, chainTxHash: null, signedOperationRef: null }),
+      },
+    });
+    const missing = await flushPendingAgentAction({
+      id: "pay-1",
+      action: submitAction,
+      api: apiMissing,
+      getView: () => getAgentPayment(apiMissing, "pay-1"),
+    });
+    assert.equal(missing.outcome, "keep");
+    assert.equal(missing.recoveryRef, TX);
+  });
+
+  it("N3: builds and posts the pre-signer admission request for external wallets only", async () => {
+    const view = makeView({ status: "submitting", version: 4, dispatchClaimId: "claim-1" });
+    const evmReq = buildDispatchAdmissionRequest(view, {
+      ok: true,
+      mode: "external_evm",
+      reference: "56",
+      from: "0x" + "A".repeat(40),
+      to: "0x" + "B".repeat(40),
+      amount: "1000",
+      providerCode: "metamask",
+    });
+    assert.deepEqual(evmReq, {
+      claimId: "claim-1",
+      expectedVersion: 4,
+      operation: `evm:56:0x${"a".repeat(40)}:0x${"b".repeat(40)}:1000:native:${FUTURE}`,
+    });
+    const solReq = buildDispatchAdmissionRequest(view, {
+      ok: true,
+      mode: "external_solana",
+      from: "11111111111111111111111111111111",
+      to: "22222222222222222222222222222222",
+      amount: "5000000",
+      chain: "solana:mainnet-beta",
+    });
+    assert.equal(
+      solReq?.operation,
+      `solana:11111111111111111111111111111111:22222222222222222222222222222222:5000000:SOL:${FUTURE}`,
+    );
+    assert.equal(
+      buildDispatchAdmissionRequest(view, {
+        ok: true,
+        mode: "smart_evm",
+        chainReference: "56",
+        from: SOURCE,
+        to: DEPOSIT,
+        value: "1",
+        data: "0x",
+      }),
+      null,
+    );
+    const api = fakeTransport({
+      "POST /v1/agent/payments/pay_abc123/dispatch/admit": { ok: true, data: { ok: true } },
+    });
+    assert.deepEqual(await admitAgentPaymentDispatch(api, "pay_abc123", evmReq), { ok: true });
+    assert.equal(api.calls[0].path, "/v1/agent/payments/pay_abc123/dispatch/admit");
+    assert.deepEqual(api.calls[0].body, evmReq);
+  });
+
+  it("N3: a post-admission abandon report stays submitting and clears only the pending abandon action", async () => {
+    const abandoned = { kind: "abandon", request: { claimId: "claim-1", expectedVersion: 4, reason: "signer_rejected" } };
+    const stillSubmitting = makeView({ status: "submitting", version: 4, dispatchClaimId: "claim-1" });
+    const api = fakeTransport({
+      "POST /v1/agent/payments/pay-1/abandon": {
+        ok: false,
+        data: { error: { code: "conflict", reason: "operation_admitted", message: "A signed operation was already admitted" } },
+      },
+      "GET /v1/agent/payments/pay-1": { ok: true, data: stillSubmitting },
+    });
+    const result = await flushPendingAgentAction({
+      id: "pay-1",
+      action: abandoned,
+      api,
+      getView: () => getAgentPayment(api, "pay-1"),
+    });
+    assert.equal(result.outcome, "cleared");
+    assert.equal(result.view?.status, "submitting");
+    assert.match(result.message ?? "", /pending for reconciliation/);
+  });
+
+  it("N4/N3: review screen wires explicit storage failure, recovery reference, memory-first flush and admission guard", () => {
+    const source = readFileSync(new URL("../src/pages/agent/AgentPaymentReview.tsx", import.meta.url), "utf8");
+    assert.match(source, /Couldn't save recovery info on this device/);
+    assert.match(source, /Recovery reference \$\{result\.recoveryRef\}/);
+    assert.match(source, /createPendingActionMemory\(\)/);
+    assert.match(source, /admitExternalClaim\(current, prepared\)/);
+    assert.match(source, /if \(admitted\)/);
+    assert.match(source, /if \(claimed && !admitted && \(!signerInvoked/);
   });
 });

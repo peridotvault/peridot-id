@@ -98,6 +98,26 @@ export interface AbandonDispatchClaimArgs {
   now: Date;
 }
 
+export type AbandonDispatchClaimResult =
+  | { status: "abandoned"; intent: AgentPaymentIntentRow; attempt: AgentPaymentAttemptRow | null }
+  | { status: "admitted"; intent: AgentPaymentIntentRow; attempt: AgentPaymentAttemptRow | null };
+
+export interface AdmitDispatchOperationArgs {
+  id: string;
+  pid: string;
+  dispatchClaimId: string;
+  expectedVersion: number;
+  operationHash: string;
+  operation: Prisma.InputJsonValue;
+  now: Date;
+}
+
+export interface AdmitDispatchOperationResult {
+  intent: AgentPaymentIntentRow;
+  attempt: AgentPaymentAttemptRow;
+  replay: boolean;
+}
+
 export interface AttachProviderEvidenceArgs {
   id: string;
   pid: string;
@@ -426,6 +446,9 @@ export class AgentPaymentsRepository {
           dispatchClaimId: args.dispatchClaimId,
           status: "claimed",
           providerRef: updated.providerRef,
+          boundOperationHash: null,
+          boundOperation: Prisma.JsonNull,
+          sendAdmittedAt: null,
           data: {
             sourceChain: updated.sourceChain,
             sourceAsset: updated.sourceAsset,
@@ -510,15 +533,189 @@ export class AgentPaymentsRepository {
   }
 
   /**
-   * H2.4: close a claimed attempt for a proven pre-signature rejection. CAS on
-   * submitting + version + claim; the intent becomes terminal `failed` (no
-   * fresh debit on this intent, out of the open quota count).
+   * N2: atomically bind the claim to one immutable signed-operation identity
+   * and record send admission (row lock on the intent). First bind wins; the
+   * same operation replays idempotently; a different operation is refused
+   * before any broadcast/signer acceptance. Admission survives timeout/lost
+   * attachments: the claim stays bound to the original operation.
    */
-  async abandonDispatchClaim(args: AbandonDispatchClaimArgs): Promise<{
-    intent: AgentPaymentIntentRow;
-    attempt: AgentPaymentAttemptRow | null;
-  } | null> {
+  async admitDispatchOperation(args: AdmitDispatchOperationArgs): Promise<AdmitDispatchOperationResult> {
     return this.db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM agent_payment_intents WHERE id = ${args.id} AND pid = ${args.pid} FOR UPDATE`;
+      const intent = await tx.agentPaymentIntent.findFirst({ where: { id: args.id, pid: args.pid } });
+      if (!intent) {
+        throw new AgentPaymentGateError("not_found", "payment_not_found", "Payment not found");
+      }
+      if (intent.status !== "submitting" || intent.dispatchClaimId !== args.dispatchClaimId) {
+        throw new AgentPaymentGateError("conflict", "already_dispatched", "Payment dispatch claim is not active");
+      }
+      if (intent.version !== args.expectedVersion) {
+        throw new AgentPaymentGateError("conflict", "stale_version", "Payment version is stale — refresh and review again");
+      }
+      if (
+        intent.expiresAt.getTime() <= args.now.getTime() ||
+        (intent.executionExpiresAt && intent.executionExpiresAt.getTime() <= args.now.getTime()) ||
+        (intent.quoteExpiresAt && intent.quoteExpiresAt.getTime() <= args.now.getTime())
+      ) {
+        throw new AgentPaymentGateError("conflict", "expired", "Payment request has expired");
+      }
+      const attempt = await tx.agentPaymentAttempt.findFirst({
+        where: { intentId: args.id, dispatchClaimId: args.dispatchClaimId },
+      });
+      if (!attempt) {
+        throw new AgentPaymentGateError("conflict", "already_dispatched", "Payment dispatch claim is not active");
+      }
+      if (attempt.boundOperationHash) {
+        if (attempt.boundOperationHash !== args.operationHash) {
+          throw new AgentPaymentGateError(
+            "conflict",
+            "claim_bound",
+            "Payment dispatch claim is already bound to a different signed operation — recover the original operation",
+          );
+        }
+        return { intent, attempt, replay: true };
+      }
+      if (
+        intent.chainTxHash ||
+        intent.signedOperationRef ||
+        attempt.chainTxHash ||
+        attempt.signedOperationRef ||
+        attempt.sendAdmittedAt
+      ) {
+        throw new AgentPaymentGateError("conflict", "claim_bound", "Payment dispatch claim is already bound");
+      }
+      const bound = await tx.agentPaymentAttempt.updateMany({
+        where: { id: attempt.id, boundOperationHash: null, sendAdmittedAt: null },
+        data: {
+          boundOperationHash: args.operationHash,
+          boundOperation: args.operation,
+          sendAdmittedAt: args.now,
+          updatedAt: args.now,
+        },
+      });
+      if (bound.count === 0) {
+        const latestAttempt = await tx.agentPaymentAttempt.findUniqueOrThrow({ where: { id: attempt.id } });
+        if (latestAttempt.boundOperationHash !== args.operationHash) {
+          throw new AgentPaymentGateError(
+            "conflict",
+            "claim_bound",
+            "Payment dispatch claim is already bound to a different signed operation — recover the original operation",
+          );
+        }
+        return { intent, attempt: latestAttempt, replay: true };
+      }
+      const updatedAttempt = await tx.agentPaymentAttempt.findUniqueOrThrow({ where: { id: attempt.id } });
+      await tx.agentPaymentEvent.create({
+        data: {
+          intentId: args.id,
+          attemptId: attempt.id,
+          type: "dispatch_operation_admitted",
+          actor: "user",
+          data: {
+            dispatchClaimId: args.dispatchClaimId,
+            operationHash: args.operationHash,
+          },
+        },
+      });
+      return { intent, attempt: updatedAttempt, replay: false };
+    });
+  }
+
+  /**
+   * N3: record a post-admission cancellation report as an audit incident
+   * without changing lifecycle state (used when the claim already moved on).
+   */
+  async recordDispatchAbandonmentIncident(args: {
+    id: string;
+    pid: string;
+    dispatchClaimId: string;
+    now: Date;
+  }): Promise<boolean> {
+    return this.db.$transaction(async (tx) => {
+      const intent = await tx.agentPaymentIntent.findFirst({ where: { id: args.id, pid: args.pid } });
+      if (!intent || intent.dispatchClaimId !== args.dispatchClaimId) return false;
+      const attempt = await tx.agentPaymentAttempt.findFirst({
+        where: { intentId: args.id, dispatchClaimId: args.dispatchClaimId },
+      });
+      const admitted =
+        Boolean(intent.chainTxHash || intent.signedOperationRef) ||
+        Boolean(
+          attempt &&
+            (attempt.boundOperationHash ||
+              attempt.sendAdmittedAt ||
+              attempt.chainTxHash ||
+              attempt.signedOperationRef),
+        );
+      if (!admitted) return false;
+      await tx.agentPaymentEvent.create({
+        data: {
+          intentId: args.id,
+          ...(attempt ? { attemptId: attempt.id } : {}),
+          type: "dispatch_abandonment_reported",
+          actor: "user",
+          data: {
+            reason: "signer_rejected",
+            dispatchClaimId: args.dispatchClaimId,
+            disposition: "admitted_incident",
+          },
+        },
+      });
+      return true;
+    });
+  }
+
+  async findDispatchAttemptByClaim(claimId: string): Promise<AgentPaymentAttemptRow | null> {
+    return this.db.agentPaymentAttempt.findFirst({ where: { dispatchClaimId: claimId } });
+  }
+
+  /**
+   * N3: close a claimed attempt for a proven pre-signature rejection ONLY while
+   * no signed operation has been admitted. An admitted claim (bound operation,
+   * sendAdmittedAt, or any attached broadcast ref) records a cancellation
+   * incident event and stays submitting for reconciliation — never failed.
+   * CAS under a row lock so admission/abandon races serialize.
+   */
+  async abandonDispatchClaim(args: AbandonDispatchClaimArgs): Promise<AbandonDispatchClaimResult | null> {
+    return this.db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM agent_payment_intents WHERE id = ${args.id} AND pid = ${args.pid} FOR UPDATE`;
+      const intent = await tx.agentPaymentIntent.findFirst({
+        where: {
+          id: args.id,
+          pid: args.pid,
+          status: "submitting",
+          version: args.expectedVersion,
+          dispatchClaimId: args.dispatchClaimId,
+        },
+      });
+      if (!intent) return null;
+      const attempt = await tx.agentPaymentAttempt.findFirst({
+        where: { intentId: args.id, dispatchClaimId: args.dispatchClaimId },
+      });
+      const admitted =
+        Boolean(intent.chainTxHash || intent.signedOperationRef) ||
+        Boolean(
+          attempt &&
+            (attempt.boundOperationHash ||
+              attempt.sendAdmittedAt ||
+              attempt.chainTxHash ||
+              attempt.signedOperationRef),
+        );
+      if (admitted) {
+        await tx.agentPaymentEvent.create({
+          data: {
+            intentId: args.id,
+            ...(attempt ? { attemptId: attempt.id } : {}),
+            type: "dispatch_abandonment_reported",
+            actor: "user",
+            data: {
+              reason: "signer_rejected",
+              dispatchClaimId: args.dispatchClaimId,
+              disposition: "admitted_incident",
+            },
+          },
+        });
+        return { status: "admitted", intent, attempt };
+      }
       const updated = await tx.agentPaymentIntent.updateMany({
         where: {
           id: args.id,
@@ -541,16 +738,13 @@ export class AgentPaymentsRepository {
         },
       });
       if (updated.count === 0) return null;
-      const attempt = await tx.agentPaymentAttempt.findFirst({
-        where: { intentId: args.id, dispatchClaimId: args.dispatchClaimId },
-      });
       if (attempt) {
         await tx.agentPaymentAttempt.update({
           where: { id: attempt.id },
           data: { status: "failed", updatedAt: args.now },
         });
       }
-      const intent = await tx.agentPaymentIntent.findUniqueOrThrow({ where: { id: args.id } });
+      const latest = await tx.agentPaymentIntent.findUniqueOrThrow({ where: { id: args.id } });
       await tx.agentPaymentEvent.create({
         data: {
           intentId: args.id,
@@ -560,14 +754,18 @@ export class AgentPaymentsRepository {
           data: { reason: "signer_rejected", dispatchClaimId: args.dispatchClaimId },
         },
       });
-      return { intent, attempt };
+      const updatedAttempt = attempt
+        ? await tx.agentPaymentAttempt.findUniqueOrThrow({ where: { id: attempt.id } })
+        : null;
+      return { status: "abandoned", intent: latest, attempt: updatedAttempt };
     });
   }
 
   /**
-   * H2.1: attach corroborated provider evidence to an existing dispatch claim
-   * (lost response / failed broadcast attach). Never creates a claim or a new
-   * attempt; CAS on submitting + version + claim.
+   * H2.1 / N5: attach corroborated provider evidence to an existing dispatch
+   * claim (lost response / failed broadcast attach). Never creates a claim or a
+   * new attempt; CAS on submitting + version + claim. Validated source refs
+   * are persisted on BOTH the intent and the claimed attempt in one transaction.
    */
   async attachProviderEvidence(args: AttachProviderEvidenceArgs): Promise<{
     intent: AgentPaymentIntentRow;
@@ -584,6 +782,8 @@ export class AgentPaymentsRepository {
         },
         data: {
           ...args.data,
+          ...(args.chainTxHash ? { chainTxHash: args.chainTxHash } : {}),
+          ...(args.signedOperationRef ? { signedOperationRef: args.signedOperationRef } : {}),
           status: args.nextStatus,
           version: { increment: 1 },
           updatedAt: args.now,
@@ -614,7 +814,10 @@ export class AgentPaymentsRepository {
           data: args.event.data,
         },
       });
-      return { intent, attempt };
+      const updatedAttempt = attempt
+        ? await tx.agentPaymentAttempt.findFirst({ where: { id: attempt.id } })
+        : null;
+      return { intent, attempt: updatedAttempt };
     });
   }
 

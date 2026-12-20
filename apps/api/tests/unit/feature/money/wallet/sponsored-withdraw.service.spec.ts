@@ -88,6 +88,7 @@ function makeGate() {
       deadlineMs: Date.now() + 60_000,
     })),
     recheck: jest.fn(async () => ({ intent: {}, plan: agentPlan(), deadlineMs: Date.now() + 60_000 })),
+    admitOperation: jest.fn(async () => ({ intent: {}, attempt: {}, replay: false })),
     markBroadcast: jest.fn(async () => ({ intent: {}, attempt: null })),
     chainExpiryBound: (deadlineMs: number) => Math.floor(deadlineMs / 1000) - 30,
   };
@@ -1087,5 +1088,143 @@ describe("SponsoredWithdrawService — agent payment funding binding", () => {
     );
     adapterMock.isActivated.mockResolvedValue(true);
     adapterMock.getNonce.mockResolvedValue(7n);
+  });
+});
+
+describe("SponsoredWithdrawService hardening round 3 (N2 Solana operation binding)", () => {
+  const agentDto = {
+    ...base,
+    agentPaymentIntentId: "payment-intent-1",
+    agentPaymentVersion: 3,
+    agentPaymentClaimId: "claim-1",
+  };
+
+  it("binds the exact signed withdraw operation before the relayer slot/broadcast and keys the slot on the claim", async () => {
+    const { service, gate, idempotency } = setup();
+    const res = await service.withdraw(IDENTITY_ID, agentDto);
+    expect(res.signature).toBe("sig-sponsor-sol");
+    expect(gate.admitOperation).toHaveBeenCalledTimes(1);
+    const args = (gate.admitOperation as jest.Mock).mock.calls[0][0];
+    expect(args).toMatchObject({
+      pid: IDENTITY_ID,
+      intentId: "payment-intent-1",
+      claimId: "claim-1",
+      expectedVersion: 3,
+    });
+    expect(args.operationHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(args.operation).toMatchObject({
+      kind: "solana_withdraw",
+      asset: "SOL",
+      to: DEST,
+      amount: "5000000",
+      nonce: "7",
+      expiry: 1_000_300,
+    });
+    expect(gate.admitOperation.mock.invocationCallOrder[0]).toBeLessThan(
+      adapterMock.sponsoredWithdrawSolV4.mock.invocationCallOrder[0],
+    );
+    expect(idempotency.claimSlot).toHaveBeenCalledWith(
+      IDENTITY_ID,
+      "agent:claim-1",
+      "solana",
+      expect.any(String),
+      "withdraw",
+    );
+    expect(idempotency.broadcastWithResolveThenAct).toHaveBeenCalledWith(
+      expect.objectContaining({ nonce: "agent:claim-1" }),
+    );
+  });
+
+  it("N2: after a broadcast whose attachment failed, a fresh nonce/expiry on the same claim is rejected claim_bound before broadcast", async () => {
+    const { service, gate, idempotency } = setup();
+    adapterMock.sponsoredWithdrawSolV4.mockResolvedValue("sig-first");
+    let boundHash: string | null = null;
+    (gate.admitOperation as jest.Mock).mockImplementation(async (args: { operationHash: string }) => {
+      if (boundHash && boundHash !== args.operationHash) {
+        throw new AgentPaymentGateError("conflict", "claim_bound", "Payment dispatch claim is already bound to a different signed operation");
+      }
+      const replay = boundHash === args.operationHash;
+      boundHash = args.operationHash;
+      return { intent: {}, attempt: {}, replay };
+    });
+    gate.markBroadcast.mockRejectedValueOnce(new Error("db write failed"));
+    const first = await service.withdraw(IDENTITY_ID, agentDto);
+    expect(first.signature).toBe("sig-first");
+    const calls = adapterMock.sponsoredWithdrawSolV4.mock.calls.length;
+
+    // Fresh expiry (re-signed operation) on the same claim -> rejected before broadcast.
+    const fresh = await service
+      .withdraw(IDENTITY_ID, { ...agentDto, expiry: 1_000_350 })
+      .catch((e: unknown) => e);
+    expect(fresh).toBeInstanceOf(ConflictException);
+    expect((fresh as ConflictException).getResponse()).toMatchObject({ reason: "claim_bound" });
+    expect(adapterMock.sponsoredWithdrawSolV4.mock.calls.length).toBe(calls);
+
+    // Identical signed operation replay is idempotent (relayer duplicate -> same signature, no second broadcast).
+    idempotency.claimSlot.mockResolvedValueOnce({ decision: "duplicate", signature: "sig-first" });
+    const replay = await service.withdraw(IDENTITY_ID, agentDto);
+    expect(replay.signature).toBe("sig-first");
+    expect(adapterMock.sponsoredWithdrawSolV4.mock.calls.length).toBe(calls);
+  });
+
+  it("N2: concurrent withdraw calls with different operations on one claim bind/broadcast exactly one", async () => {
+    const { service, gate } = setup();
+    let boundHash: string | null = null;
+    (gate.admitOperation as jest.Mock).mockImplementation(async (args: { operationHash: string }) => {
+      if (boundHash && boundHash !== args.operationHash) {
+        throw new AgentPaymentGateError("conflict", "claim_bound", "Payment dispatch claim is already bound to a different signed operation");
+      }
+      const replay = boundHash === args.operationHash;
+      boundHash = args.operationHash;
+      return { intent: {}, attempt: {}, replay };
+    });
+    const before = adapterMock.sponsoredWithdrawSolV4.mock.calls.length;
+    const results = await Promise.allSettled([
+      service.withdraw(IDENTITY_ID, { ...agentDto, expiry: 1_000_310 }),
+      service.withdraw(IDENTITY_ID, { ...agentDto, expiry: 1_000_320 }),
+    ]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    const rejected = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+    expect(rejected?.reason).toBeInstanceOf(ConflictException);
+    expect((rejected?.reason as ConflictException).getResponse()).toMatchObject({ reason: "claim_bound" });
+    expect(adapterMock.sponsoredWithdrawSolV4.mock.calls.length).toBe(before + 1);
+  });
+
+  it("N3: first-action bound withdraw admits before broadcast and keys the slot on the claim", async () => {
+    adapterMock.isActivated.mockResolvedValue(false);
+    adapterMock.getNonce.mockResolvedValue(0n);
+    const { service, gate, idempotency } = setup();
+    const firstAction = {
+      ...base,
+      nonce: "0",
+      quotedNetworkFeeLamports: "908000",
+      maxTotalFeeLamports: "1362000",
+      agentPaymentIntentId: "payment-intent-1",
+      agentPaymentVersion: 3,
+      agentPaymentClaimId: "claim-1",
+      activation: {
+        expiry: 1_000_300,
+        feePolicyVersion: 2,
+        quotedActivationLamports: "908000",
+        maxTotalFeeLamports: "1362000",
+        assertion: assertion as never,
+      },
+    };
+    const res = await service.withdraw(IDENTITY_ID, firstAction);
+    expect(res.signature).toBe("sig-first-action");
+    expect(gate.admitOperation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        claimId: "claim-1",
+        expectedVersion: 3,
+        operation: expect.objectContaining({ firstAction: true }),
+      }),
+    );
+    expect(idempotency.claimSlot).toHaveBeenCalledWith(
+      IDENTITY_ID,
+      "agent:claim-1",
+      "solana",
+      expect.any(String),
+      "withdraw",
+    );
   });
 });

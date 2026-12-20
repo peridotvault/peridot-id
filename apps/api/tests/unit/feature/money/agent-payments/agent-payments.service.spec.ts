@@ -311,6 +311,9 @@ class FakeRepo {
       status: "claimed",
       chainTxHash: null,
       signedOperationRef: null,
+      boundOperationHash: null,
+      boundOperation: null,
+      sendAdmittedAt: null,
       providerRef: row.providerRef ?? null,
       data: {},
       createdAt: args.now,
@@ -329,6 +332,102 @@ class FakeRepo {
     return { intent: structuredClone(row), attempt: structuredClone(attempt) };
   }
 
+  async findDispatchAttemptByClaim(claimId: string) {
+    const attempt = this.attempts.find((a) => a.dispatchClaimId === claimId) ?? null;
+    return attempt ? structuredClone(attempt) : null;
+  }
+
+  async recordDispatchAbandonmentIncident(args: Record<string, any>) {
+    const row = this.intents.get(args.id);
+    if (!row || row.pid !== args.pid || row.dispatchClaimId !== args.dispatchClaimId) return false;
+    const attempt = this.attempts.find(
+      (a) => a.intentId === row.id && a.dispatchClaimId === args.dispatchClaimId,
+    );
+    const admitted =
+      Boolean(row.chainTxHash || row.signedOperationRef) ||
+      Boolean(
+        attempt &&
+          (attempt.boundOperationHash ||
+            attempt.sendAdmittedAt ||
+            attempt.chainTxHash ||
+            attempt.signedOperationRef),
+      );
+    if (!admitted) return false;
+    this.events.push({
+      id: this.nextId("evt"),
+      intentId: row.id,
+      attemptId: attempt?.id ?? null,
+      type: "dispatch_abandonment_reported",
+      actor: "user",
+      data: {
+        reason: "signer_rejected",
+        dispatchClaimId: args.dispatchClaimId,
+        disposition: "admitted_incident",
+      },
+      createdAt: args.now,
+    });
+    return true;
+  }
+
+  async admitDispatchOperation(args: Record<string, any>) {
+    const row = this.intents.get(args.id);
+    if (!row || row.pid !== args.pid) {
+      throw new AgentPaymentGateError("not_found", "payment_not_found", "Payment not found");
+    }
+    if (row.status !== "submitting" || row.dispatchClaimId !== args.dispatchClaimId) {
+      throw new AgentPaymentGateError("conflict", "already_dispatched", "Payment dispatch claim is not active");
+    }
+    if (row.version !== args.expectedVersion) {
+      throw new AgentPaymentGateError("conflict", "stale_version", "Payment version is stale — refresh and review again");
+    }
+    if (
+      row.expiresAt.getTime() <= args.now.getTime() ||
+      (row.executionExpiresAt && row.executionExpiresAt.getTime() <= args.now.getTime()) ||
+      (row.quoteExpiresAt && row.quoteExpiresAt.getTime() <= args.now.getTime())
+    ) {
+      throw new AgentPaymentGateError("conflict", "expired", "Payment request has expired");
+    }
+    const attempt = this.attempts.find(
+      (a) => a.intentId === row.id && a.dispatchClaimId === args.dispatchClaimId,
+    );
+    if (!attempt) {
+      throw new AgentPaymentGateError("conflict", "already_dispatched", "Payment dispatch claim is not active");
+    }
+    if (attempt.boundOperationHash) {
+      if (attempt.boundOperationHash !== args.operationHash) {
+        throw new AgentPaymentGateError(
+          "conflict",
+          "claim_bound",
+          "Payment dispatch claim is already bound to a different signed operation — recover the original operation",
+        );
+      }
+      return { intent: structuredClone(row), attempt: structuredClone(attempt), replay: true };
+    }
+    if (
+      row.chainTxHash ||
+      row.signedOperationRef ||
+      attempt.chainTxHash ||
+      attempt.signedOperationRef ||
+      attempt.sendAdmittedAt
+    ) {
+      throw new AgentPaymentGateError("conflict", "claim_bound", "Payment dispatch claim is already bound");
+    }
+    attempt.boundOperationHash = args.operationHash;
+    attempt.boundOperation = args.operation;
+    attempt.sendAdmittedAt = args.now;
+    attempt.updatedAt = args.now;
+    this.events.push({
+      id: this.nextId("evt"),
+      intentId: row.id,
+      attemptId: attempt.id,
+      type: "dispatch_operation_admitted",
+      actor: "user",
+      data: { dispatchClaimId: args.dispatchClaimId, operationHash: args.operationHash },
+      createdAt: args.now,
+    });
+    return { intent: structuredClone(row), attempt: structuredClone(attempt), replay: false };
+  }
+
   async abandonDispatchClaim(args: Record<string, any>) {
     const row = this.intents.get(args.id);
     if (!row) return null;
@@ -340,6 +439,33 @@ class FakeRepo {
     ) {
       return null;
     }
+    const attempt =
+      this.attempts.find((a) => a.intentId === row.id && a.dispatchClaimId === args.dispatchClaimId) ?? null;
+    const admitted =
+      Boolean(row.chainTxHash || row.signedOperationRef) ||
+      Boolean(
+        attempt &&
+          (attempt.boundOperationHash ||
+            attempt.sendAdmittedAt ||
+            attempt.chainTxHash ||
+            attempt.signedOperationRef),
+      );
+    if (admitted) {
+      this.events.push({
+        id: this.nextId("evt"),
+        intentId: row.id,
+        attemptId: attempt?.id ?? null,
+        type: "dispatch_abandonment_reported",
+        actor: "user",
+        data: {
+          reason: "signer_rejected",
+          dispatchClaimId: args.dispatchClaimId,
+          disposition: "admitted_incident",
+        },
+        createdAt: args.now,
+      });
+      return { status: "admitted", intent: structuredClone(row), attempt: attempt ? structuredClone(attempt) : null };
+    }
     row.status = "failed";
     row.version += 1;
     row.failedAt = args.now;
@@ -350,8 +476,6 @@ class FakeRepo {
       observedAt: args.now.toISOString(),
     };
     row.updatedAt = args.now;
-    const attempt =
-      this.attempts.find((a) => a.intentId === row.id && a.dispatchClaimId === args.dispatchClaimId) ?? null;
     if (attempt) {
       attempt.status = "failed";
       attempt.updatedAt = args.now;
@@ -365,7 +489,7 @@ class FakeRepo {
       data: { reason: "signer_rejected", dispatchClaimId: args.dispatchClaimId },
       createdAt: args.now,
     });
-    return { intent: structuredClone(row), attempt: attempt ? structuredClone(attempt) : null };
+    return { status: "abandoned", intent: structuredClone(row), attempt: attempt ? structuredClone(attempt) : null };
   }
 
   async attachProviderEvidence(args: Record<string, any>) {
@@ -1949,5 +2073,272 @@ describe("AgentPaymentsService hardening round 2 (H2 recovery, claim check, aban
       "conflict",
       "status_failed",
     );
+  });
+});
+
+describe("AgentPaymentsService hardening round 3 (N2 binding, N3 admission) via real gate/repo", () => {
+  it("N2: binds one immutable operation per claim; identical replay idempotent; different operation conflicts claim_bound before anything else", async () => {
+    const { service, repo, gate } = setup();
+    const { id, approval } = await approved(service);
+    const claim = await claimDispatch(service, id, approval);
+    const claimId = claim.payment.dispatchClaimId as string;
+    const version = claim.payment.version;
+    const opA = { operationHash: "a".repeat(64), operation: { kind: "evm_execute", deadline: 1 } };
+    const opB = { operationHash: "b".repeat(64), operation: { kind: "evm_execute", deadline: 2 } };
+
+    const first = await gate.admitOperation({ pid: PID, intentId: id, claimId, expectedVersion: version, ...opA });
+    expect(first.replay).toBe(false);
+    const replay = await gate.admitOperation({ pid: PID, intentId: id, claimId, expectedVersion: version, ...opA });
+    expect(replay.replay).toBe(true);
+    await expect(
+      gate.admitOperation({ pid: PID, intentId: id, claimId, expectedVersion: version, ...opB }),
+    ).rejects.toMatchObject({ reason: "claim_bound" });
+
+    // A bound claim cannot be re-blessed by a quote/precheck unless the path
+    // verifies operation identity at admission (Solana relayer path).
+    await expect(gate.precheck({ pid: PID, intentId: id, version, claimId })).rejects.toMatchObject({
+      reason: "claim_bound",
+    });
+    await expect(
+      gate.precheck({ pid: PID, intentId: id, version, claimId, allowBound: true }),
+    ).resolves.toBeTruthy();
+
+    expect((repo.intents.get(id) as IntentRow).status).toBe("submitting");
+    expect(repo.attempts.filter((a) => a.intentId === id && a.kind === "dispatch")).toHaveLength(1);
+  });
+
+  it("N2: concurrent different operations on one claim bind exactly once", async () => {
+    const { service, repo, gate } = setup();
+    const { id, approval } = await approved(service);
+    const claim = await claimDispatch(service, id, approval);
+    const claimId = claim.payment.dispatchClaimId as string;
+    const version = claim.payment.version;
+    const results = await Promise.allSettled([
+      gate.admitOperation({
+        pid: PID,
+        intentId: id,
+        claimId,
+        expectedVersion: version,
+        operationHash: "1".repeat(64),
+        operation: { kind: "evm_execute", deadline: 1 },
+      }),
+      gate.admitOperation({
+        pid: PID,
+        intentId: id,
+        claimId,
+        expectedVersion: version,
+        operationHash: "2".repeat(64),
+        operation: { kind: "evm_execute", deadline: 2 },
+      }),
+    ]);
+    const fulfilled = results.filter((r) => r.status === "fulfilled");
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect((rejected[0].reason as AgentPaymentGateError).reason).toBe("claim_bound");
+    const attempt = repo.attempts.find((a) => a.intentId === id && a.kind === "dispatch") as Record<string, any>;
+    expect([("1".repeat(64)), ("2".repeat(64))]).toContain(attempt.boundOperationHash);
+    expect(attempt.sendAdmittedAt).toBeInstanceOf(Date);
+  });
+
+  it("N3: /abandon conflicts after admission or after broadcast-before-attachment; incident recorded, submitting kept, no quota release as failed", async () => {
+    const { service, repo, gate } = setup();
+    const { id, approval } = await approved(service);
+    const claim = await claimDispatch(service, id, approval);
+    const claimId = claim.payment.dispatchClaimId as string;
+    const version = claim.payment.version;
+    await gate.admitOperation({
+      pid: PID,
+      intentId: id,
+      claimId,
+      expectedVersion: version,
+      operationHash: "c".repeat(64),
+      operation: { kind: "evm_execute", deadline: 1 },
+    });
+
+    await expectPaymentError(
+      service.abandonInjectedDispatch(PID, id, { claimId, expectedVersion: version, reason: "signer_rejected" }),
+      "conflict",
+      "operation_admitted",
+    );
+    const row = repo.intents.get(id) as IntentRow;
+    expect(row.status).toBe("submitting");
+    expect(row.version).toBe(version);
+    expect(row.failedAt).toBeNull();
+    const attempt = repo.attempts.find((a) => a.intentId === id && a.kind === "dispatch") as Record<string, any>;
+    expect(attempt.status).toBe("claimed");
+    expect(repo.events.some((e) => e.intentId === id && e.type === "dispatch_abandonment_reported")).toBe(true);
+
+    // Broadcast landed but attach failed: still submitting with attempt refs;
+    // abandon must still conflict, never terminalize.
+    attempt.chainTxHash = "0x" + "f".repeat(64);
+    await expectPaymentError(
+      service.abandonInjectedDispatch(PID, id, { claimId, expectedVersion: version, reason: "signer_rejected" }),
+      "conflict",
+      "operation_admitted",
+    );
+    expect((repo.intents.get(id) as IntentRow).status).toBe("submitting");
+  });
+
+  it("N3: external admission binds the operation, identical replay is ok, different conflicts; abandon only wins pre-admission", async () => {
+    const { service, repo } = setup();
+    const { id, approval } = await approved(service);
+    const claim = await claimDispatch(service, id, approval);
+    const claimId = claim.payment.dispatchClaimId as string;
+    const version = claim.payment.version;
+    const operation = "evm:56:0x1111111111111111111111111111111111111111:0x2222222222222222222222222222222222222222:1000:native";
+
+    await expect(
+      service.admitInjectedDispatch(PID, id, { claimId, expectedVersion: version, operation }),
+    ).resolves.toEqual({ ok: true });
+    await expect(
+      service.admitInjectedDispatch(PID, id, { claimId, expectedVersion: version, operation }),
+    ).resolves.toEqual({ ok: true });
+    await expectPaymentError(
+      service.admitInjectedDispatch(PID, id, {
+        claimId,
+        expectedVersion: version,
+        operation: operation.replace("1000", "2000"),
+      }),
+      "conflict",
+      "claim_bound",
+    );
+    await expectPaymentError(
+      service.abandonInjectedDispatch(PID, id, { claimId, expectedVersion: version, reason: "signer_rejected" }),
+      "conflict",
+      "operation_admitted",
+    );
+    expect((repo.intents.get(id) as IntentRow).status).toBe("submitting");
+  });
+
+  it("N3: simultaneous admission vs abandon is atomic and never yields failed + admitted", async () => {
+    const { service, gate } = setup();
+    const { id, approval } = await approved(service);
+    const claim = await claimDispatch(service, id, approval);
+    const claimId = claim.payment.dispatchClaimId as string;
+    const version = claim.payment.version;
+    const results = await Promise.allSettled([
+      service.admitInjectedDispatch(PID, id, {
+        claimId,
+        expectedVersion: version,
+        operation: "solana:11111111111111111111111111111111:22222222222222222222222222222222:1000:SOL",
+      }),
+      service.abandonInjectedDispatch(PID, id, { claimId, expectedVersion: version, reason: "signer_rejected" }),
+    ]);
+    const [admitResult, abandonResult] = results;
+    const latest = await service.getUserPayment(PID, id);
+    if (abandonResult.status === "fulfilled") {
+      expect(latest.status).toBe("failed");
+      expect(admitResult.status).toBe("rejected");
+    } else {
+      expect(latest.status).toBe("submitting");
+      expect(admitResult.status).toBe("fulfilled");
+      expect((abandonResult.reason as { reason?: string }).reason).toBe("operation_admitted");
+    }
+    expect(
+      results.filter((r) => r.status === "fulfilled").length +
+        results.filter((r) => r.status === "rejected").length,
+    ).toBe(2);
+    // exactly one of the two mutually exclusive outcomes happened
+    expect(latest.status === "failed" && admitResult.status === "fulfilled").toBe(false);
+    void gate;
+  });
+
+  it("N3: abandon after the broadcast was attached records an admitted incident and conflicts (never failed)", async () => {
+    const { service, repo, gate } = setup();
+    const { id, approval } = await approved(service);
+    const claim = await claimDispatch(service, id, approval);
+    const claimId = claim.payment.dispatchClaimId as string;
+    await gate.admitOperation({
+      pid: PID,
+      intentId: id,
+      claimId,
+      expectedVersion: claim.payment.version,
+      operationHash: "e".repeat(64),
+      operation: { kind: "evm_execute", deadline: 1 },
+    });
+    const txHash = `0x${"5".repeat(64)}`;
+    await gate.markBroadcast({
+      pid: PID,
+      intentId: id,
+      claimId,
+      expectedVersion: claim.payment.version,
+      chainTxHash: txHash,
+      signedOperationRef: `evm:56:${txHash}`,
+      now: new Date(),
+    });
+    await expectPaymentError(
+      service.abandonInjectedDispatch(PID, id, {
+        claimId,
+        expectedVersion: claim.payment.version,
+        reason: "signer_rejected",
+      }),
+      "conflict",
+      "operation_admitted",
+    );
+    const latest = await service.getUserPayment(PID, id);
+    expect(["submitted", "settling", "completed"]).toContain(latest.status);
+    expect(repo.events.some((e) => e.intentId === id && e.type === "dispatch_abandonment_reported")).toBe(true);
+  });
+
+  it("N5: identical /submission replay after provider recovery is idempotent, not already_dispatched", async () => {
+    const { service, provider } = setup();
+    const { id, approval } = await approved(service);
+    const claim = await claimDispatch(service, id, approval);
+    const deposit = (await service.getUserPayment(PID, id)).quote.depositAddress;
+    const txHash = `0x${"9".repeat(64)}`;
+    provider.recordDepositToAddress(deposit, {
+      state: "completed",
+      deliveredAmount: claim.payment.fundingPlan?.destinationMinAmount ?? "997500000000000000",
+      txRefs: [txHash],
+    });
+    const recovered = await service.getUserPayment(PID, id);
+    expect(recovered.status).toBe("completed");
+    expect(recovered.chainTxHash).toBe(txHash);
+    expect(recovered.signedOperationRef).toBe(`evm:56:${txHash}`);
+
+    const replay = await service.submitExecution(PID, id, {
+      expectedVersion: claim.payment.version,
+      signedOperationRef: `evm:56:${txHash}`,
+      chainTxHash: txHash,
+      claimId: claim.payment.dispatchClaimId as string,
+    });
+    expect(replay.status).toBe("completed");
+    expect(replay.chainTxHash).toBe(txHash);
+    // A different hash on the terminal record is still a conflict.
+    await expectPaymentError(
+      service.submitExecution(PID, id, {
+        expectedVersion: claim.payment.version,
+        signedOperationRef: `evm:56:0x${"8".repeat(64)}`,
+        chainTxHash: `0x${"8".repeat(64)}`,
+        claimId: claim.payment.dispatchClaimId as string,
+      }),
+      "conflict",
+      "already_dispatched",
+    );
+  });
+});
+
+describe("AgentPaymentsService hardening round 3 N5 provenance", () => {
+  it("does not persist destination txRefs as proven source chainTxHash/signedOperationRef during recovery", async () => {
+    const provider = new MockPaymentProvider();
+    const { service } = setup({ provider });
+    const { id, approval } = await approved(service);
+    const claim = await claimDispatch(service, id, approval);
+    const destinationTx = `0x${"7".repeat(64)}`;
+    jest.spyOn(provider, "getStatus").mockResolvedValue({
+      state: "completed",
+      corroborated: true,
+      chainTxHash: null,
+      deliveredAmount: claim.payment.fundingPlan?.destinationMinAmount ?? "997500000000000000",
+      txRefs: [destinationTx],
+      observedAt: new Date(),
+    });
+    const detail = await service.getUserPayment(PID, id);
+    expect(detail.chainTxHash).toBeNull();
+    expect(detail.signedOperationRef).toBeNull();
+    const attempt = detail.attempts.find((a) => a.kind === "dispatch");
+    expect(attempt?.chainTxHash).toBeNull();
+    expect(attempt?.signedOperationRef).toBeNull();
   });
 });

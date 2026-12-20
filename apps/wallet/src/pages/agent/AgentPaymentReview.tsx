@@ -44,6 +44,7 @@ import {
   agentPaymentErrorMessage,
   buildAbandonDispatchRequest,
   buildApproveRequest,
+  buildDispatchAdmissionRequest,
   buildDispatchCheckRequest,
   buildDispatchRequest,
   buildRejectRequest,
@@ -66,24 +67,30 @@ import {
   statusLabel,
   submissionFromSignature,
   type AssetMetadata,
+  type PreparedSigning,
 } from "../../feat/agent/utils/agentPaymentsModel";
 import {
   AgentPaymentsApiError,
-  abandonAgentPaymentDispatch,
+  admitAgentPaymentDispatch,
   approveAgentPayment,
   checkAgentPaymentDispatch,
   claimAgentPaymentDispatch,
   getAgentPayment,
   getAgentPaymentReceipt,
   rejectAgentPayment,
-  submitAgentPayment,
   toAgentPaymentFailure,
 } from "../../feat/agent/utils/agentPaymentsApi";
 import {
   clearPendingAgentAction,
-  readPendingAgentAction,
-  savePendingAgentAction,
+  type PendingAgentAction,
 } from "../../feat/agent/utils/agentPendingActions";
+import {
+  createPendingActionMemory,
+  flushPendingAgentAction,
+  persistPendingAction,
+  resolvePendingAction,
+  type FlushPendingResult,
+} from "../../feat/agent/utils/agentPendingSync";
 import { loadAssetMetadata } from "../../feat/agent/utils/agentAssetCatalog";
 
 /** Trim the middle of a long address for glanceable labels (full value shown in the detail rows). */
@@ -120,6 +127,7 @@ export function AgentPaymentReview({
   const [loadFailure, setLoadFailure] = useState<ReturnType<typeof toAgentPaymentFailure> | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
   const [action, setAction] = useState<Action>(null);
   const [signingPhase, setSigningPhase] = useState<SigningPhase>("idle");
   const [feeQuote, setFeeQuote] = useState<NormalizedFeeQuote | null>(null);
@@ -133,6 +141,7 @@ export function AgentPaymentReview({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const feeDecisionRef = useRef<((ok: boolean) => void) | null>(null);
   const mountedRef = useRef(true);
+  const pendingMemoryRef = useRef(createPendingActionMemory());
 
   useEffect(() => {
     mountedRef.current = true;
@@ -165,67 +174,69 @@ export function AgentPaymentReview({
   );
 
   /**
+   * N4/N3: finish one pending action directly from the in-memory object. A
+   * returned hash is cleared ONLY after the server confirms the exact
+   * hash/ref on the intent or attempt; conflicts/terminal views without it
+   * preserve the evidence and surface a recovery reference.
+   */
+  const applyFlushResult = useCallback(
+    (viewId: string, action: PendingAgentAction, result: FlushPendingResult): boolean => {
+      if (result.outcome === "retained" || result.outcome === "cleared") {
+        pendingMemoryRef.current.delete(viewId);
+        clearPendingAgentAction(viewId);
+        if (mountedRef.current) {
+          if (result.view) setPayment((prev) => (prev ? { ...prev, ...result.view } : prev));
+          if (result.message) setNotice(result.message);
+          setRecoveryNotice(null);
+        }
+        return true;
+      }
+      if (mountedRef.current) {
+        if (result.view) setPayment((prev) => (prev ? { ...prev, ...result.view } : prev));
+        setActionError(result.failure ? agentPaymentErrorMessage(result.failure) : result.message);
+        if (result.recoveryRef && action.kind === "submit") {
+          setRecoveryNotice(
+            `Recovery reference ${result.recoveryRef}: this transaction was signed but PeridotID has not recorded it yet. Keep this reference and retry when you're back online.`,
+          );
+        }
+      }
+      return false;
+    },
+    [],
+  );
+
+  const flushPendingAction = useCallback(
+    async (view: AgentPaymentDetailView, action: PendingAgentAction): Promise<boolean> => {
+      const result = await flushPendingAgentAction({
+        id: view.id,
+        action,
+        api: peridot,
+        getView: () => getAgentPayment(peridot, view.id),
+        currentView: view,
+      });
+      return applyFlushResult(view.id, action, result);
+    },
+    [peridot, applyFlushResult],
+  );
+
+  /**
    * Finish a durable pending action for this payment (returned tx hash attach
-   * or definitive pre-signature reject). Never discards a hash: a transient
-   * failure leaves the action stored for the next load/refresh.
+   * or definitive pre-signature reject). Memory wins over storage; storage
+   * failures are visible, never a silent return.
    */
   const flushPendingFor = useCallback(
     async (view: AgentPaymentView) => {
-      const pending = readPendingAgentAction(view.id);
-      if (!pending) return false;
-      if (pending.kind === "abandon" && view.status !== "submitting") {
-        clearPendingAgentAction(view.id);
-        return true;
+      const resolved = resolvePendingAction(view.id, pendingMemoryRef.current);
+      if (resolved.storageError && mountedRef.current) {
+        setRecoveryNotice(
+          "Couldn't read saved recovery state from this browser. If you recently signed a transaction, keep its transaction hash until PeridotID confirms it.",
+        );
       }
-      if (
-        pending.kind === "submit" &&
-        (view.chainTxHash === pending.request.chainTxHash ||
-          ["submitted", "settling", "completed", "refunded", "reconciliation_required", "failed"].includes(view.status))
-      ) {
-        clearPendingAgentAction(view.id);
-        return true;
-      }
-      try {
-        if (pending.kind === "submit") {
-          const updated = await submitAgentPayment(peridot, view.id, pending.request);
-          clearPendingAgentAction(view.id);
-          if (mountedRef.current) {
-            setPayment((prev) => (prev ? { ...prev, ...updated } : prev));
-            setNotice("Submitted. PeridotID is tracking settlement — a pending payment is not a receipt.");
-          }
-          return true;
-        }
-        const updated = await abandonAgentPaymentDispatch(peridot, view.id, pending.request);
-        clearPendingAgentAction(view.id);
-        if (mountedRef.current) {
-          setPayment((prev) => (prev ? { ...prev, ...updated } : prev));
-          setNotice("Signing was cancelled before anything was signed.");
-        }
-        return true;
-      } catch (e) {
-        const failure = toAgentPaymentFailure(e);
-        // Reconcile a moot action against fresh server state before surfacing.
-        if (failure.code === "conflict" || failure.code === "not_found") {
-          try {
-            const fresh = await getAgentPayment(peridot, view.id);
-            const settled =
-              pending.kind === "submit"
-                ? fresh.chainTxHash === pending.request.chainTxHash
-                : fresh.status !== "submitting";
-            if (settled) {
-              clearPendingAgentAction(view.id);
-              if (mountedRef.current) setPayment((prev) => (prev ? { ...prev, ...fresh } : prev));
-              return true;
-            }
-          } catch {
-            /* keep the pending action for a later attempt */
-          }
-        }
-        if (mountedRef.current) setActionError(agentPaymentErrorMessage(failure));
-        return false;
-      }
+      if (!resolved.action) return false;
+      pendingMemoryRef.current.set(view.id, resolved.action);
+      return flushPendingAction(view as AgentPaymentDetailView, resolved.action);
     },
-    [peridot],
+    [flushPendingAction],
   );
 
   const load = useCallback(
@@ -374,7 +385,17 @@ export function AgentPaymentReview({
     }
     setAction("submitting");
     setSigningPhase("submitting");
-    savePendingAgentAction(view.id, { kind: "submit", request: decision.request });
+    const action: PendingAgentAction = { kind: "submit", request: decision.request };
+    // Retain in memory first, then attempt durable storage. A storage failure
+    // is explicit and visible with the returned hash; the POST still runs from
+    // the in-memory action object.
+    pendingMemoryRef.current.set(view.id, action);
+    const saved = persistPendingAction(view.id, action);
+    if (!saved.ok && mountedRef.current) {
+      setRecoveryNotice(
+        `Couldn't save recovery info on this device (${saved.reason}). Keep this transaction hash until PeridotID confirms it: ${decision.request.chainTxHash}`,
+      );
+    }
     await flushPendingFor(view);
   };
 
@@ -403,8 +424,20 @@ export function AgentPaymentReview({
   const abandonClaim = async (claimed: AgentPaymentView): Promise<boolean> => {
     const req = buildAbandonDispatchRequest(claimed);
     if (!req) return false;
-    savePendingAgentAction(claimed.id, { kind: "abandon", request: req });
+    const action: PendingAgentAction = { kind: "abandon", request: req };
+    pendingMemoryRef.current.set(claimed.id, action);
+    const saved = persistPendingAction(claimed.id, action);
+    if (!saved.ok && mountedRef.current) {
+      setRecoveryNotice(`Couldn't save cancellation recovery info on this device (${saved.reason}).`);
+    }
     return flushPendingFor(claimed);
+  };
+
+  /** N3: external-wallet pre-signer admission (after /dispatch/check, before signer). */
+  const admitExternalClaim = async (claimed: AgentPaymentView, prepared: PreparedSigning): Promise<void> => {
+    const req = buildDispatchAdmissionRequest(claimed, prepared);
+    if (!req) throw new Error("This payment can't be admitted for signing — nothing was signed.");
+    await admitAgentPaymentDispatch(peridot, claimed.id, req);
   };
 
   // Every funding route reserves the dispatch claim first (before fee review /
@@ -428,6 +461,7 @@ export function AgentPaymentReview({
     setActionError(null);
     let claimed: AgentPaymentView | null = null;
     let signerInvoked = false;
+    let admitted = false;
     try {
       if (prepared.mode === "smart_solana") {
         const current = await claimExternalDispatch(view);
@@ -520,6 +554,8 @@ export function AgentPaymentReview({
           providerCode: prepared.providerCode,
         });
         await checkClaimPolicy(current);
+        await admitExternalClaim(current, prepared);
+        admitted = true;
         signerInvoked = true;
         const txHash = await sendMetaMaskTransaction({
           from: prepared.from,
@@ -557,6 +593,8 @@ export function AgentPaymentReview({
           ...(prepared.mint ? { mint: prepared.mint } : {}),
         });
         await checkClaimPolicy(current);
+        await admitExternalClaim(current, prepared);
+        admitted = true;
         signerInvoked = true;
         const signature = await sendPhantomTransaction(preparedTx.transaction);
         setSigningPhase("submitting");
@@ -566,11 +604,27 @@ export function AgentPaymentReview({
       if (!mountedRef.current) return;
       setFeeQuote(null);
       setSigningPhase("idle");
+      // N3: once a signed operation was admitted (external pre-signer admit,
+      // or the server relayer admitted the signed operation), never infer
+      // no-funding from an error string: the claim stays submitting for
+      // reconciliation and /abandon must conflict.
+      if (admitted) {
+        const message =
+          e instanceof AgentPaymentsApiError
+            ? agentPaymentErrorMessage(toAgentPaymentFailure(e))
+            : signatureResultFromError(e).message;
+        setNotice(message);
+        setActionError(
+          "The operation was admitted for signing — this payment stays pending for reconciliation and can't be cancelled. Don't send funds again.",
+        );
+        await load({ silent: true });
+        return;
+      }
       // Proven pre-signature failure (or rejection before any signature/tx):
       // close the claimed attempt as failed so no fresh debit is possible and
       // pending quota is released. Only definitive rejections qualify; after a
       // signer ran, timeouts/unknown outcomes stay submitting for reconciliation.
-      if (claimed && (!signerInvoked || isDefinitivePreSignRejection(e))) {
+      if (claimed && !admitted && (!signerInvoked || isDefinitivePreSignRejection(e))) {
         const message =
           e instanceof AgentPaymentsApiError
             ? agentPaymentErrorMessage(toAgentPaymentFailure(e))
@@ -765,12 +819,17 @@ export function AgentPaymentReview({
         </SectionHead>
       </Section>
 
-      {(notice || actionError || loadFailure) && (
-        <Section className={actionError || loadFailure ? "border-t-danger/40 bg-danger/10" : undefined}>
+      {(notice || actionError || recoveryNotice || loadFailure) && (
+        <Section className={actionError || loadFailure || recoveryNotice ? "border-t-danger/40 bg-danger/10" : undefined}>
           <SectionHead className="flex flex-col gap-1 py-3">
             {notice && (
               <p role="status" className="font-sans text-sm text-foreground">
                 {notice}
+              </p>
+            )}
+            {recoveryNotice && (
+              <p role="alert" className="font-sans text-sm text-foreground">
+                {recoveryNotice}
               </p>
             )}
             {actionError && (

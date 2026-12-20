@@ -2,6 +2,7 @@
 // smart-account payment"). No React, no network — views and node:test both use it.
 import type {
   AbandonAgentPaymentDispatchRequest,
+  AdmitAgentPaymentDispatchRequest,
   AgentPaymentDetailView,
   AgentPaymentFundingPlan,
   AgentPaymentPrivacyMode,
@@ -332,6 +333,45 @@ export function shouldFetchReceipt(status: AgentPaymentStatus): boolean {
 }
 
 const CLAIM_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/;
+
+const ADMIT_OPERATION_RE = /^[A-Za-z0-9._:/+=-]{8,512}$/;
+
+/**
+ * N3: external-wallet pre-signer admission request (sent after
+ * /dispatch/check and immediately BEFORE the wallet signer is invoked).
+ */
+export function buildDispatchAdmissionRequest(
+  view: AgentPaymentView,
+  prepared: PreparedSigning,
+): AdmitAgentPaymentDispatchRequest | null {
+  if (view.status !== "submitting" || !view.dispatchClaimId) return null;
+  const expiry = view.fundingPlan?.expiresAt ?? view.expiresAt;
+  let operation: string;
+  if (prepared.ok && prepared.mode === "external_evm") {
+    operation = [
+      "evm",
+      prepared.reference,
+      prepared.from.toLowerCase(),
+      prepared.to.toLowerCase(),
+      prepared.amount,
+      prepared.contract ? prepared.contract.toLowerCase() : "native",
+      expiry,
+    ].join(":");
+  } else if (prepared.ok && prepared.mode === "external_solana") {
+    operation = [
+      "solana",
+      prepared.from,
+      prepared.to,
+      prepared.amount,
+      prepared.mint ?? "SOL",
+      expiry,
+    ].join(":");
+  } else {
+    return null;
+  }
+  if (!ADMIT_OPERATION_RE.test(operation)) return null;
+  return { claimId: view.dispatchClaimId, expectedVersion: view.version, operation };
+}
 
 /** Claim-bound live dispatch check request (called immediately before any signer). */
 export function buildDispatchCheckRequest(claimId: string | null | undefined): CheckAgentPaymentDispatchRequest | null {

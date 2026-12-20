@@ -4,6 +4,7 @@
 // re-run immediately before broadcast: kill switch, live identity, live grant
 // scope/source selection, source ownership/chain, provider simulation and the
 // frozen approval plan/version/digest/deadlines.
+import { createHash } from "node:crypto";
 import { AGENT_PAYMENT_CHAIN_EXPIRY_MARGIN_SECONDS } from "@peridotvault/pid-types";
 import type { AgentPaymentFundingPlan } from "@peridotvault/pid-types";
 
@@ -16,6 +17,15 @@ export class AgentPaymentGateError extends Error {
     super(message);
     this.name = "AgentPaymentGateError";
   }
+}
+
+/**
+ * N2: immutable identity for one signed operation bound to a dispatch claim.
+ * Callers pass a canonical array/object of the signed bytes hash plus every
+ * execution-bound scalar (chain, target, amount, nonce, deadline, slot).
+ */
+export function boundOperationHash(operation: unknown): string {
+  return createHash("sha256").update(JSON.stringify(operation)).digest("hex");
 }
 
 /** Exact base-unit integer string from Prisma Decimal/BigInt/string (never scientific notation). */

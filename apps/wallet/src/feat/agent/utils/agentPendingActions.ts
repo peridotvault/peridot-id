@@ -53,32 +53,59 @@ function isValid(value: unknown): value is PendingAgentAction {
   return false;
 }
 
-export function readPendingAgentAction(id: string, storage: StorageLike | null = defaultStorage()): PendingAgentAction | null {
-  if (!storage || !CLAIM_ID_RE.test(id)) return null;
+export type PendingReadResult =
+  | { action: PendingAgentAction | null; error: null }
+  | { action: null; error: "unavailable" | "read_failed" };
+
+export function readPendingAgentActionResult(
+  id: string,
+  storage: StorageLike | null = defaultStorage(),
+): PendingReadResult {
+  if (!CLAIM_ID_RE.test(id)) return { action: null, error: null };
+  if (!storage) return { action: null, error: "unavailable" };
+  let raw: string | null;
   try {
-    const raw = storage.getItem(PREFIX + id);
-    if (!raw) return null;
+    raw = storage.getItem(PREFIX + id);
+  } catch {
+    return { action: null, error: "read_failed" };
+  }
+  if (!raw) return { action: null, error: null };
+  try {
     const parsed = JSON.parse(raw) as unknown;
     if (!isValid(parsed)) {
-      storage.removeItem(PREFIX + id);
-      return null;
+      try {
+        storage.removeItem(PREFIX + id);
+      } catch {
+        /* malformed entry is unusable either way */
+      }
+      return { action: null, error: null };
     }
-    return parsed;
+    return { action: parsed, error: null };
   } catch {
-    return null;
+    return { action: null, error: "read_failed" };
   }
 }
+
+export function readPendingAgentAction(id: string, storage: StorageLike | null = defaultStorage()): PendingAgentAction | null {
+  return readPendingAgentActionResult(id, storage).action;
+}
+
+export type PendingSaveResult =
+  | { ok: true }
+  | { ok: false; reason: "invalid" | "unavailable" | "write_failed" };
 
 export function savePendingAgentAction(
   id: string,
   action: PendingAgentAction,
   storage: StorageLike | null = defaultStorage(),
-): void {
-  if (!storage || !CLAIM_ID_RE.test(id) || !isValid(action)) return;
+): PendingSaveResult {
+  if (!storage) return { ok: false, reason: "unavailable" };
+  if (!CLAIM_ID_RE.test(id) || !isValid(action)) return { ok: false, reason: "invalid" };
   try {
     storage.setItem(PREFIX + id, JSON.stringify(action));
+    return { ok: true };
   } catch {
-    /* storage unavailable — the caller still surfaces the failure */
+    return { ok: false, reason: "write_failed" };
   }
 }
 

@@ -13,6 +13,7 @@ import {
 } from "@nestjs/common";
 import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
 import type {
+  AdmitAgentPaymentDispatchResponse,
   AgentPaymentDetailView,
   CheckAgentPaymentDispatchResponse,
   ClaimAgentPaymentDispatchResponse,
@@ -29,6 +30,7 @@ import { FirstPartySessionGuard } from "../../../../shared/first-party-session.g
 import { JwtAuthGuard } from "../../../../shared/jwt-auth.guard";
 import {
   AbandonAgentPaymentDispatchDto,
+  AdmitAgentPaymentDispatchDto,
   ApproveAgentPaymentDto,
   CheckAgentPaymentDispatchDto,
   DispatchAgentPaymentDto,
@@ -156,7 +158,28 @@ export class AgentPaymentsController {
     }
   }
 
-  /** Definitive pre-signature rejection after a dispatch claim (terminal failed). */
+  /** External-wallet pre-signer admission (before invoking the wallet signer). */
+  @Post(":id/dispatch/admit")
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
+  @UseGuards(JwtAuthGuard, FirstPartySessionGuard, CsrfOriginGuard)
+  async dispatchAdmit(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("id", ParseUUIDPipe) id: string,
+    @Body() dto: AdmitAgentPaymentDispatchDto,
+  ): Promise<AdmitAgentPaymentDispatchResponse> {
+    try {
+      return await this.payments.admitInjectedDispatch(user.pid, id, {
+        claimId: dto.claimId,
+        expectedVersion: dto.expectedVersion,
+        operation: dto.operation,
+      });
+    } catch (err) {
+      mapError(err);
+    }
+  }
+
+  /** Pre-signature rejection after a dispatch claim (terminal failed only pre-admission). */
   @Post(":id/abandon")
   @HttpCode(HttpStatus.OK)
   @Throttle({ default: { limit: 30, ttl: 60000 } })

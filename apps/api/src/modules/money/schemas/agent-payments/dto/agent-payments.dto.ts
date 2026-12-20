@@ -39,6 +39,20 @@ export class CheckAgentPaymentDispatchDto {
   claimId!: string;
 }
 
+export class AdmitAgentPaymentDispatchDto {
+  @IsString()
+  @Matches(/^[A-Za-z0-9._:-]{1,64}$/, { message: "claimId is invalid" })
+  claimId!: string;
+
+  @IsInt()
+  @Min(1)
+  expectedVersion!: number;
+
+  @IsString()
+  @Matches(/^[A-Za-z0-9._:/+=-]{8,512}$/, { message: "operation is invalid" })
+  operation!: string;
+}
+
 export class AbandonAgentPaymentDispatchDto {
   @IsString()
   @Matches(/^[A-Za-z0-9._:-]{1,64}$/, { message: "claimId is invalid" })

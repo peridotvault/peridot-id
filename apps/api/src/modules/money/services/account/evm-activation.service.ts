@@ -28,6 +28,7 @@ import {
   AgentPaymentDispatchGate,
   toNestAgentPaymentError,
 } from "../agent-payments/agent-payment-dispatch.gate";
+import { boundOperationHash } from "../../../../shared/agent-payment-dispatch";
 import { classifyActivation, requireActiveAuthority } from "../../../../shared/activation";
 import { ACCOUNT_TYPE_SMART, EIP155_NAMESPACE } from "../../../../shared/chains";
 import {
@@ -1394,11 +1395,54 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
           intentId: agentBinding.intentId,
           claimId: agentBinding.claimId,
         });
+        // N2/N3: atomically bind the claim to THIS signed operation and record
+        // send admission before any relayer slot claim/broadcast. First bind
+        // wins; a different nonce/deadline/payload conflicts `claim_bound`;
+        // the identical signed operation replays idempotently.
+        const execDataHash = createHash("sha256").update(execData).digest("hex");
+        const operationHash = boundOperationHash([
+          "evm_execute_v1",
+          `eip155:${chainReference}`,
+          accountAddress.toLowerCase(),
+          dto.to.toLowerCase(),
+          dto.value,
+          dto.data.toLowerCase(),
+          dto.deadline,
+          version,
+          maxTotalFee.toString(),
+          execDataHash,
+        ]);
+        await this.agentPayments.admitOperation({
+          pid: agentBinding.pid,
+          intentId: agentBinding.intentId,
+          claimId: agentBinding.claimId,
+          expectedVersion: agentBinding.claimedVersion,
+          operationHash,
+          operation: {
+            kind: "evm_execute",
+            chain: `eip155:${chainReference}`,
+            account: accountAddress,
+            to: dto.to.toLowerCase(),
+            value: dto.value,
+            deadline: dto.deadline,
+            feePolicyVersion: version,
+            maxTotalFeeWei: maxTotalFee.toString(),
+            execDataHash,
+          },
+        });
       } catch (err) {
         throw toNestAgentPaymentError(err);
       }
     }
-    const exec = await this.broadcastExecute(chainReference, user.pid, accountAddress, dto, secret, execData);
+    const exec = await this.broadcastExecute(
+      chainReference,
+      user.pid,
+      accountAddress,
+      dto,
+      secret,
+      execData,
+      agentBinding ? `agent:${agentBinding.claimId}` : String(dto.deadline),
+    );
     if (exec.resolved) {
       if (!exec.signature) {
         throw new ServiceUnavailableException("Execute outcome is unclear — check the wallet status before retrying");
@@ -1527,6 +1571,7 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
     dto: { deadline: number },
     secret: string,
     data: string,
+    slotNonce: string,
   ): Promise<
     | { resolved: true; signature: string | null }
     | { resolved: false; receipt: { hash: string; from: string; costWei: string; l1FeeWei: string } }
@@ -1534,7 +1579,9 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
     const rpc = await this.rpcFor(chainReference);
     const nonceBefore = await this.accountNonce(rpc, accountAddress).catch(() => null);
     const slotHash = createHash("sha256").update(data).digest("hex");
-    const claim = await this.idempotency.claimSlot(pid, String(dto.deadline), chainReference, slotHash, "execute");
+    // N2: bound agent-payment executions dedupe on the claim binding, not the
+    // caller-supplied deadline/nonce slot.
+    const claim = await this.idempotency.claimSlot(pid, slotNonce, chainReference, slotHash, "execute");
     if (claim.decision === "duplicate") {
       if (claim.signature) return { resolved: true, signature: claim.signature };
       // Claimed but never submitted: only a freshly-deployed account (nonce
@@ -1550,7 +1597,7 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
     }
     const out = await this.idempotency.broadcastWithResolveThenAct({
       pid,
-      nonce: String(dto.deadline),
+      nonce: slotNonce,
       chain: chainReference,
       entryPoint: "execute",
       broadcast: () =>
@@ -1567,7 +1614,7 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
       },
     });
     if (!out.result) {
-      await this.idempotency.recordOutcome(pid, String(dto.deadline), chainReference, "execute", "resolved-landed");
+      await this.idempotency.recordOutcome(pid, slotNonce, chainReference, "execute", "resolved-landed");
       return { resolved: true, signature: out.signature };
     }
     return { resolved: false, receipt: out.result };

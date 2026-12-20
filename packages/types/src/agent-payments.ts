@@ -294,10 +294,28 @@ export interface CheckAgentPaymentDispatchResponse {
 }
 
 /**
+ * `POST /v1/agent/payments/:id/dispatch/admit` — external-wallet pre-signer
+ * admission. Called after `/dispatch/check` and immediately BEFORE invoking the
+ * wallet signer. Atomically binds the claim to this operation descriptor and
+ * records send admission so a later /abandon conflicts.
+ */
+export interface AdmitAgentPaymentDispatchRequest {
+  claimId: string;
+  expectedVersion: number;
+  /** Canonical operation descriptor (chain, source, destination, amount, asset). */
+  operation: string;
+}
+
+export interface AdmitAgentPaymentDispatchResponse {
+  ok: true;
+}
+
+/**
  * `POST /v1/agent/payments/:id/abandon` — definitive pre-signature rejection
- * after a dispatch claim. Accepted ONLY when the signer/prompt was rejected
- * before producing a signature or transaction; unknown outcomes stay
- * `submitting` for reconciliation.
+ * after a dispatch claim. Accepted ONLY before any signed operation was
+ * admitted (and only the `signer_rejected` reason); after admission the server
+ * records a cancellation incident and the claim stays `submitting` for
+ * reconciliation. Unknown outcomes stay `submitting`.
  */
 export interface AbandonAgentPaymentDispatchRequest {
   claimId: string;

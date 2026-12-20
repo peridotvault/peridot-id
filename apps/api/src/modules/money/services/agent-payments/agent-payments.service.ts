@@ -71,7 +71,7 @@ import {
   mapView,
   type PaymentLinks,
 } from "./agent-payments.mapper";
-import { AgentPaymentGateError, baseUnitsString } from "../../../../shared/agent-payment-dispatch";
+import { AgentPaymentGateError, baseUnitsString, boundOperationHash } from "../../../../shared/agent-payment-dispatch";
 import { AgentPaymentDispatchGate } from "./agent-payment-dispatch.gate";
 import type { AgentPaymentAttemptRow } from "../../repositories/agent-payments/agent-payments.repository";
 
@@ -526,16 +526,23 @@ export class AgentPaymentsService implements AgentPaymentsPort {
         "dispatch_claim_mismatch",
       );
     }
+    // N5: exact evidence already persisted (including recovered provider
+    // evidence on the intent) replays idempotently at any lifecycle stage.
+    if (
+      intent.chainTxHash &&
+      intent.signedOperationRef &&
+      intent.chainTxHash === input.chainTxHash &&
+      intent.signedOperationRef === input.signedOperationRef
+    ) {
+      const current = await this.syncIntent(intent);
+      return mapView(current, this.links());
+    }
     if (
       ["submitting", "submitted", "settling", "reconciliation_required", "completed", "refunded"].includes(
         intent.status,
       )
     ) {
       if (intent.chainTxHash && intent.signedOperationRef) {
-        if (intent.chainTxHash === input.chainTxHash && intent.signedOperationRef === input.signedOperationRef) {
-          const current = await this.syncIntent(intent);
-          return mapView(current, this.links());
-        }
         throw new AgentPaymentError("conflict", "Payment was already dispatched", "already_dispatched");
       }
       if (intent.status !== "submitting") {
@@ -685,9 +692,54 @@ export class AgentPaymentsService implements AgentPaymentsPort {
   }
 
   /**
-   * H2.4: definitive pre-signature rejection after a claim. Only the closed
-   * `signer_rejected` reason is accepted; timeouts or unknown send outcomes
-   * must stay `submitting` so reconciliation can resolve them from evidence.
+   * N3: external-wallet pre-signer admission. The wallet calls this immediately
+   * after `/dispatch/check` and BEFORE invoking the wallet signer. Atomically
+   * binds the claim to the operation descriptor and records send admission so
+   * a concurrent /abandon conflicts; only pre-admission abandon can win.
+   */
+  async admitInjectedDispatch(
+    pid: string,
+    id: string,
+    input: { claimId: string; expectedVersion: number; operation: string },
+  ): Promise<{ ok: true }> {
+    if (typeof input.claimId !== "string" || !/^[A-Za-z0-9._:-]{1,64}$/.test(input.claimId)) {
+      throw new AgentPaymentError("validation", "claimId is invalid", "validation");
+    }
+    if (!Number.isInteger(input.expectedVersion) || input.expectedVersion < 1) {
+      throw new AgentPaymentError("validation", "expectedVersion is invalid", "validation");
+    }
+    if (typeof input.operation !== "string" || !/^[A-Za-z0-9._:/+=-]{8,512}$/.test(input.operation)) {
+      throw new AgentPaymentError("validation", "operation is invalid", "validation");
+    }
+    try {
+      await this.gate.admitOperation({
+        pid,
+        intentId: id,
+        claimId: input.claimId,
+        expectedVersion: input.expectedVersion,
+        operationHash: boundOperationHash(["external_admit", "v1", input.operation]),
+        operation: { kind: "external", operation: input.operation },
+      });
+    } catch (err) {
+      if (err instanceof AgentPaymentGateError) {
+        if (err.code === "not_found") throw this.notFound();
+        throw new AgentPaymentError(err.code, err.message, err.reason);
+      }
+      throw err;
+    }
+    await this.security.log(pid, "agent_payment.dispatch_admitted", {
+      intentId: id,
+      dispatchClaimId: input.claimId,
+    });
+    return { ok: true };
+  }
+
+  /**
+   * H2.4/N3: pre-signature cancellation after a claim. Only the closed
+   * `signer_rejected` reason is accepted, and ONLY while no signed operation
+   * has been admitted. Post-admission reports are a cancellation incident in
+   * audit and leave the claim submitting for reconciliation — never failed and
+   * never quota-released as unfunded.
    */
   async abandonInjectedDispatch(
     pid: string,
@@ -715,6 +767,28 @@ export class AgentPaymentsService implements AgentPaymentsPort {
       if (latest.dispatchClaimId && latest.dispatchClaimId !== input.claimId) {
         throw new AgentPaymentError("conflict", "Payment dispatch claim does not match", "dispatch_claim_mismatch");
       }
+      const recordedIncident =
+        latest.dispatchClaimId === input.claimId
+          ? await this.repo.recordDispatchAbandonmentIncident({
+              id,
+              pid,
+              dispatchClaimId: input.claimId,
+              now: new Date(),
+            })
+          : false;
+      if (recordedIncident) {
+        await this.security.log(pid, "agent_payment.abandonment_reported", {
+          intentId: id,
+          dispatchClaimId: input.claimId,
+          reason: "signer_rejected",
+          disposition: "admitted_incident",
+        });
+        throw new AgentPaymentError(
+          "conflict",
+          "A signed operation was already admitted — the payment stays pending reconciliation",
+          "operation_admitted",
+        );
+      }
       if (latest.status !== "submitting") {
         throw new AgentPaymentError("conflict", "Payment is not awaiting a signature", `status_${latest.status}`);
       }
@@ -722,6 +796,19 @@ export class AgentPaymentsService implements AgentPaymentsPort {
         throw new AgentPaymentError("conflict", "Payment version is stale", "stale_version");
       }
       throw new AgentPaymentError("conflict", "Payment dispatch claim is no longer active", "already_dispatched");
+    }
+    if (abandoned.status === "admitted") {
+      await this.security.log(pid, "agent_payment.abandonment_reported", {
+        intentId: id,
+        dispatchClaimId: input.claimId,
+        reason: "signer_rejected",
+        disposition: "admitted_incident",
+      });
+      throw new AgentPaymentError(
+        "conflict",
+        "A signed operation was already admitted — the payment stays pending reconciliation",
+        "operation_admitted",
+      );
     }
     await this.security.log(pid, "agent_payment.failed", {
       intentId: id,
@@ -1306,11 +1393,10 @@ export class AgentPaymentsService implements AgentPaymentsPort {
   }
 
   private providerEvidenceTxHash(status: PaymentProviderStatus): string | null {
-    const candidates = [status.chainTxHash, ...(status.txRefs ?? [])];
-    for (const candidate of candidates) {
-      if (typeof candidate === "string" && CHAIN_TX_HASH_RE.test(candidate)) return candidate;
-    }
-    return null;
+    // N5: only an explicit source-chain hash is proven source evidence;
+    // destination settlement refs (`txRefs`) stay destination provenance.
+    const candidate = status.chainTxHash;
+    return typeof candidate === "string" && CHAIN_TX_HASH_RE.test(candidate) ? candidate : null;
   }
 
   private signedOperationRefFor(sourceChain: string, txHash: string): string {

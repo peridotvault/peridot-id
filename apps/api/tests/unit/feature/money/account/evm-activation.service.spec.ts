@@ -20,6 +20,7 @@ function makeGate() {
       deadlineMs: Date.now() + 60_000,
     })),
     recheck: jest.fn(async () => ({ intent: {}, plan: {}, deadlineMs: Date.now() + 60_000 })),
+    admitOperation: jest.fn(async () => ({ intent: {}, attempt: {}, replay: false })),
     markBroadcast: jest.fn(async () => ({ intent: {}, attempt: null })),
     chainExpiryBound: (deadlineMs: number) => Math.floor(deadlineMs / 1000) - 30,
   };
@@ -1262,5 +1263,190 @@ describe("EVM post-activation execute + agent-payment plan binding", () => {
     expect(tooLong).toBeInstanceOf(ConflictException);
     expect((tooLong as ConflictException).getResponse()).toMatchObject({ reason: "deadline_exceeds_payment" });
     expect((service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx).not.toHaveBeenCalled();
+  });
+});
+
+describe("EVM agent-payment hardening round 3 (N2 operation binding)", () => {
+  const SMART = chainRow().address;
+  const RECIPIENT = `0x${"b".repeat(40)}`;
+  const DEPOSIT = `0x${"d".repeat(40)}`;
+  const TOKEN = `0x${"7".repeat(40)}`;
+  const CHAIN = "eip155:97";
+  const DIGEST = "a".repeat(64);
+  const INTENT_ID = "pay-intent-1";
+  const assertion = () => ({
+    id: "cred-1",
+    r: "0x" + "11".repeat(32),
+    s: "0x" + "22".repeat(32),
+    authenticatorData: "00".repeat(37),
+    clientDataJSON: Buffer.from("{}").toString("base64url"),
+  });
+  function plan(overrides: Record<string, unknown> = {}) {
+    return {
+      intentId: INTENT_ID,
+      digest: DIGEST,
+      provider: "mock",
+      providerVersion: "1.0.0",
+      sourceChain: CHAIN,
+      sourceAsset: `${CHAIN}/erc20:${TOKEN}`,
+      sourceAmount: "1000000",
+      destinationChain: CHAIN,
+      destinationAsset: `${CHAIN}/slip44:60`,
+      destinationAmount: "900000",
+      destinationMinAmount: "900000",
+      feeAsset: `${CHAIN}/erc20:${TOKEN}`,
+      feeAmount: "100000",
+      maxFeeAmount: "100000",
+      depositAddress: DEPOSIT,
+      refundAddress: SMART,
+      recipient: RECIPIENT,
+      privacyMode: "basic",
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      ...overrides,
+    };
+  }
+  function intent(overrides: Record<string, unknown> = {}) {
+    const now = Date.now();
+    return {
+      id: INTENT_ID,
+      pid: IDENTITY_ID,
+      status: "submitting",
+      version: 4,
+      dispatchClaimId: "claim-1",
+      approvalDigest: DIGEST,
+      fundingPlan: plan(),
+      sourceAccountId: "ca-1",
+      sourceAddress: SMART,
+      sourceChain: CHAIN,
+      sourceAsset: `${CHAIN}/erc20:${TOKEN}`,
+      expiresAt: new Date(now + 60_000),
+      executionExpiresAt: new Date(now + 60_000),
+      ...overrides,
+    };
+  }
+  function erc20Call() {
+    return { to: TOKEN, value: "0", data: "0x" + toHex(buildErc20Transfer(DEPOSIT, 1_000_000n)) };
+  }
+  function binding() {
+    return { agentPaymentIntentId: INTENT_ID, agentPaymentVersion: 4, agentPaymentClaimId: "claim-1" };
+  }
+  function mockExecuteLeg(service: { estimateTxGas: unknown; sendExecuteTx: unknown }, hash = "0xexec") {
+    (service as unknown as { estimateTxGas: jest.Mock }).estimateTxGas = jest.fn(async () => 100_000n);
+    (service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx = jest.fn(async () => ({
+      hash, from: "0xrelayer", costWei: "100000000000000", l1FeeWei: "0",
+    }));
+  }
+  function executeDto(overrides: Record<string, unknown> = {}) {
+    return {
+      ...erc20Call(),
+      deadline: 1_000_000_300,
+      feePolicyVersion: 2,
+      maxTotalFeeWei: "150000000000000",
+      quotedNetworkFeeWei: "100000000000000",
+      assertion: assertion(),
+      ...binding(),
+      ...overrides,
+    };
+  }
+
+  it("binds the signed operation before broadcast and keys the relayer slot on the claim", async () => {
+    code = "0x6080604052";
+    balance = "0x" + (10n ** 18n).toString(16);
+    const { service, prisma, gate } = setup("0x" + "11".repeat(32));
+    (prisma.agentPaymentIntent.findFirst as jest.Mock).mockResolvedValue(intent());
+    mockExecuteLeg(service as never, "0xbound");
+    await service.execute({ pid: IDENTITY_ID }, "97", executeDto());
+    expect(gate.admitOperation).toHaveBeenCalledTimes(1);
+    const args = (gate.admitOperation as jest.Mock).mock.calls[0][0];
+    expect(args).toMatchObject({
+      pid: IDENTITY_ID,
+      intentId: INTENT_ID,
+      claimId: "claim-1",
+      expectedVersion: 4,
+    });
+    expect(args.operationHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(args.operation).toMatchObject({ kind: "evm_execute", chain: CHAIN, deadline: 1_000_000_300 });
+    expect(gate.admitOperation.mock.invocationCallOrder[0]).toBeLessThan(
+      (service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx.mock.invocationCallOrder[0],
+    );
+    const idem = (service as unknown as { idempotency: { claimSlot: jest.Mock } }).idempotency;
+    expect(idem.claimSlot).toHaveBeenCalledWith(IDENTITY_ID, "agent:claim-1", "97", expect.any(String), "execute");
+  });
+
+  it("N2: after a broadcast whose attachment failed, a fresh deadline on the same claim is rejected claim_bound before any broadcast", async () => {
+    code = "0x6080604052";
+    balance = "0x" + (10n ** 18n).toString(16);
+    const { service, prisma, gate } = setup("0x" + "11".repeat(32));
+    (prisma.agentPaymentIntent.findFirst as jest.Mock).mockResolvedValue(intent());
+    mockExecuteLeg(service as never, "0xfirst");
+    let boundHash: string | null = null;
+    (gate.admitOperation as jest.Mock).mockImplementation(async (args: { operationHash: string }) => {
+      if (boundHash && boundHash !== args.operationHash) {
+        throw new AgentPaymentGateError("conflict", "claim_bound", "Payment dispatch claim is already bound to a different signed operation");
+      }
+      const replay = boundHash === args.operationHash;
+      boundHash = args.operationHash;
+      return { intent: {}, attempt: {}, replay };
+    });
+    // First broadcast lands on chain, but the response/attachment is lost.
+    gate.markBroadcast.mockRejectedValueOnce(new Error("db write failed"));
+    const first = await service.execute({ pid: IDENTITY_ID }, "97", executeDto());
+    expect(first.txHash).toBe("0xfirst");
+    expect((service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx).toHaveBeenCalledTimes(1);
+
+    // Same claim/version, fresh valid deadline -> different signed operation -> rejected before broadcast.
+    const fresh = await service
+      .execute({ pid: IDENTITY_ID }, "97", executeDto({ deadline: 1_000_000_400 }))
+      .catch((e: unknown) => e);
+    expect(fresh).toBeInstanceOf(ConflictException);
+    expect((fresh as ConflictException).getResponse()).toMatchObject({ reason: "claim_bound" });
+    expect((service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx).toHaveBeenCalledTimes(1);
+
+    // Identical signed operation replay stays idempotent and never double-broadcasts.
+    const idem = (service as unknown as { idempotency: { claimSlot: jest.Mock } }).idempotency;
+    idem.claimSlot.mockResolvedValue({ decision: "duplicate", signature: "0xfirst" });
+    const replay = await service.execute({ pid: IDENTITY_ID }, "97", executeDto());
+    expect(replay.txHash).toBe("0xfirst");
+    expect((service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx).toHaveBeenCalledTimes(1);
+  });
+
+  it("N2: concurrent execute calls with different operations on one claim bind/broadcast exactly one", async () => {
+    code = "0x6080604052";
+    balance = "0x" + (10n ** 18n).toString(16);
+    const { service, prisma, gate } = setup("0x" + "11".repeat(32));
+    (prisma.agentPaymentIntent.findFirst as jest.Mock).mockResolvedValue(intent());
+    mockExecuteLeg(service as never, "0xrace");
+    let boundHash: string | null = null;
+    (gate.admitOperation as jest.Mock).mockImplementation(async (args: { operationHash: string }) => {
+      if (boundHash && boundHash !== args.operationHash) {
+        throw new AgentPaymentGateError("conflict", "claim_bound", "Payment dispatch claim is already bound to a different signed operation");
+      }
+      const replay = boundHash === args.operationHash;
+      boundHash = args.operationHash;
+      return { intent: {}, attempt: {}, replay };
+    });
+    const results = await Promise.allSettled([
+      service.execute({ pid: IDENTITY_ID }, "97", executeDto({ deadline: 1_000_000_310 })),
+      service.execute({ pid: IDENTITY_ID }, "97", executeDto({ deadline: 1_000_000_320 })),
+    ]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    const rejected = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+    expect(rejected?.reason).toBeInstanceOf(ConflictException);
+    expect((rejected?.reason as ConflictException).getResponse()).toMatchObject({ reason: "claim_bound" });
+    expect((service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx).toHaveBeenCalledTimes(1);
+  });
+
+  it("N2: quote refuses a claim already bound to a signed operation (claim_bound)", async () => {
+    code = "0x6080604052";
+    const { service, gate, prisma } = setup("0x" + "11".repeat(32));
+    (prisma.agentPaymentIntent.findFirst as jest.Mock).mockResolvedValue(intent());
+    gate.precheck.mockRejectedValueOnce(
+      new AgentPaymentGateError("conflict", "claim_bound", "Payment dispatch claim is already bound to a signed operation"),
+    );
+    const err = await service
+      .quoteExecute({ pid: IDENTITY_ID }, "97", { ...erc20Call(), ...binding() })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ConflictException);
+    expect((err as ConflictException).getResponse()).toMatchObject({ reason: "claim_bound" });
   });
 });

@@ -4,6 +4,8 @@
 // allowlist based, which the browser attaches on these same-origin writes.
 import type {
   AbandonAgentPaymentDispatchRequest,
+  AdmitAgentPaymentDispatchRequest,
+  AdmitAgentPaymentDispatchResponse,
   AgentPaymentDetailView,
   AgentPaymentErrorBody,
   AgentPaymentErrorCode,
@@ -167,7 +169,16 @@ export function checkAgentPaymentDispatch(
   return run<CheckAgentPaymentDispatchResponse>(() => api.post(`${one(id)}/dispatch/check`, request));
 }
 
-/** Definitive pre-signature rejection after a claim (terminal failed). */
+/** External-wallet pre-signer admission (immediately before the wallet signer). */
+export function admitAgentPaymentDispatch(
+  api: AgentPaymentsTransport,
+  id: string,
+  request: AdmitAgentPaymentDispatchRequest,
+): Promise<AdmitAgentPaymentDispatchResponse> {
+  return run<AdmitAgentPaymentDispatchResponse>(() => api.post(`${one(id)}/dispatch/admit`, request));
+}
+
+/** Pre-admission signed rejection after a claim (terminal failed only pre-admission). */
 export function abandonAgentPaymentDispatch(
   api: AgentPaymentsTransport,
   id: string,

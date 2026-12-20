@@ -1939,6 +1939,13 @@ model AgentPaymentAttempt {
   chainTxHash        String?
   signedOperationRef String?
   providerRef        String?
+  // N2: immutable identity of the one signed operation this attempt is bound
+  // to (sha256 of canonical operation + bound scalars). First bind wins (CAS).
+  boundOperationHash String?
+  boundOperation     Json?
+  // N3: set when a signed operation is admitted for send (server relayer
+  // binding or external pre-signer admission). Abandon loses once set.
+  sendAdmittedAt     DateTime?          @db.Timestamptz(3)
   data               Json
   createdAt          DateTime           @default(now()) @db.Timestamptz(3)
   updatedAt          DateTime           @updatedAt @db.Timestamptz(3)
