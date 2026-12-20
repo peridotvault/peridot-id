@@ -33,7 +33,8 @@ export type BroadcastStatus =
   | "rebroadcast"
   | "resolved-landed"
   | "resolved-not-landed-rebroadcast"
-  | "parked-unreadable";
+  | "parked-unreadable"
+  | "parked-unreconciled";
 
 export interface ClaimResult {
   /** "proceed" = first claim, caller must broadcast. "duplicate" = identical bytes already broadcast. */
@@ -76,9 +77,54 @@ export interface SlotSnapshot {
   status: string;
 }
 
+/** N8-A: full persisted slot snapshot used for post-acquisition decisions. */
+export interface SlotState extends SlotSnapshot {
+  preparedSignature: string | null;
+  preparedRaw: string | null;
+  broadcastStartedAt: Date | null;
+  sendLeaseToken: string | null;
+  sendLeaseUntil: Date | null;
+}
+
+/** N8-A: signed envelope identity captured locally before any network send. */
+export interface PreparedTx {
+  signature: string;
+  raw: string;
+}
+
+export type SlotSendPlan =
+  | { kind: "recorded"; signature: string; status: string }
+  | { kind: "refuse"; status: string; reason: "parked" | "in-flight" | "terminal" }
+  | { kind: "recover-prepared"; preparedSignature: string; preparedRaw: string | null }
+  | { kind: "fresh" };
+
 /** Slot statuses that may be resumed after an expired/absent lease with chain evidence. */
 export function isRecoverableDuplicateStatus(status: string | null): boolean {
   return status === "claimed" || status === "rebroadcast";
+}
+
+/**
+ * N8-A/B: decide exclusively from the CURRENT slot row read after acquiring
+ * the send lease. A recorded signature always wins; terminal/parked or
+ * already-started-without-identity slots never broadcast; a persisted signed
+ * envelope is recovered by identical identity; only a clean never-sent slot
+ * may create a new envelope.
+ */
+export function planSlotSend(slot: SlotState): SlotSendPlan {
+  if (slot.signature) return { kind: "recorded", signature: slot.signature, status: slot.status };
+  if (slot.status === "parked-unreadable" || slot.status === "parked-unreconciled") {
+    return { kind: "refuse", status: slot.status, reason: "parked" };
+  }
+  if (!isRecoverableDuplicateStatus(slot.status)) {
+    return { kind: "refuse", status: slot.status, reason: "terminal" };
+  }
+  if (slot.preparedSignature) {
+    return { kind: "recover-prepared", preparedSignature: slot.preparedSignature, preparedRaw: slot.preparedRaw };
+  }
+  if (slot.broadcastStartedAt) {
+    return { kind: "refuse", status: slot.status, reason: "parked" };
+  }
+  return { kind: "fresh" };
 }
 
 @Injectable()
@@ -154,6 +200,29 @@ export class RelayerIdempotencyService {
     return { txBytesHash: row.txBytesHash, signature: row.signature, status: row.status };
   }
 
+  /** N8-A/B: full slot snapshot (prepared identity + lease state included). */
+  async readSlot(
+    pid: string,
+    nonce: string,
+    chain: string,
+    entryPoint: SponsoredEntryPoint,
+  ): Promise<SlotState | null> {
+    const row = await this.prisma.relayerBroadcast.findUnique({
+      where: { pid_nonce_chain_entryPoint: { pid, nonce, chain, entryPoint } },
+    });
+    if (!row) return null;
+    return {
+      txBytesHash: row.txBytesHash,
+      signature: row.signature,
+      status: row.status,
+      preparedSignature: row.preparedSignature ?? null,
+      preparedRaw: row.preparedRaw ?? null,
+      broadcastStartedAt: row.broadcastStartedAt ?? null,
+      sendLeaseToken: row.sendLeaseToken ?? null,
+      sendLeaseUntil: row.sendLeaseUntil ?? null,
+    };
+  }
+
   /**
    * N8: take the exclusive send lease for one slot. CAS on the row: only a
    * free or expired lease can be acquired. A concurrent caller gets
@@ -197,6 +266,131 @@ export class RelayerIdempotencyService {
     return { acquired: false, signature: row?.signature ?? null, status: row?.status ?? null };
   }
 
+  /** N8-A: renew only while this token still owns the lease (CAS fence). */
+  async renewSendLease(
+    pid: string,
+    nonce: string,
+    chain: string,
+    entryPoint: SponsoredEntryPoint,
+    ownerToken: string,
+    now: Date = new Date(),
+    leaseMs: number = SEND_LEASE_TTL_MS,
+  ): Promise<boolean> {
+    const updated = await this.prisma.relayerBroadcast.updateMany({
+      where: { pid, nonce, chain, entryPoint, sendLeaseToken: ownerToken },
+      data: { sendLeaseUntil: new Date(now.getTime() + leaseMs) },
+    });
+    return updated.count > 0;
+  }
+
+  /**
+   * N8-A: keep the lease alive for a live sender's complete in-flight send.
+   * Returns a stop function; renewed only while the token still owns the row.
+   */
+  startSendLeaseHeartbeat(
+    pid: string,
+    nonce: string,
+    chain: string,
+    entryPoint: SponsoredEntryPoint,
+    ownerToken: string,
+    leaseMs: number = SEND_LEASE_TTL_MS,
+  ): () => void {
+    const intervalMs = Math.max(250, Math.floor(leaseMs / 3));
+    const timer = setInterval(() => {
+      void this.renewSendLease(pid, nonce, chain, entryPoint, ownerToken).catch(() => undefined);
+    }, intervalMs);
+    (timer as { unref?: () => void }).unref?.();
+    return () => clearInterval(timer);
+  }
+
+  /**
+   * N8-A: fenced pre-broadcast transition. Fails when this owner no longer
+   * holds the lease, or the slot already has a recorded/prepared outcome.
+   */
+  async markBroadcastStarted(
+    pid: string,
+    nonce: string,
+    chain: string,
+    entryPoint: SponsoredEntryPoint,
+    ownerToken: string,
+    now: Date = new Date(),
+    leaseMs: number = SEND_LEASE_TTL_MS,
+  ): Promise<boolean> {
+    const updated = await this.prisma.relayerBroadcast.updateMany({
+      where: {
+        pid,
+        nonce,
+        chain,
+        entryPoint,
+        sendLeaseToken: ownerToken,
+        signature: null,
+        status: { in: ["claimed", "rebroadcast"] },
+      },
+      data: {
+        broadcastStartedAt: now,
+        sendLeaseUntil: new Date(now.getTime() + leaseMs),
+      },
+    });
+    return updated.count > 0;
+  }
+
+  /**
+   * N8-A: persist the exact signed envelope identity BEFORE any network send.
+   * Fenced by the current owner token; never overwrites an existing identity.
+   */
+  async recordPrepared(
+    pid: string,
+    nonce: string,
+    chain: string,
+    entryPoint: SponsoredEntryPoint,
+    ownerToken: string,
+    preparedSignature: string,
+    preparedRaw: string | null,
+    now: Date = new Date(),
+    leaseMs: number = SEND_LEASE_TTL_MS,
+  ): Promise<boolean> {
+    const updated = await this.prisma.relayerBroadcast.updateMany({
+      where: {
+        pid,
+        nonce,
+        chain,
+        entryPoint,
+        sendLeaseToken: ownerToken,
+        signature: null,
+        preparedSignature: null,
+      },
+      data: {
+        preparedSignature,
+        preparedRaw,
+        sendLeaseUntil: new Date(now.getTime() + leaseMs),
+      },
+    });
+    return updated.count > 0;
+  }
+
+  /** N8-A: clear a pre-send marker only after a proven pre-broadcast failure. */
+  private async clearUnpreparedStart(
+    pid: string,
+    nonce: string,
+    chain: string,
+    entryPoint: SponsoredEntryPoint,
+    ownerToken: string,
+  ): Promise<void> {
+    await this.prisma.relayerBroadcast.updateMany({
+      where: {
+        pid,
+        nonce,
+        chain,
+        entryPoint,
+        sendLeaseToken: ownerToken,
+        signature: null,
+        preparedSignature: null,
+        status: { in: ["claimed", "rebroadcast"] },
+      },
+      data: { broadcastStartedAt: null },
+    });
+  }
+
   /** N8: release only a lease still owned by this token (never clobbers a takeover). */
   async releaseSendLease(
     pid: string,
@@ -217,7 +411,16 @@ export class RelayerIdempotencyService {
     chain: string,
     entryPoint: SponsoredEntryPoint,
     signature: string,
+    ownerToken?: string,
   ): Promise<void> {
+    if (ownerToken) {
+      const updated = await this.prisma.relayerBroadcast.updateMany({
+        where: { pid, nonce, chain, entryPoint, sendLeaseToken: ownerToken },
+        data: { signature, status: "submitted" },
+      });
+      if (updated.count === 0) throw this.leaseLostError();
+      return;
+    }
     await this.prisma.relayerBroadcast.update({
       where: { pid_nonce_chain_entryPoint: { pid, nonce, chain, entryPoint } },
       data: { signature, status: "submitted" },
@@ -231,11 +434,52 @@ export class RelayerIdempotencyService {
     entryPoint: SponsoredEntryPoint,
     status: BroadcastStatus,
     signature?: string,
+    ownerToken?: string,
   ): Promise<void> {
+    if (ownerToken) {
+      const updated = await this.prisma.relayerBroadcast.updateMany({
+        where: { pid, nonce, chain, entryPoint, sendLeaseToken: ownerToken },
+        data: { status, ...(signature ? { signature } : {}) },
+      });
+      if (updated.count === 0) throw this.leaseLostError();
+      return;
+    }
     await this.prisma.relayerBroadcast.update({
       where: { pid_nonce_chain_entryPoint: { pid, nonce, chain, entryPoint } },
       data: { status, ...(signature ? { signature } : {}) },
     });
+  }
+
+  /**
+   * N9: CAS-record a signature only when it is the exact persisted prepared
+   * identity on an unrecorded slot. Cannot overwrite a successor's signature.
+   */
+  async recordExactLanded(
+    pid: string,
+    nonce: string,
+    chain: string,
+    entryPoint: SponsoredEntryPoint,
+    preparedSignature: string,
+  ): Promise<boolean> {
+    const updated = await this.prisma.relayerBroadcast.updateMany({
+      where: {
+        pid,
+        nonce,
+        chain,
+        entryPoint,
+        signature: null,
+        preparedSignature,
+      },
+      data: { signature: preparedSignature, status: "resolved-landed" },
+    });
+    return updated.count > 0;
+  }
+
+  /** N8-A: the current lease owner lost its slot to a takeover/release. */
+  leaseLostError(): ServiceUnavailableException {
+    return new ServiceUnavailableException(
+      "Send ownership was taken over — the transaction is under reconciliation; check the wallet status before retrying",
+    );
   }
 
   /**
@@ -287,23 +531,36 @@ export class RelayerIdempotencyService {
       nonce: string;
       chain: string;
       entryPoint: SponsoredEntryPoint;
+      ownerToken?: string;
       broadcast: () => Promise<{ signature: string; result: TBroadcast }>;
       resolveState: () => Promise<ChainStateResolution>;
     },
   ): Promise<{ signature: string | null; result: TBroadcast | null; outcome: ResolveOutcome | "broadcast-ok" }> {
-    const { pid, nonce, chain, entryPoint } = opts;
+    const { pid, nonce, chain, entryPoint, ownerToken } = opts;
     let signature: string;
     let result: TBroadcast;
     try {
-      const out = await opts.broadcast();
-      signature = out.signature;
-      result = out.result;
+      // N8-A: fenced ownership check + pre-broadcast marker immediately before send.
+      if (ownerToken) {
+        const owned = await this.markBroadcastStarted(pid, nonce, chain, entryPoint, ownerToken);
+        if (!owned) throw this.leaseLostError();
+      }
+      try {
+        const out = await opts.broadcast();
+        signature = out.signature;
+        result = out.result;
+      } catch (err) {
+        if (isDeterministicBroadcastError(err)) throw err;
+        return await this.resolveThenAct(opts);
+      }
+      await this.recordSubmission(pid, nonce, chain, entryPoint, signature, ownerToken);
+      return { signature, result, outcome: "broadcast-ok" };
     } catch (err) {
-      if (isDeterministicBroadcastError(err)) throw err;
-      return this.resolveThenAct(opts);
+      if (ownerToken) {
+        await this.clearUnpreparedStart(pid, nonce, chain, entryPoint, ownerToken).catch(() => undefined);
+      }
+      throw err;
     }
-    await this.recordSubmission(pid, nonce, chain, entryPoint, signature);
-    return { signature, result, outcome: "broadcast-ok" };
   }
 
   private async resolveThenAct<TBroadcast>(opts: {
@@ -311,14 +568,15 @@ export class RelayerIdempotencyService {
     nonce: string;
     chain: string;
     entryPoint: SponsoredEntryPoint;
+    ownerToken?: string;
     broadcast: () => Promise<{ signature: string; result: TBroadcast }>;
     resolveState: () => Promise<ChainStateResolution>;
   }): Promise<{ signature: string | null; result: TBroadcast | null; outcome: ResolveOutcome }> {
-    const { pid, nonce, chain, entryPoint } = opts;
+    const { pid, nonce, chain, entryPoint, ownerToken } = opts;
     const resolution = await this.resolveWithBound(opts.resolveState);
     if ("unreadable" in resolution) {
       // Chain state UNREADABLE after the bound: park + alert, never blind-broadcast.
-      await this.recordOutcome(pid, nonce, chain, entryPoint, "parked-unreadable");
+      await this.recordOutcome(pid, nonce, chain, entryPoint, "parked-unreadable", undefined, ownerToken);
       await this.security.log(pid, RelayerH1Events.parkedUnreadable, {
         entryPoint,
         chain,
@@ -333,8 +591,17 @@ export class RelayerIdempotencyService {
     if (resolution.landed) {
       // Chain state proves landing: treat as success (reconcile, no rebroadcast).
       // A null signature means proven-landed but unattributed (nonce consumed,
-      // history unreadable) — reconcile what can be reconciled, alert the rest.
-      await this.recordOutcome(pid, nonce, chain, entryPoint, "resolved-landed", resolution.signature ?? undefined);
+      // no exact persisted identity matched) — reconcile what can be reconciled,
+      // alert the rest; never attach a guessed hash.
+      await this.recordOutcome(
+        pid,
+        nonce,
+        chain,
+        entryPoint,
+        "resolved-landed",
+        resolution.signature ?? undefined,
+        ownerToken,
+      );
       await this.security.log(pid, RelayerH1Events.resolveLanded, {
         entryPoint,
         chain,
@@ -344,8 +611,20 @@ export class RelayerIdempotencyService {
       return { signature: resolution.signature, result: null, outcome: "resolved-landed" };
     }
     // Proven non-landing: the ONE allowed identical-bytes rebroadcast.
+    if (ownerToken) {
+      const stillOwned = await this.renewSendLease(pid, nonce, chain, entryPoint, ownerToken);
+      if (!stillOwned) throw this.leaseLostError();
+    }
     const out = await opts.broadcast();
-    await this.recordOutcome(pid, nonce, chain, entryPoint, "resolved-not-landed-rebroadcast", out.signature);
+    await this.recordOutcome(
+      pid,
+      nonce,
+      chain,
+      entryPoint,
+      "resolved-not-landed-rebroadcast",
+      out.signature,
+      ownerToken,
+    );
     await this.security.log(pid, RelayerH1Events.resolveNotLandedRebroadcast, {
       entryPoint,
       chain,

@@ -52,6 +52,41 @@ import { resolveTokenDepositTarget, TokenDepositTargetError } from "./tokenDepos
 export { TokenDepositTargetError };
 import type { PasskeyAssertion, PasskeySigner } from "@peridotvault/pid-core";
 
+export interface TxSendHooks {
+  /** N8-A: called with the exact signed envelope identity BEFORE any RPC send. */
+  beforeSend?: (prepared: { signature: string; raw: string }) => Promise<void>;
+}
+
+const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+function base58Encode(bytes: Uint8Array): string {
+  let n = 0n;
+  for (const b of bytes) n = (n << 8n) + BigInt(b);
+  let out = "";
+  while (n > 0n) {
+    out = BASE58_ALPHABET[Number(n % 58n)] + out;
+    n /= 58n;
+  }
+  for (const b of bytes) {
+    if (b === 0) out = "1" + out;
+    else break;
+  }
+  return out;
+}
+const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+function base64Encode(bytes: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i];
+    const b = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    out += B64[a >> 2];
+    out += B64[((a & 3) << 4) | (b >> 4)];
+    out += i + 1 < bytes.length ? B64[((b & 15) << 2) | (c >> 6)] : "=";
+    out += i + 2 < bytes.length ? B64[c & 63] : "=";
+  }
+  return out;
+}
+
 export interface TransactionStatus {
   signature: string;
   confirmed: boolean;
@@ -285,6 +320,7 @@ export class SolanaAdapter {
     relayer: Keypair,
     treasury: PublicKey | undefined,
     assertion: PasskeyAssertion,
+    hooks?: TxSendHooks,
   ): Promise<string> {
     const smartAccount = this.getAddress(pid, authorityCompressed);
     const vault = this.resolveTreasury(treasury);
@@ -302,7 +338,7 @@ export class SolanaAdapter {
       deriveTombstoneAddress(pidToSeed32(pid), this.programId).address,
       this.programId,
     );
-    return this.submitRelayedPasskeyTx(programIx, authorityCompressed, assertion, relayer);
+    return this.submitRelayedPasskeyTx(programIx, authorityCompressed, assertion, relayer, undefined, hooks);
   }
 
   /**
@@ -324,6 +360,7 @@ export class SolanaAdapter {
     relayer: Keypair,
     treasury: PublicKey | undefined,
     derivationAuthority?: Uint8Array,
+    hooks?: TxSendHooks,
   ): Promise<string> {
     const claimAuthority = derivationAuthority ?? authorityCompressed;
     const smartAccount = this.getAddress(pid, claimAuthority);
@@ -342,7 +379,7 @@ export class SolanaAdapter {
       assertion.clientDataJSON,
       this.programId,
     );
-    return this.submitRelayedPasskeyTx(programIx, authorityCompressed, assertion, relayer);
+    return this.submitRelayedPasskeyTx(programIx, authorityCompressed, assertion, relayer, undefined, hooks);
   }
 
   /**
@@ -364,6 +401,7 @@ export class SolanaAdapter {
     relayer: Keypair,
     treasury: PublicKey | undefined,
     derivationAuthority?: Uint8Array,
+    hooks?: TxSendHooks,
   ): Promise<string> {
     const claimAuthority = derivationAuthority ?? authorityCompressed;
     const smartAccount = this.getAddress(pid, claimAuthority);
@@ -385,7 +423,7 @@ export class SolanaAdapter {
       assertion.clientDataJSON,
       this.programId,
     );
-    return this.submitRelayedPasskeyTx(programIx, authorityCompressed, assertion, relayer);
+    return this.submitRelayedPasskeyTx(programIx, authorityCompressed, assertion, relayer, undefined, hooks);
   }
 
   /**
@@ -637,6 +675,7 @@ export class SolanaAdapter {
     spend: { destination: PublicKey; amount: bigint; feePolicyVersion: number; networkFeeLamports: bigint; maxTotalFeeLamports: bigint; nonce: bigint; expiry: number; assertion: PasskeyAssertion },
     relayer: Keypair,
     treasury: PublicKey | undefined,
+    hooks?: TxSendHooks,
   ): Promise<string> {
     const smartAccount = this.getAddress(pid, authorityCompressed);
     const vault = this.resolveTreasury(treasury);
@@ -660,7 +699,7 @@ export class SolanaAdapter {
       relayer.publicKey,
     );
     if (!this.compositeFitsLimit(tx)) throw new Error("TxTooLarge: composite exceeds packet ceiling, use 2-step fallback");
-    return this.send(tx, [relayer]);
+    return this.send(tx, [relayer], hooks);
   }
 
   /**
@@ -711,6 +750,7 @@ export class SolanaAdapter {
     spend: { mint: PublicKey; destinationAta: PublicKey; amount: bigint; feePolicyVersion: number; networkFeeLamports: bigint; maxTotalFeeLamports: bigint; nonce: bigint; expiry: number; assertion: PasskeyAssertion },
     relayer: Keypair,
     treasury: PublicKey | undefined,
+    hooks?: TxSendHooks,
   ): Promise<string> {
     const smartAccount = this.getAddress(pid, authorityCompressed);
     const vault = this.resolveTreasury(treasury);
@@ -735,7 +775,7 @@ export class SolanaAdapter {
       relayer.publicKey,
     );
     if (!this.compositeFitsLimit(tx)) throw new Error("TxTooLarge: composite exceeds packet ceiling, use 2-step fallback");
-    return this.send(tx, [relayer]);
+    return this.send(tx, [relayer], hooks);
   }
 
   /**
@@ -1220,6 +1260,7 @@ export class SolanaAdapter {
     assertion: PasskeyAssertion,
     relayer: Keypair,
     opts?: { computeUnits?: number; lookupTables?: string[] },
+    hooks?: TxSendHooks,
   ): Promise<string> {
     const secpIx = buildSecp256r1Instruction(
       authorityCompressed,
@@ -1251,11 +1292,15 @@ export class SolanaAdapter {
         }).compileToV0Message(tables);
         const tx = new VersionedTransaction(message);
         tx.sign([relayer]);
+        const sig = tx.signatures[0];
+        if (sig && hooks?.beforeSend) {
+          await hooks.beforeSend({ signature: base58Encode(sig), raw: base64Encode(tx.serialize()) });
+        }
         return this.rpc.sendVersionedTransaction(tx);
       }
     }
     const tx = await this.buildTx(instructions, relayer.publicKey);
-    return this.send(tx, [relayer]);
+    return this.send(tx, [relayer], hooks);
   }
 
   /** Chain block time (seconds) — used for passkey authorization expiries. */
@@ -1343,8 +1388,24 @@ export class SolanaAdapter {
     return BigInt(fee.value ?? 0);
   }
 
-  async send(tx: Transaction, signers: Keypair[]): Promise<string> {
-    return this.rpc.sendTransaction(tx, signers);
+  async send(tx: Transaction, signers: Keypair[], hooks?: TxSendHooks): Promise<string> {
+    const sendRaw = this.rpc.sendRawTransaction?.bind(this.rpc);
+    if (!sendRaw) return this.rpc.sendTransaction(tx, signers);
+    tx.sign(...signers);
+    if (!tx.signature) throw new Error("signed transaction missing signature");
+    const signature = base58Encode(tx.signature);
+    const raw = base64Encode(tx.serialize());
+    // N8-A: exact signed identity persisted BEFORE the network send.
+    if (hooks?.beforeSend) await hooks.beforeSend({ signature, raw });
+    const sent = await sendRaw(raw);
+    return sent || signature;
+  }
+
+  /** N8-A: rebroadcast exact pre-signed raw bytes (base64); never re-signs. */
+  async sendRawTransaction(rawBase64: string): Promise<string> {
+    const sendRaw = this.rpc.sendRawTransaction?.bind(this.rpc);
+    if (!sendRaw) throw new Error("raw transaction send unavailable");
+    return sendRaw(rawBase64);
   }
 
   async getStatus(signature: string): Promise<TransactionStatus> {

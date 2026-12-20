@@ -3,7 +3,7 @@
 // rejection, and resolve-then-act outcomes (H-AC3, H-AC7).
 import { ConflictException, ServiceUnavailableException } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
-import { RelayerIdempotencyService } from "../../../../../src/modules/money/services/relayer/relayer-idempotency.service";
+import { RelayerIdempotencyService, planSlotSend } from "../../../../../src/modules/money/services/relayer/relayer-idempotency.service";
 import { mockSecurity, inMemoryRelayerPrisma } from "../../../../fixtures/factories";
 
 const PID = "pid_01HASH";
@@ -302,5 +302,87 @@ describe("RelayerIdempotencyService N8 send lease", () => {
     await service.releaseSendLease(PID, "7", "solana", "withdraw", "owner-b");
     const freed = await service.acquireSendLease(PID, "7", "solana", "withdraw", "owner-c", later);
     expect(freed.acquired).toBe(true);
+  });
+
+  it("N8-A: fences pre-broadcast, prepared identity and outcome writes by owner token", async () => {
+    const prisma = inMemoryRelayerPrisma();
+    const service = new RelayerIdempotencyService(prisma as never, mockSecurity() as never);
+    await service.claimSlot(PID, "7", "solana", "hash-a", "withdraw");
+    const now = new Date("2026-12-20T12:00:00Z");
+    expect((await service.acquireSendLease(PID, "7", "solana", "withdraw", "owner-a", now)).acquired).toBe(true);
+    expect(await service.markBroadcastStarted(PID, "7", "solana", "withdraw", "owner-a", now)).toBe(true);
+    expect(
+      await service.recordPrepared(PID, "7", "solana", "withdraw", "owner-a", "sig-prep", "raw-b64", now),
+    ).toBe(true);
+    // Expired lease takeover changes the token.
+    const later = new Date(now.getTime() + 61_000);
+    expect((await service.acquireSendLease(PID, "7", "solana", "withdraw", "owner-b", later)).acquired).toBe(true);
+    // Old owner can no longer renew, prepare, submit or write outcomes.
+    expect(await service.renewSendLease(PID, "7", "solana", "withdraw", "owner-a", later)).toBe(false);
+    expect(await service.markBroadcastStarted(PID, "7", "solana", "withdraw", "owner-a", later)).toBe(false);
+    expect(
+      await service.recordPrepared(PID, "7", "solana", "withdraw", "owner-a", "sig-old", "raw-old", later),
+    ).toBe(false);
+    await expect(
+      service.recordSubmission(PID, "7", "solana", "withdraw", "sig-old", "owner-a"),
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
+    await expect(
+      service.recordOutcome(PID, "7", "solana", "withdraw", "confirmed", "sig-old", "owner-a"),
+    ).rejects.toBeInstanceOf(ServiceUnavailableException);
+    const row = prisma.rows.get(`${PID}|7|solana|withdraw`);
+    expect(row?.preparedSignature).toBe("sig-prep");
+    expect(row?.signature).toBeNull();
+    expect(row?.status).toBe("claimed");
+  });
+
+  it("N8-A: heartbeat keeps a live owner's lease from expiring; takeover only after loss", async () => {
+    jest.useFakeTimers();
+    try {
+      jest.setSystemTime(new Date("2026-12-20T12:00:00Z"));
+      const prisma = inMemoryRelayerPrisma();
+      const service = new RelayerIdempotencyService(prisma as never, mockSecurity() as never);
+      await service.claimSlot(PID, "7", "solana", "hash-a", "withdraw");
+      expect((await service.acquireSendLease(PID, "7", "solana", "withdraw", "owner-a")).acquired).toBe(true);
+      const stop = service.startSendLeaseHeartbeat(PID, "7", "solana", "withdraw", "owner-a");
+      await jest.advanceTimersByTimeAsync(50_000);
+      // 50s elapsed: heartbeat renewed so another owner cannot acquire.
+      expect((await service.acquireSendLease(PID, "7", "solana", "withdraw", "owner-b")).acquired).toBe(false);
+      stop();
+      await jest.advanceTimersByTimeAsync(61_000);
+      expect((await service.acquireSendLease(PID, "7", "solana", "withdraw", "owner-b")).acquired).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("N8-A/B: planSlotSend never re-sends a started-without-identity or terminal slot", () => {
+    const base = {
+      txBytesHash: "h",
+      signature: null,
+      status: "claimed",
+      preparedSignature: null,
+      preparedRaw: null,
+      broadcastStartedAt: null,
+      sendLeaseToken: null,
+      sendLeaseUntil: null,
+    };
+    expect(planSlotSend(base)).toEqual({ kind: "fresh" });
+    expect(planSlotSend({ ...base, broadcastStartedAt: new Date() })).toMatchObject({
+      kind: "refuse",
+      reason: "parked",
+    });
+    expect(
+      planSlotSend({ ...base, preparedSignature: "sig-p", preparedRaw: "raw" }),
+    ).toEqual({ kind: "recover-prepared", preparedSignature: "sig-p", preparedRaw: "raw" });
+    expect(planSlotSend({ ...base, signature: "sig-r", status: "submitted" })).toEqual({
+      kind: "recorded",
+      signature: "sig-r",
+      status: "submitted",
+    });
+    expect(planSlotSend({ ...base, status: "parked-unreconciled" })).toMatchObject({
+      kind: "refuse",
+      reason: "parked",
+    });
+    expect(planSlotSend({ ...base, status: "submitted" })).toMatchObject({ kind: "refuse" });
   });
 });

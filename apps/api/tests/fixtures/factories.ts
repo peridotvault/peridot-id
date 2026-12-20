@@ -28,8 +28,24 @@ export function mockIdempotency() {
     recordOutcome: jest.fn(async () => undefined),
     assertNoInflightRotation: jest.fn(async () => undefined),
     lookupSlot: jest.fn(async () => null),
+    readSlot: jest.fn(async () => ({
+      txBytesHash: "",
+      signature: null,
+      status: "claimed",
+      preparedSignature: null,
+      preparedRaw: null,
+      broadcastStartedAt: null,
+      sendLeaseToken: null,
+      sendLeaseUntil: null,
+    })),
     acquireSendLease: jest.fn(async () => ({ acquired: true, signature: null, status: "claimed" })),
+    renewSendLease: jest.fn(async () => true),
+    startSendLeaseHeartbeat: jest.fn(() => () => undefined),
+    markBroadcastStarted: jest.fn(async () => true),
+    recordPrepared: jest.fn(async () => true),
+    recordExactLanded: jest.fn(async () => true),
     releaseSendLease: jest.fn(async () => undefined),
+    leaseLostError: jest.fn(() => new Error("lease lost")),
     broadcastWithResolveThenAct: jest.fn(
       async (opts: { broadcast: () => Promise<{ signature: string; result: null }> }) => {
         const out = await opts.broadcast();
@@ -143,6 +159,9 @@ export function inMemoryRelayerPrisma() {
     status: string;
     sendLeaseToken: string | null;
     sendLeaseUntil: Date | null;
+    preparedSignature: string | null;
+    preparedRaw: string | null;
+    broadcastStartedAt: Date | null;
     createdAt: Date;
     updatedAt: Date;
   };
@@ -154,6 +173,14 @@ export function inMemoryRelayerPrisma() {
       if (where[field] !== undefined && row[field] !== where[field]) return false;
     }
     if (where.sendLeaseToken !== undefined && row.sendLeaseToken !== where.sendLeaseToken) return false;
+    if (where.signature !== undefined && row.signature !== where.signature) return false;
+    if (where.preparedSignature !== undefined && row.preparedSignature !== where.preparedSignature) return false;
+    if (where.status !== undefined) {
+      const st = where.status as string | { in?: string[] };
+      if (typeof st === "string") {
+        if (row.status !== st) return false;
+      } else if (st.in && !st.in.includes(row.status)) return false;
+    }
     if (Array.isArray(where.OR)) {
       const ok = (where.OR as Record<string, unknown>[]).some((branch) => {
         if (branch.sendLeaseToken === null) return row.sendLeaseToken === null;
@@ -200,6 +227,9 @@ export function inMemoryRelayerPrisma() {
         status: data.status ?? "claimed",
         sendLeaseToken: data.sendLeaseToken ?? null,
         sendLeaseUntil: data.sendLeaseUntil ?? null,
+        preparedSignature: data.preparedSignature ?? null,
+        preparedRaw: data.preparedRaw ?? null,
+        broadcastStartedAt: data.broadcastStartedAt ?? null,
         createdAt: new Date(),
         updatedAt: new Date(),
       };

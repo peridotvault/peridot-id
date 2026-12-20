@@ -44,6 +44,8 @@ export interface ChainRpc {
   getLatestBlockhash(): Promise<string>;
   sendTransaction(tx: Transaction, signers?: Keypair[]): Promise<string>;
   sendVersionedTransaction?(tx: VersionedTransaction): Promise<string>;
+  /** N8-A: broadcast exact pre-signed raw bytes (base64) without re-signing. */
+  sendRawTransaction?(rawBase64: string): Promise<string>;
   getTransaction(sig: string): Promise<{ err: unknown; computeUnitsConsumed?: number; logs?: string[] } | null>;
   getParsedTransaction(sig: string): Promise<ParsedTx | null>;
   getSignaturesForAddress(address: PublicKey, limit?: number, cursor?: { before?: string; until?: string }): Promise<{ signature: string; err: unknown }[]>;
@@ -223,6 +225,12 @@ export class SolanaRpc implements ChainRpc {
 
   sendVersionedTransaction(tx: VersionedTransaction): Promise<string> {
     return this.withFailover((c) => c.sendRawTransaction(tx.serialize(), { skipPreflight: true }));
+  }
+
+  /** N8-A: send exact pre-signed raw transaction bytes (base64). */
+  sendRawTransaction(rawBase64: string): Promise<string> {
+    const raw = Buffer.from(rawBase64, "base64");
+    return this.withFailover((c) => c.sendRawTransaction(raw, { skipPreflight: true }));
   }
 
   async getTransaction(sig: string) {

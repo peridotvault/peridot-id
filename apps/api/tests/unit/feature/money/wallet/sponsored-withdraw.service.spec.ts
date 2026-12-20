@@ -62,6 +62,7 @@ const adapterMock = {
   sponsoredWithdrawSolV4: jest.fn(async () => "sig-spend-sol") as jest.Mock,
   sponsoredWithdrawTokenV4: jest.fn(async () => "sig-spend-token") as jest.Mock,
   sponsoredExecuteV4: jest.fn(async () => "sig-spend-exec") as jest.Mock,
+  sendRawTransaction: jest.fn(async () => "sig-raw") as jest.Mock,
 };
 
 jest.mock("@peridotvault/pid-solana", () => ({
@@ -811,24 +812,25 @@ describe("SponsoredWithdrawService", () => {
     expect(adapterMock.sponsoredWithdrawSolV4).toHaveBeenCalledTimes(1);
   });
 
-  it("resolves a duplicate claim without submission via chain state (H-AC7)", async () => {    const { service, idempotency } = setup();
+  it("N9: never attributes another account transaction from history to a duplicate claim", async () => {
+    const { service, idempotency } = setup();
     idempotency.claimSlot.mockResolvedValue({ decision: "duplicate", signature: null });
-    // Validation reads nonce 7; the crashed attempt consumed it (now 8) and the
-    // history confirms ⇒ proven landed, no rebroadcast.
-    adapterMock.getNonce.mockResolvedValueOnce(7n).mockResolvedValue(8n);
-    adapterMock.getNonceOf.mockResolvedValueOnce(8n);
-    adapterMock.getHistory.mockResolvedValue([{ signature: "sig-h", err: null }]);
-    const landed = await service.withdraw(IDENTITY_ID, base);
-    expect(landed).toMatchObject({ signature: "sig-h", status: "confirmed" });
+    (idempotency.readSlot as jest.Mock).mockResolvedValue({
+      txBytesHash: "h",
+      signature: null,
+      status: "claimed",
+      preparedSignature: null,
+      preparedRaw: null,
+      broadcastStartedAt: new Date(),
+      sendLeaseToken: null,
+      sendLeaseUntil: null,
+    });
+    adapterMock.getNonceOf.mockResolvedValue(8n);
+    (adapterMock.getHistory as jest.Mock).mockResolvedValue([{ signature: "sig-unrelated-incoming", err: null }]);
+    const err = await service.withdraw(IDENTITY_ID, base).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ServiceUnavailableException);
     expect(adapterMock.sponsoredWithdrawSolV4).not.toHaveBeenCalled();
-    // Nonce unconsumed ⇒ proven non-landing ⇒ the single allowed broadcast.
-    adapterMock.getNonce.mockReset();
-    adapterMock.getNonce.mockResolvedValue(7n);
-    jest.clearAllMocks();
-    idempotency.claimSlot.mockResolvedValue({ decision: "duplicate", signature: null });
-    const fresh = await service.withdraw(IDENTITY_ID, base);
-    expect(fresh.signature).toBe("sig-sponsor-sol");
-    expect(adapterMock.sponsoredWithdrawSolV4).toHaveBeenCalledTimes(1);
+    expect(adapterMock.getHistory).not.toHaveBeenCalled();
   });
 
   it("derives the vault from the RECORDED claiming key after rotation (ANT-866/F1)", async () => {
@@ -850,7 +852,8 @@ describe("SponsoredWithdrawService", () => {
     const res = await service.withdraw(IDENTITY_ID, base);
     expect(res.status).toBe("confirmed");
     const call = (adapterMock.sponsoredWithdrawSolV4 as jest.Mock).mock.calls[0];
-    expect(Buffer.from(call[call.length - 1] as Uint8Array)).toEqual(CLAIM);
+    const derivationArg = call.filter((arg: unknown) => arg instanceof Uint8Array).at(-1);
+    expect(Buffer.from(derivationArg as Uint8Array)).toEqual(CLAIM);
   });
 });
 
@@ -1478,39 +1481,205 @@ describe("SponsoredWithdrawService hardening round 4 (N7 restart, N8 lease)", ()
     expect(adapterMock.activateV4).not.toHaveBeenCalled();
   });
 
-  it("N8: expired lease recovery resumes once on chain non-landing", async () => {
+  it("N8-A: live sender beyond TTL is not duplicated; B parks and old owner cannot overwrite", async () => {
     const { service, gate, security } = setup();
     installStatefulGate(gate);
     const relayerPrisma = useRealIdempotency(service, security);
-    const deadSend = jest.fn(() => new Promise<string>(() => undefined));
-    adapterMock.sponsoredWithdrawSolV4.mockImplementation(deadSend);
-    void service.withdraw(IDENTITY_ID, agentDto).catch(() => undefined);
+    let releaseA!: (sig: string) => void;
+    const pending = new Promise<string>((resolve) => {
+      releaseA = resolve;
+    });
+    const sender = jest.fn(() => pending);
+    (adapterMock.sponsoredWithdrawSolV4 as jest.Mock).mockImplementation(sender);
+    const a = service.withdraw(IDENTITY_ID, agentDto).then(
+      (v) => ({ ok: true as const, v }),
+      (e: unknown) => ({ ok: false as const, e }),
+    );
     const row = await waitForRow(relayerPrisma);
+    // Lease deadline passes / is stolen while A's send is still alive.
     row.sendLeaseToken = "dead-owner";
     row.sendLeaseUntil = new Date(Date.now() - 1000);
-    adapterMock.sponsoredWithdrawSolV4.mockResolvedValueOnce("sig-recovered");
-    const resumed = await service.withdraw(IDENTITY_ID, agentDto);
-    expect(resumed.signature).toBe("sig-recovered");
-    expect(deadSend).toHaveBeenCalledTimes(1);
+    const bErr = await service.withdraw(IDENTITY_ID, agentDto).catch((e: unknown) => e);
+    expect(bErr).toBeInstanceOf(ServiceUnavailableException);
+    expect(sender).toHaveBeenCalledTimes(1);
+    releaseA("sig-A-only");
+    const aOut = await a;
+    expect(aOut.ok).toBe(false);
+    expect(sender).toHaveBeenCalledTimes(1);
+    expect(row.signature).toBeNull();
+    expect(row.status).toBe("parked-unreconciled");
   });
 
-  it("N8: expired lease with chain evidence of landing never rebroadcasts", async () => {
+  it("N8-B: delayed creator (active) does not broadcast after another sender records a pending signature", async () => {
     const { service, gate, security } = setup();
     installStatefulGate(gate);
     const relayerPrisma = useRealIdempotency(service, security);
-    const deadSend = jest.fn(() => new Promise<string>(() => undefined));
-    adapterMock.sponsoredWithdrawSolV4.mockImplementation(deadSend);
-    void service.withdraw(IDENTITY_ID, agentDto).catch(() => undefined);
+    let releaseA!: () => void;
+    let firstAdmission = true;
+    const realIdem = (service as unknown as { idempotency: RelayerIdempotencyService }).idempotency;
+    const originalAcquire = realIdem.acquireSendLease.bind(realIdem);
+    jest.spyOn(realIdem, "acquireSendLease").mockImplementation(async (...args) => {
+      if (firstAdmission) {
+        firstAdmission = false;
+        await new Promise<void>((resolve) => {
+          releaseA = resolve;
+        });
+      }
+      return originalAcquire(...args);
+    });
+    const sender = jest.fn(async () => "sig-B-pending");
+    (adapterMock.sponsoredWithdrawSolV4 as jest.Mock).mockImplementation(sender);
+    (adapterMock.waitForConfirmation as jest.Mock).mockResolvedValue("pending");
+    const a = service.withdraw(IDENTITY_ID, agentDto);
+    for (let i = 0; i < 100 && relayerPrisma.rows.size === 0; i++) await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    const b = await service.withdraw(IDENTITY_ID, agentDto);
+    expect(b.signature).toBe("sig-B-pending");
+    expect(sender).toHaveBeenCalledTimes(1);
+    const row = [...relayerPrisma.rows.values()][0];
+    expect(row.signature).toBe("sig-B-pending");
+    releaseA();
+    const aOut = await a;
+    expect(aOut.signature).toBe("sig-B-pending");
+    expect(sender).toHaveBeenCalledTimes(1);
+    expect(row.signature).toBe("sig-B-pending");
+  });
+
+  it("N8-B: delayed creator (first-action) does not broadcast after another sender records a signature", async () => {
+    adapterMock.isActivated.mockResolvedValue(false);
+    adapterMock.getNonce.mockResolvedValue(0n);
+    adapterMock.getNonceOf.mockResolvedValue(0n);
+    adapterMock.sponsoredActivatePlusWithdrawSolV4.mockReset();
+    const { service, gate, security } = setup();
+    installStatefulGate(gate);
+    const relayerPrisma = useRealIdempotency(service, security);
+    let releaseA!: () => void;
+    let firstAdmission = true;
+    const realIdem = (service as unknown as { idempotency: RelayerIdempotencyService }).idempotency;
+    const originalAcquire = realIdem.acquireSendLease.bind(realIdem);
+    jest.spyOn(realIdem, "acquireSendLease").mockImplementation(async (...args) => {
+      if (firstAdmission) {
+        firstAdmission = false;
+        await new Promise<void>((resolve) => {
+          releaseA = resolve;
+        });
+      }
+      return originalAcquire(...args);
+    });
+    const sender = jest.fn(async () => "sig-first-B");
+    (adapterMock.sponsoredActivatePlusWithdrawSolV4 as jest.Mock).mockImplementation(sender);
+    const a = service.withdraw(IDENTITY_ID, firstActionDto);
+    for (let i = 0; i < 100 && relayerPrisma.rows.size === 0; i++) await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    const b = await service.withdraw(IDENTITY_ID, firstActionDto);
+    expect(b.signature).toBe("sig-first-B");
+    expect(sender).toHaveBeenCalledTimes(1);
+    const row = [...relayerPrisma.rows.values()][0];
+    releaseA();
+    const aOut = await a;
+    expect(aOut.signature).toBe("sig-first-B");
+    expect(sender).toHaveBeenCalledTimes(1);
+    expect(adapterMock.sponsoredWithdrawSolV4).not.toHaveBeenCalled();
+    expect(row.signature).toBe("sig-first-B");
+  });
+
+  it("N8-A: persisted signed identity is recovered by identical raw bytes (no new envelope)", async () => {
+    const { service, gate, security } = setup();
+    installStatefulGate(gate);
+    const relayerPrisma = useRealIdempotency(service, security);
+    let releaseA!: (sig: string) => void;
+    const pending = new Promise<string>((resolve) => {
+      releaseA = resolve;
+    });
+    const sender = jest.fn(async (...args: unknown[]) => {
+      const hookArg = args[args.length - 1] as { beforeSend?: (p: { signature: string; raw: string }) => Promise<void> };
+      await hookArg?.beforeSend?.({ signature: "sig-prepared", raw: "cmF3" });
+      return pending;
+    });
+    (adapterMock.sponsoredWithdrawSolV4 as jest.Mock).mockImplementation(sender);
+    (adapterMock.parseTransaction as jest.Mock).mockImplementation(async (sig: string) =>
+      sig === "sig-prepared" ? null : { signature: sig, fee: 5000 },
+    );
+    (adapterMock.sendRawTransaction as jest.Mock).mockResolvedValueOnce("sig-prepared");
+    adapterMock.waitForConfirmation.mockResolvedValue("confirmed");
+    const a = service.withdraw(IDENTITY_ID, agentDto).then(
+      (v) => ({ ok: true as const, v }),
+      (e: unknown) => ({ ok: false as const, e }),
+    );
     const row = await waitForRow(relayerPrisma);
+    for (let i = 0; i < 100 && !row.preparedSignature; i++) await new Promise((r) => setTimeout(r, 0));
+    expect(row.preparedSignature).toBe("sig-prepared");
     row.sendLeaseToken = "dead-owner";
     row.sendLeaseUntil = new Date(Date.now() - 1000);
-    // Spend landed (nonce advanced) while the original owner was gone; slot
-    // has no recorded signature: park via chain evidence, never rebroadcast.
+    const b = await service.withdraw(IDENTITY_ID, agentDto);
+    expect(b.signature).toBe("sig-prepared");
+    expect(sender).toHaveBeenCalledTimes(1);
+    expect(adapterMock.sendRawTransaction).toHaveBeenCalledWith("cmF3");
+    releaseA("sig-prepared");
+    await a;
+    expect(sender).toHaveBeenCalledTimes(1);
+  });
+
+  it("N9: unrelated history and another op consuming the nonce never attach a signature", async () => {
+    const { service, gate, security } = setup();
+    const state = installStatefulGate(gate);
+    useRealIdempotency(service, security);
+    adapterMock.sponsoredWithdrawSolV4.mockRejectedValue(new Error("interrupted-before-spend"));
+    await expect(service.withdraw(IDENTITY_ID, agentDto)).rejects.toThrow("interrupted-before-spend");
+    // A different operation consumed the nonce; newest history row is an unrelated incoming transfer.
+    adapterMock.getNonce.mockResolvedValue(8n);
+    adapterMock.getNonceOf.mockResolvedValue(8n);
+    (adapterMock.getHistory as jest.Mock).mockResolvedValue([{ signature: "sig-incoming", err: null }]);
+    (adapterMock.parseTransaction as jest.Mock).mockResolvedValue({ signature: "sig-incoming", err: null, fee: 5000 });
+    const err = await service.withdraw(IDENTITY_ID, agentDto).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ServiceUnavailableException);
+    expect(adapterMock.getHistory).not.toHaveBeenCalled();
+    expect(state.chainTxHash).toBeNull();
+    expect(gate.markBroadcast).not.toHaveBeenCalled();
+  });
+
+  it("N9: original spend outside history window is unknown unless exact persisted identity confirms", async () => {
+    const { service, gate, security } = setup();
+    installStatefulGate(gate);
+    const relayerPrisma = useRealIdempotency(service, security);
+    const sender = jest.fn(async (...args: unknown[]) => {
+      const hookArg = args[args.length - 1] as { beforeSend?: (p: { signature: string; raw: string }) => Promise<void> };
+      await hookArg?.beforeSend?.({ signature: "sig-original", raw: "cmF3" });
+      throw new Error("revert simulated");
+    });
+    (adapterMock.sponsoredWithdrawSolV4 as jest.Mock).mockImplementationOnce(sender);
+    await expect(service.withdraw(IDENTITY_ID, agentDto)).rejects.toThrow("revert simulated");
+    const row = [...relayerPrisma.rows.values()][0];
+    expect(row.preparedSignature).toBe("sig-original");
     adapterMock.getNonce.mockResolvedValue(8n);
     adapterMock.getNonceOf.mockResolvedValue(8n);
     adapterMock.getHistory.mockResolvedValue([]);
-    const landed = await service.withdraw(IDENTITY_ID, agentDto).catch((e: unknown) => e);
-    expect(landed).toBeInstanceOf(ServiceUnavailableException);
-    expect(deadSend).toHaveBeenCalledTimes(1);
+    (adapterMock.parseTransaction as jest.Mock).mockImplementation(async (sig: string) =>
+      sig === "sig-original" ? { signature: "sig-original", err: null, fee: 5000 } : null,
+    );
+    const replay = await service.withdraw(IDENTITY_ID, agentDto);
+    expect(replay.signature).toBe("sig-original");
+    expect(adapterMock.sponsoredWithdrawSolV4).toHaveBeenCalledTimes(1);
+    expect(gate.markBroadcast).toHaveBeenCalledWith(
+      expect.objectContaining({ chainTxHash: "sig-original", signedOperationRef: "solana:sig-original" }),
+    );
+    expect(row.signature).toBe("sig-original");
+    expect(row.status).toBe("resolved-landed");
+  });
+
+  it("N9: no persisted identity + consumed nonce yields unattributed 503 without attaching", async () => {
+    const { service, gate, security } = setup();
+    const state = installStatefulGate(gate);
+    useRealIdempotency(service, security);
+    adapterMock.sponsoredWithdrawSolV4.mockRejectedValue(new Error("interrupted-before-spend"));
+    await expect(service.withdraw(IDENTITY_ID, agentDto)).rejects.toThrow("interrupted-before-spend");
+    adapterMock.getNonce.mockResolvedValue(8n);
+    adapterMock.getNonceOf.mockResolvedValue(8n);
+    (adapterMock.getHistory as jest.Mock).mockResolvedValue([{ signature: "sig-incoming", err: null }]);
+    (adapterMock.parseTransaction as jest.Mock).mockResolvedValue({ signature: "sig-incoming", err: null, fee: 5000 });
+    const err = await service.withdraw(IDENTITY_ID, agentDto).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ServiceUnavailableException);
+    expect(adapterMock.getHistory).not.toHaveBeenCalled();
+    expect(state.chainTxHash).toBeNull();
   });
 });

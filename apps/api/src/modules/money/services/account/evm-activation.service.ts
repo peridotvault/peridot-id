@@ -44,7 +44,7 @@ import { FeePolicyService } from "../fee/fee-policy.service";
 import { PrismaService } from "../../../../shared/db/prisma.service";
 import { SecurityEventService } from "../../../../shared/security/security-event.service";
 import { CircuitBreakerService } from "../relayer/circuit-breaker.service";
-import { RelayerIdempotencyService, isRecoverableDuplicateStatus } from "../relayer/relayer-idempotency.service";
+import { PreparedTx, RelayerIdempotencyService, planSlotSend } from "../relayer/relayer-idempotency.service";
 import {
   FeeChain,
   IntentRejectionCause,
@@ -1725,71 +1725,253 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
         "Execute is already in flight — check the wallet status before retrying",
       );
     }
+    const stopHeartbeat = this.idempotency.startSendLeaseHeartbeat(
+      pid,
+      slotNonce,
+      chainReference,
+      "execute",
+      ownerToken,
+    );
     try {
-      if (claim.decision === "duplicate") {
-        if (!isRecoverableDuplicateStatus(lease.status)) {
+      // N8-B: decide ONLY from the CURRENT slot read after acquiring ownership
+      // (never from the earlier claimSlot result — a delayed creator can lose
+      // the race to another sender who already recorded a signature).
+      const current = await this.idempotency.readSlot(pid, slotNonce, chainReference, "execute");
+      if (!current) {
+        throw new ServiceUnavailableException("Execute slot is missing — check the wallet status before retrying");
+      }
+      const plan = planSlotSend(current);
+      if (plan.kind === "recorded") {
+        return { resolved: true, signature: plan.signature };
+      }
+      if (plan.kind === "refuse") {
+        if (plan.reason === "parked") {
+          await this.parkUnreconciledExecute(pid, slotNonce, chainReference, ownerToken).catch(() => undefined);
           throw new ServiceUnavailableException(
-            lease.status === "parked-unreadable"
-              ? "The network outcome is unclear and the request was parked for operator review — no funds moved twice"
-              : "Execute may still be confirming — check the wallet status before retrying",
+            "Execute may have been broadcast without a recoverable identity — parked for operator review; no funds moved twice",
           );
         }
-        const base =
-          accountNonceAtBind != null && /^\d+$/.test(accountNonceAtBind)
-            ? BigInt(accountNonceAtBind)
-            : null;
-        if (base == null) {
-          throw new ServiceUnavailableException(
-            "Execute may still be confirming — check the wallet status before retrying",
-          );
-        }
-        // Lease expired/free + persisted slot evidence + chain evidence:
-        // only a provable non-landing resumes the one identical broadcast.
-        const nonceNow = await this.accountNonce(rpc, accountAddress).catch(() => null);
-        if (nonceNow == null) {
-          throw new ServiceUnavailableException(
-            "The network outcome is unclear and the request was parked for operator review — no funds moved twice",
-          );
-        }
-        if (nonceNow > base) {
-          await this.idempotency.recordOutcome(pid, slotNonce, chainReference, "execute", "resolved-landed");
-          return { resolved: true, signature: lease.signature };
-        }
-        if (nonceNow !== base) {
-          throw new ServiceUnavailableException(
-            "Execute outcome is unclear — check the wallet status before retrying",
-          );
-        }
-        this.logger.warn(`evm execute slot recovered after expired lease: pid deadline=${dto.deadline}`);
+        throw new ServiceUnavailableException(
+          current.status === "parked-unreadable"
+            ? "The network outcome is unclear and the request was parked for operator review — no funds moved twice"
+            : "Execute may still be confirming — check the wallet status before retrying",
+        );
+      }
+      if (plan.kind === "recover-prepared") {
+        return await this.recoverPreparedExecute(
+          chainReference,
+          pid,
+          slotNonce,
+          plan.preparedSignature,
+          plan.preparedRaw,
+          ownerToken,
+        );
       }
       const out = await this.idempotency.broadcastWithResolveThenAct({
         pid,
         nonce: slotNonce,
         chain: chainReference,
         entryPoint: "execute",
+        ownerToken,
         broadcast: () =>
-          this.sendExecuteTx(chainReference, secret as `0x${string}`, accountAddress, data).then((receipt) => ({
+          this.sendExecuteTx(chainReference, secret as `0x${string}`, accountAddress, data, async (prepared) => {
+            // N8-A: persist the exact signed envelope identity before any send.
+            const recorded = await this.idempotency.recordPrepared(
+              pid,
+              slotNonce,
+              chainReference,
+              "execute",
+              ownerToken,
+              prepared.signature,
+              prepared.raw,
+            );
+            if (!recorded) throw this.sendOwnershipLost();
+          }).then((receipt) => ({
             signature: receipt.hash,
             result: receipt,
           })),
         resolveState: async () => {
           const n = await this.accountNonce(rpc, accountAddress).catch(() => null);
           if (n == null || nonceBefore == null) return { unreadable: true as const };
-          return n > nonceBefore
-            ? { landed: true as const, signature: claim.signature }
-            : { landed: false as const };
+          if (n > nonceBefore) {
+            // N9: only attribute an exact persisted identity; never guess from
+            // an unrelated transaction that consumed the nonce.
+            const slot = await this.idempotency
+              .readSlot(pid, slotNonce, chainReference, "execute")
+              .catch(() => null);
+            const candidate = slot?.preparedSignature ?? slot?.signature ?? null;
+            if (candidate) {
+              const status = await this.preparedExecuteStatus(chainReference, candidate);
+              if (status === "landed") return { landed: true as const, signature: candidate };
+            }
+            return { landed: true as const, signature: null };
+          }
+          return { landed: false as const };
         },
       });
       if (!out.result) {
-        await this.idempotency.recordOutcome(pid, slotNonce, chainReference, "execute", "resolved-landed");
+        await this.idempotency.recordOutcome(
+          pid,
+          slotNonce,
+          chainReference,
+          "execute",
+          "resolved-landed",
+          out.signature ?? undefined,
+          ownerToken,
+        );
         return { resolved: true, signature: out.signature };
       }
       return { resolved: false, receipt: out.result };
     } finally {
+      stopHeartbeat();
       await this.idempotency
         .releaseSendLease(pid, slotNonce, chainReference, "execute", ownerToken)
         .catch(() => undefined);
     }
+  }
+
+  private sendOwnershipLost(): ServiceUnavailableException {
+    return new ServiceUnavailableException(
+      "Send ownership was taken over — the transaction is under reconciliation; check the wallet status before retrying",
+    );
+  }
+
+  private async parkUnreconciledExecute(
+    pid: string,
+    slotNonce: string,
+    chainReference: string,
+    ownerToken: string,
+  ): Promise<void> {
+    await this.idempotency.recordOutcome(
+      pid,
+      slotNonce,
+      chainReference,
+      "execute",
+      "parked-unreconciled",
+      undefined,
+      ownerToken,
+    );
+  }
+
+  /** N8-A: exact chain status for the persisted signed envelope hash. */
+  private async preparedExecuteStatus(
+    chainReference: string,
+    hash: string,
+  ): Promise<"landed" | "failed" | "pending" | "absent" | "unreadable"> {
+    const rpc = await this.rpcFor(chainReference);
+    try {
+      const receipt = await rpc.call<unknown>("eth_getTransactionReceipt", [hash]);
+      if (receipt && typeof receipt === "object") {
+        const status = (receipt as { status?: unknown }).status;
+        return status === "0x1" ? "landed" : "failed";
+      }
+      const tx = await rpc.call<unknown>("eth_getTransactionByHash", [hash]);
+      return tx && typeof tx === "object" ? "pending" : "absent";
+    } catch {
+      return "unreadable";
+    }
+  }
+
+  /**
+   * N8-A: recover a slot with a persisted signed envelope. Never signs a new
+   * envelope: attach landed identity, or rebroadcast the IDENTICAL raw bytes,
+   * or park when absence/outcome cannot be established.
+   */
+  private async recoverPreparedExecute(
+    chainReference: string,
+    pid: string,
+    slotNonce: string,
+    preparedSignature: string,
+    preparedRaw: string | null,
+    ownerToken: string,
+  ): Promise<
+    | { resolved: true; signature: string | null }
+    | { resolved: false; receipt: { hash: string; from: string; costWei: string; l1FeeWei: string } }
+  > {
+    const status = await this.preparedExecuteStatus(chainReference, preparedSignature);
+    if (status === "landed") {
+      await this.idempotency.recordOutcome(
+        pid,
+        slotNonce,
+        chainReference,
+        "execute",
+        "resolved-landed",
+        preparedSignature,
+        ownerToken,
+      );
+      return { resolved: true, signature: preparedSignature };
+    }
+    if (status === "failed") {
+      await this.idempotency.recordOutcome(
+        pid,
+        slotNonce,
+        chainReference,
+        "execute",
+        "failed",
+        preparedSignature,
+        ownerToken,
+      );
+      throw new ServiceUnavailableException(
+        "Execute transaction failed on chain — check the wallet status before retrying",
+      );
+    }
+    if (status === "pending") {
+      throw new ServiceUnavailableException("Execute is still confirming — check the wallet status before retrying");
+    }
+    if (status === "unreadable" || !preparedRaw) {
+      await this.parkUnreconciledExecute(pid, slotNonce, chainReference, ownerToken);
+      throw new ServiceUnavailableException(
+        "The network outcome is unclear and the request was parked for operator review — no funds moved twice",
+      );
+    }
+    // Proven absent / not yet observed: rebroadcast the SAME signed raw bytes
+    // (identical hash; safe, cannot create a second economic effect).
+    const stillOwned = await this.idempotency.renewSendLease(
+      pid,
+      slotNonce,
+      chainReference,
+      "execute",
+      ownerToken,
+    );
+    if (!stillOwned) throw this.sendOwnershipLost();
+    const receipt = await this.resendPreparedExecuteTx(chainReference, preparedRaw);
+    if (receipt.hash.toLowerCase() !== preparedSignature.toLowerCase()) {
+      await this.parkUnreconciledExecute(pid, slotNonce, chainReference, ownerToken);
+      throw new ServiceUnavailableException(
+        "Recovered transaction identity mismatch — parked for operator review",
+      );
+    }
+    await this.idempotency.recordOutcome(
+      pid,
+      slotNonce,
+      chainReference,
+      "execute",
+      "resolved-landed",
+      preparedSignature,
+      ownerToken,
+    );
+    return { resolved: false, receipt };
+  }
+
+  /** N8-A: rebroadcast an already-signed raw transaction (no new signature). */
+  private async resendPreparedExecuteTx(
+    chainReference: string,
+    raw: string,
+  ): Promise<{ hash: string; from: string; costWei: string; l1FeeWei: string }> {
+    const url = await this.chains.rpcUrlForReference(chainReference);
+    const viem = (await import("viem")) as typeof import("viem");
+    const publicClient = viem.createPublicClient({ transport: viem.http(url) });
+    const hash = await publicClient.sendRawTransaction({ serializedTransaction: raw as `0x${string}` });
+    const receipt = await publicClient.waitForTransactionReceipt({ hash });
+    if (receipt.status !== "success") throw new Error(`evm tx reverted: ${hash}`);
+    const gasPrice = receipt.effectiveGasPrice ?? 0n;
+    const l1Fee = await this.l1DataFeeWei(chainReference, hash);
+    return {
+      hash,
+      from: receipt.from,
+      costWei: (receipt.gasUsed * gasPrice).toString(),
+      l1FeeWei: l1Fee.toString(),
+    };
   }
 
   /** Read-only account nonce (`nonce()` view; null-friendly for resolve paths). */
@@ -1974,8 +2156,9 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
     secret: `0x${string}`,
     accountAddress: string,
     data: string,
+    onSigned?: (prepared: PreparedTx) => Promise<void>,
   ): Promise<{ hash: string; from: string; costWei: string; l1FeeWei: string }> {
-    return this.sendRelayerTx(chainReference, secret, accountAddress, data);
+    return this.sendRelayerTx(chainReference, secret, accountAddress, data, onSigned);
   }
 
   /** Node gas estimate for an attested submit (execute leg; deploy uses the §5 table). */
@@ -1986,12 +2169,13 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
     return publicClient.estimateGas({ to: to as `0x${string}`, data: data as `0x${string}` });
   }
 
-  /** Shared relayer submission (deploy + execute legs): estimate, send, confirm, price. */
+  /** Shared relayer submission (deploy + execute legs): estimate, sign, send, confirm, price. */
   private async sendRelayerTx(
     chainReference: string,
     secret: `0x${string}`,
     to: string,
     data: string,
+    onSigned?: (prepared: PreparedTx) => Promise<void>,
   ): Promise<{ hash: string; from: string; costWei: string; l1FeeWei: string }> {
     const chain = await this.chainOrThrow(chainReference);
     const chainId = Number(chain.reference);
@@ -2012,7 +2196,16 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
       transport: viem.http(url),
     });
     const gas = await publicClient.estimateGas({ to: to as `0x${string}`, data: data as `0x${string}` });
-    const hash = await walletClient.sendTransaction({ to: to as `0x${string}`, data: data as `0x${string}`, gas });
+    const request = await walletClient.prepareTransactionRequest({
+      to: to as `0x${string}`,
+      data: data as `0x${string}`,
+      gas,
+    });
+    const raw = await walletClient.signTransaction(request);
+    const hash = viem.keccak256(raw);
+    // N8-A: persist the exact signed envelope identity BEFORE any network send.
+    if (onSigned) await onSigned({ signature: hash, raw });
+    await publicClient.sendRawTransaction({ serializedTransaction: raw });
     const receipt = await publicClient.waitForTransactionReceipt({ hash });
     if (receipt.status !== "success") throw new Error(`evm tx reverted: ${hash}`);
     const gasPrice = receipt.effectiveGasPrice ?? 0n;

@@ -48,8 +48,9 @@ import { CircuitBreakerService } from "../relayer/circuit-breaker.service";
 import {
   BROADCAST_CHAIN_SOLANA,
   ChainStateResolution,
+  PreparedTx,
   RelayerIdempotencyService,
-  isRecoverableDuplicateStatus,
+  planSlotSend,
 } from "../relayer/relayer-idempotency.service";
 import {
   IntentRejectionCause,
@@ -232,11 +233,50 @@ export class SponsoredWithdrawService {
   }
 
   /**
-   * H2.v duplicate-no-submission path: a previous attempt claimed the slot but
-   * recorded no signature (crash between broadcast and record, or a concurrent
-   * in-flight attempt). Resolve chain state before any rebroadcast. Returns
-   * the duplicate response when chain state proves landing, or null to fall
-   * through to the single allowed broadcast on proven non-landing.
+   * N9: exact chain-state check for one persisted Solana transaction identity.
+   * Only the exact signature is ever inspected — never generic account history.
+   */
+  private async preparedSolanaStatus(
+    adapter: SolanaAdapter,
+    signature: string,
+  ): Promise<"landed" | "failed" | "absent" | "unreadable"> {
+    try {
+      const parsed = await adapter.parseTransaction(signature);
+      if (!parsed) return "absent";
+      if (parsed.signature !== signature) return "unreadable";
+      return parsed.err != null ? "failed" : "landed";
+    } catch {
+      return "unreadable";
+    }
+  }
+
+  /**
+   * N9: nonce consumption alone is NOT proof that THIS operation landed.
+   * Attribute a signature only when the exact persisted identity is confirmed
+   * on chain; otherwise return an unattributed landed state (null signature).
+   */
+  private async resolveSvmState(
+    adapter: SolanaAdapter,
+    accountAddress: string,
+    expectedNonce: bigint,
+    candidateSignature?: string | null,
+  ): Promise<ChainStateResolution> {
+    const nonceNow = await adapter.getNonceOf(accountAddress);
+    if (nonceNow !== expectedNonce) {
+      if (candidateSignature) {
+        const status = await this.preparedSolanaStatus(adapter, candidateSignature);
+        if (status === "landed") return { landed: true, signature: candidateSignature };
+      }
+      return { landed: true, signature: null };
+    }
+    return { landed: false };
+  }
+
+  /**
+   * Legacy/generic duplicate-slot resolver (execute / execute-batch, unbound
+   * active withdraw). N9: nonce consumption alone never attributes a signature;
+   * no generic history fallback exists. Unconsumed nonce => proven non-landing
+   * (null); consumed nonce without exact persisted identity => unattributed 503.
    */
   private async resolveDuplicateSlot(
     pid: string,
@@ -245,9 +285,10 @@ export class SponsoredWithdrawService {
     entryPoint: SponsoredEntryPoint,
     nonce: string,
     chainNonce: bigint,
-    networkFee: bigint,
-    protocolFee: bigint,
-  ): Promise<SponsoredWithdrawResult | null> {    const state = await this.resolveSvmState(adapter, pid, accountAddress, chainNonce).catch(() => ({
+    _networkFee: bigint,
+    _protocolFee: bigint,
+  ): Promise<SponsoredWithdrawResult | null> {
+    const state = await this.resolveSvmState(adapter, accountAddress, chainNonce, null).catch(() => ({
       unreadable: true as const,
     }));
     if ("unreadable" in state) {
@@ -256,42 +297,202 @@ export class SponsoredWithdrawService {
       );
     }
     if (!state.landed) return null;
-    if (!state.signature) {
-      await this.security.log(pid, RelayerH1Events.resolveLanded, {
-        entryPoint,
-        chain: BROADCAST_CHAIN_SOLANA,
-        nonce,
-        unattributed: true,
-      });
-      throw new ServiceUnavailableException(
-        "The transaction landed but its receipt is unreadable — support has been alerted, please check state before retrying",
-      );
-    }
-    await this.idempotency.recordOutcome(pid, nonce, BROADCAST_CHAIN_SOLANA, entryPoint, "resolved-landed", state.signature);
+    await this.security.log(pid, RelayerH1Events.resolveLanded, {
+      entryPoint,
+      chain: BROADCAST_CHAIN_SOLANA,
+      nonce,
+      unattributed: true,
+    });
+    throw new ServiceUnavailableException(
+      "The transaction landed but its receipt is unreadable — support has been alerted, please check state before retrying",
+    );
+  }
+
+  private sendOwnershipLost(): ServiceUnavailableException {
+    return new ServiceUnavailableException(
+      "Send ownership was taken over — the transaction is under reconciliation; check the wallet status before retrying",
+    );
+  }
+
+  private resultStatusForSlot(status: string | null): "confirmed" | "pending" {
+    return status === "confirmed" || status === "resolved-landed" ? "confirmed" : "pending";
+  }
+
+  private preparedHooks(
+    pid: string,
+    slotNonce: string,
+    ownerToken: string,
+  ): { beforeSend: (prepared: PreparedTx) => Promise<void> } {
     return {
-      signature: state.signature,
-      networkFeeLamports: networkFee.toString(),
-      protocolFeeLamports: protocolFee.toString(),
-      status: "confirmed",
+      beforeSend: async (prepared: PreparedTx) => {
+        const recorded = await this.idempotency.recordPrepared(
+          pid,
+          slotNonce,
+          BROADCAST_CHAIN_SOLANA,
+          "withdraw",
+          ownerToken,
+          prepared.signature,
+          prepared.raw,
+        );
+        if (!recorded) throw this.sendOwnershipLost();
+      },
     };
   }
-  private async resolveSvmState(
-    adapter: SolanaAdapter,
+
+  private async parkUnreconciledSolana(
     pid: string,
+    slotNonce: string,
+    ownerToken: string,
+  ): Promise<void> {
+    await this.idempotency
+      .recordOutcome(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw", "parked-unreconciled", undefined, ownerToken)
+      .catch(() => undefined);
+  }
+
+  /**
+   * N8-A: recover a slot whose exact signed envelope identity was persisted
+   * before broadcast. Never signs a new relayer envelope: attach the confirmed
+   * identity, resend the IDENTICAL raw bytes, or park durably.
+   */
+  private async recoverPreparedSolana(
+    pid: string,
+    adapter: SolanaAdapter,
     accountAddress: string,
-    expectedNonce: bigint,
-  ): Promise<ChainStateResolution> {
-    // H2.v ground truth: the account nonce. Consumed nonce ⇒ the authorization
-    // landed (attribute the newest confirmed account tx; null when history is
-    // unreadable — still landed). Unconsumed nonce ⇒ proven non-landing.
-    // Throwing readers ⇒ unreadable (bounded by the caller's resolve budget).
-    const nonceNow = await adapter.getNonceOf(accountAddress);
-    if (nonceNow !== expectedNonce) {
-      const history = await adapter.getHistory(accountAddress, 5);
-      const hit = history.find((tx) => !tx.err);
-      return { landed: true, signature: hit?.signature ?? null };
+    slotNonce: string,
+    preparedSignature: string,
+    preparedRaw: string | null,
+    ownerToken: string,
+    networkFee: bigint,
+    protocolFee: bigint,
+    agent: AgentWithdrawContext | null,
+    feePolicyWarning: string | undefined,
+    leg: { version: number; bps: number; chainMin: bigint } | null,
+  ): Promise<SponsoredWithdrawResult> {
+    const base = {
+      networkFeeLamports: networkFee.toString(),
+      protocolFeeLamports: protocolFee.toString(),
+      ...(feePolicyWarning ? { feePolicyWarning } : {}),
+    };
+    const status = await this.preparedSolanaStatus(adapter, preparedSignature);
+    if (status === "landed") {
+      await this.idempotency.recordOutcome(
+        pid,
+        slotNonce,
+        BROADCAST_CHAIN_SOLANA,
+        "withdraw",
+        "resolved-landed",
+        preparedSignature,
+        ownerToken,
+      );
+      if (agent) await this.markAgentWithdrawBroadcast(pid, agent, preparedSignature);
+      await this.security.log(pid, RelayerH1Events.resolveLanded, {
+        chain: BROADCAST_CHAIN_SOLANA,
+        entryPoint: "withdraw",
+        nonce: slotNonce,
+        signature: preparedSignature,
+      });
+      return { signature: preparedSignature, ...base, status: "confirmed" };
     }
-    return { landed: false };
+    if (status === "failed") {
+      await this.idempotency.recordOutcome(
+        pid,
+        slotNonce,
+        BROADCAST_CHAIN_SOLANA,
+        "withdraw",
+        "failed",
+        preparedSignature,
+        ownerToken,
+      );
+      await this.security.log(pid, "withdraw.confirm_failed", {
+        entryPoint: "withdraw",
+        chain: BROADCAST_CHAIN_SOLANA,
+        signature: preparedSignature,
+      });
+      throw new ServiceUnavailableException(
+        "Withdrawal transaction failed on chain — check the wallet status before retrying",
+      );
+    }
+    if (status === "unreadable" || !preparedRaw) {
+      await this.parkUnreconciledSolana(pid, slotNonce, ownerToken);
+      throw new ServiceUnavailableException(
+        "The network outcome is unclear and the request was parked for operator review — no funds moved twice",
+      );
+    }
+    const resend = (adapter as unknown as { sendRawTransaction?: (raw: string) => Promise<string> })
+      .sendRawTransaction;
+    if (typeof resend !== "function") {
+      await this.parkUnreconciledSolana(pid, slotNonce, ownerToken);
+      throw new ServiceUnavailableException(
+        "The network outcome is unclear and the request was parked for operator review — no funds moved twice",
+      );
+    }
+    // Proven not observed by signature: resend the SAME signed bytes. The
+    // signature is deterministic over those bytes, so this cannot double-spend.
+    const stillOwned = await this.idempotency.renewSendLease(
+      pid,
+      slotNonce,
+      BROADCAST_CHAIN_SOLANA,
+      "withdraw",
+      ownerToken,
+    );
+    if (!stillOwned) throw this.sendOwnershipLost();
+    const sent = await resend.call(adapter, preparedRaw);
+    if (sent && sent !== preparedSignature) {
+      await this.parkUnreconciledSolana(pid, slotNonce, ownerToken);
+      throw new ServiceUnavailableException("Recovered transaction identity mismatch — parked for operator review");
+    }
+    const confirmation = await adapter.waitForConfirmation(preparedSignature, 8, 1000);
+    if (confirmation === "failed") {
+      await this.idempotency.recordOutcome(
+        pid,
+        slotNonce,
+        BROADCAST_CHAIN_SOLANA,
+        "withdraw",
+        "failed",
+        preparedSignature,
+        ownerToken,
+      );
+      await this.security.log(pid, "withdraw.confirm_failed", {
+        entryPoint: "withdraw",
+        chain: BROADCAST_CHAIN_SOLANA,
+        signature: preparedSignature,
+      });
+    }
+    const confirmed = confirmation === "confirmed";
+    const resultStatus: "confirmed" | "pending" = confirmed ? "confirmed" : "pending";
+    await this.security.log(pid, "withdraw.submitted", {
+      signature: preparedSignature,
+      amount: "recovered",
+      asset: "unknown",
+      networkFee: networkFee.toString(),
+      protocolFee: protocolFee.toString(),
+      feePolicyVersion: leg?.version,
+      recovered: true,
+    });
+    if (confirmed) {
+      await this.idempotency.recordOutcome(
+        pid,
+        slotNonce,
+        BROADCAST_CHAIN_SOLANA,
+        "withdraw",
+        "confirmed",
+        preparedSignature,
+        ownerToken,
+      );
+      await this.security.log(pid, RelayerH1Events.resolveLanded, {
+        chain: BROADCAST_CHAIN_SOLANA,
+        entryPoint: "withdraw",
+        nonce: slotNonce,
+        signature: preparedSignature,
+      });
+    }
+    if (agent && confirmation !== "failed") await this.markAgentWithdrawBroadcast(pid, agent, preparedSignature);
+    if (leg) {
+      await this.reconcile(pid, adapter, preparedSignature, networkFee, protocolFee, leg).catch((err) =>
+        this.logger.warn(`withdraw reconcile failed for ${preparedSignature}: ${(err as Error).message}`),
+      );
+    }
+    return { signature: preparedSignature, ...base, status: resultStatus };
   }
 
   /** Lazy pid-solana module (keeps @solana/web3.js out of Jest's transform graph). */
@@ -894,33 +1095,69 @@ export class SponsoredWithdrawService {
         "Withdrawal is already in flight — check the wallet status before retrying",
       );
     }
+    const stopHeartbeat = this.idempotency.startSendLeaseHeartbeat(
+      pid,
+      slotNonce,
+      BROADCAST_CHAIN_SOLANA,
+      "withdraw",
+      ownerToken,
+    );
     try {
-      if (claim.decision === "duplicate") {
-        if (!isRecoverableDuplicateStatus(lease.status)) {
+      // N8-B: always decide from the CURRENT slot snapshot after acquiring
+      // ownership, regardless of the earlier claimSlot result.
+      const current = await this.idempotency.readSlot(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw");
+      if (!current) {
+        throw new ServiceUnavailableException("Withdrawal slot is missing — check the wallet status before retrying");
+      }
+      const plan = planSlotSend(current);
+      if (plan.kind === "recorded") {
+        if (agent) await this.markAgentWithdrawBroadcast(pid, agent, plan.signature);
+        return {
+          signature: plan.signature,
+          networkFeeLamports: networkFee.toString(),
+          protocolFeeLamports: protocolFee.toString(),
+          status: this.resultStatusForSlot(plan.status),
+          ...(feePolicyWarning ? { feePolicyWarning } : {}),
+        };
+      }
+      if (plan.kind === "refuse") {
+        if (plan.reason === "parked") {
+          await this.parkUnreconciledSolana(pid, slotNonce, ownerToken);
           throw new ServiceUnavailableException(
-            lease.status === "parked-unreadable"
-              ? "The network outcome is unclear and the request was parked for operator review — no funds moved twice"
-              : "Withdrawal may still be confirming — check the wallet status before retrying",
+            "Withdrawal may have been broadcast without a recoverable identity — parked for operator review; no funds moved twice",
           );
         }
-        const resolved = await this.resolveDuplicateSlot(
+        throw new ServiceUnavailableException(
+          current.status === "parked-unreadable"
+            ? "The network outcome is unclear and the request was parked for operator review — no funds moved twice"
+            : "Withdrawal may still be confirming — check the wallet status before retrying",
+        );
+      }
+      if (plan.kind === "recover-prepared") {
+        return await this.recoverPreparedSolana(
           pid,
           adapter,
           accountAddress,
-          "withdraw",
           slotNonce,
-          chainNonce,
+          plan.preparedSignature,
+          plan.preparedRaw,
+          ownerToken,
           networkFee,
           protocolFee,
+          agent,
+          feePolicyWarning,
+          leg,
         );
-        if (resolved) {
-          if (agent && resolved.signature) await this.markAgentWithdrawBroadcast(pid, agent, resolved.signature);
-          return { ...resolved, ...(feePolicyWarning ? { feePolicyWarning } : {}) };
-        }
-        // Proven non-landing after expired/free lease + claimed slot: continue
-        // the originally authorized send under this lease.
       }
 
+      const hooks = this.preparedHooks(pid, slotNonce, ownerToken);
+      const resolveState = async (): Promise<ChainStateResolution> => {
+        const slot = await this.idempotency
+          .readSlot(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw")
+          .catch(() => null);
+        const candidate = slot?.preparedSignature ?? slot?.signature ?? null;
+        return this.resolveSvmState(adapter, accountAddress, chainNonce, candidate);
+      };
       let mode: Exclude<ActivationMode, "none"> = "svm-fallback-2step";
       let out: { signature: string | null };
       if (bound && active) {
@@ -945,6 +1182,7 @@ export class SponsoredWithdrawService {
               this.relayer(),
               undefined,
               await this.derivationAuthority(pid),
+              hooks,
             );
             return { signature: sig, result: null };
           }
@@ -963,6 +1201,8 @@ export class SponsoredWithdrawService {
             spendAssertion,
             this.relayer(),
             undefined,
+            undefined,
+            hooks,
           );
           return { signature: sig, result: null };
         };
@@ -971,8 +1211,9 @@ export class SponsoredWithdrawService {
           nonce: slotNonce,
           chain: BROADCAST_CHAIN_SOLANA,
           entryPoint: "withdraw",
+          ownerToken,
           broadcast: spendOnly,
-          resolveState: () => this.resolveSvmState(adapter, pid, accountAddress, chainNonce),
+          resolveState,
         });
       } else {
         mode = "svm-composite";
@@ -995,6 +1236,7 @@ export class SponsoredWithdrawService {
                 },
                 this.relayer(),
                 undefined,
+                hooks,
               )
               .then((sig) => ({ signature: sig, result: null }));
           }
@@ -1019,6 +1261,7 @@ export class SponsoredWithdrawService {
                 },
                 this.relayer(),
                 undefined,
+                hooks,
               ),
             )
             .then((sig) => ({ signature: sig, result: null }));
@@ -1030,8 +1273,9 @@ export class SponsoredWithdrawService {
             nonce: slotNonce,
             chain: BROADCAST_CHAIN_SOLANA,
             entryPoint: "withdraw",
+            ownerToken,
             broadcast: broadcastComposite,
-            resolveState: () => this.resolveSvmState(adapter, pid, accountAddress, chainNonce),
+            resolveState,
           });
         } catch (err) {
           // TxTooLarge ⇒ automatic 2-step fallback, identical UX (AC-4).
@@ -1049,6 +1293,7 @@ export class SponsoredWithdrawService {
                   this.pubkeyOr400(PublicKey, dto.to, "Destination"),
                   amount, version, networkFee, maxTotalFee, chainNonce, dto.expiry, spendAssertion, relayer, undefined,
                   await this.derivationAuthority(pid),
+                  hooks,
                 )
                 .then((sig) => ({ signature: sig, result: null }));
             }
@@ -1058,6 +1303,7 @@ export class SponsoredWithdrawService {
                 this.pubkeyOr400(PublicKey, dto.asset, "Asset mint"),
                 this.pubkeyOr400(PublicKey, dto.to, "Destination"),
                 amount, version, networkFee, maxTotalFee, chainNonce, dto.expiry, spendAssertion, relayer, undefined,
+                undefined, hooks,
               )
               .then((sig) => ({ signature: sig, result: null }));
           };
@@ -1067,8 +1313,9 @@ export class SponsoredWithdrawService {
             nonce: slotNonce,
             chain: BROADCAST_CHAIN_SOLANA,
             entryPoint: "withdraw",
+            ownerToken,
             broadcast: fallbackSpend,
-            resolveState: () => this.resolveSvmState(adapter, pid, accountAddress, chainNonce),
+            resolveState,
           });
         }
       }
@@ -1089,7 +1336,15 @@ export class SponsoredWithdrawService {
 
       const confirmation = await adapter.waitForConfirmation(signature, 8, 1000);
       if (confirmation === "failed") {
-        await this.idempotency.recordOutcome(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw", "failed", signature);
+        await this.idempotency.recordOutcome(
+          pid,
+          slotNonce,
+          BROADCAST_CHAIN_SOLANA,
+          "withdraw",
+          "failed",
+          signature,
+          ownerToken,
+        );
         await this.security.log(pid, "withdraw.confirm_failed", { entryPoint: "withdraw", chain: BROADCAST_CHAIN_SOLANA, signature, firstAction: true, mode });
       }
       const status = confirmation === "confirmed" ? "confirmed" : "pending";
@@ -1104,7 +1359,15 @@ export class SponsoredWithdrawService {
         mode,
       });
       if (status === "confirmed") {
-        await this.idempotency.recordOutcome(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw", "confirmed", signature);
+        await this.idempotency.recordOutcome(
+          pid,
+          slotNonce,
+          BROADCAST_CHAIN_SOLANA,
+          "withdraw",
+          "confirmed",
+          signature,
+          ownerToken,
+        );
         await this.security.log(pid, RelayerH1Events.resolveLanded, {
           chain: BROADCAST_CHAIN_SOLANA,
           entryPoint: "withdraw",
@@ -1124,6 +1387,7 @@ export class SponsoredWithdrawService {
         ...(feePolicyWarning ? { feePolicyWarning } : {}),
       };
     } finally {
+      stopHeartbeat();
       await this.idempotency
         .releaseSendLease(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw", ownerToken)
         .catch(() => undefined);
@@ -1453,7 +1717,7 @@ export class SponsoredWithdrawService {
     }
     const slotNonce = `agent:${agent.claimId}`;
     const slot = await this.idempotency
-      .lookupSlot(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw")
+      .readSlot(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw")
       .catch(() => null);
     if (slot?.signature) {
       await this.markAgentWithdrawBroadcast(pid, agent, slot.signature);
@@ -1463,22 +1727,44 @@ export class SponsoredWithdrawService {
       };
     }
     if (slot && BigInt(dto.nonce) !== chainNonce) {
-      // The spend already advanced the nonce: resolve from chain/history
-      // instead of rejecting stale-nonce (never rebroadcasts).
-      const resolved = await this.resolveDuplicateSlot(
-        pid,
-        adapter,
-        accountAddress,
-        "withdraw",
-        slotNonce,
-        BigInt(dto.nonce),
-        networkFee,
-        protocolFee,
-      );
-      if (resolved) {
-        await this.markAgentWithdrawBroadcast(pid, agent, resolved.signature);
-        return { signature: resolved.signature, result: resolved };
+      // N9: the nonce is consumed, but ONLY an exact persisted identity that is
+      // confirmed on chain may be attached. Never infer from generic account
+      // history (later incoming transfer / different op / history window).
+      const prepared = slot.preparedSignature;
+      if (prepared) {
+        const status = await this.preparedSolanaStatus(adapter, prepared);
+        if (status === "landed") {
+          // Exact persisted identity confirmed on chain: CAS-record + attach
+          // (never overwrites a successor's recorded signature/state).
+          await this.idempotency
+            .recordExactLanded(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw", prepared)
+            .catch(() => false);
+          await this.markAgentWithdrawBroadcast(pid, agent, prepared);
+          return {
+            signature: prepared,
+            result: this.boundWithdrawResult(prepared, networkFee, protocolFee),
+          };
+        }
+        await this.security.log(pid, RelayerH1Events.resolveLanded, {
+          entryPoint: "withdraw",
+          chain: BROADCAST_CHAIN_SOLANA,
+          nonce: slotNonce,
+          signature: prepared,
+          unattributed: true,
+        });
+        throw new ServiceUnavailableException(
+          "The transaction nonce is consumed but the signed transaction could not be attributed on chain — awaiting reconciliation; no receipt was attached",
+        );
       }
+      await this.security.log(pid, RelayerH1Events.resolveLanded, {
+        entryPoint: "withdraw",
+        chain: BROADCAST_CHAIN_SOLANA,
+        nonce: slotNonce,
+        unattributed: true,
+      });
+      throw new ServiceUnavailableException(
+        "The transaction nonce is consumed but no matching signed transaction identity exists — awaiting reconciliation; no receipt was attached",
+      );
     }
     return null;
   }
@@ -1820,33 +2106,69 @@ export class SponsoredWithdrawService {
         "Withdrawal is already in flight — check the wallet status before retrying",
       );
     }
+    const stopHeartbeat = this.idempotency.startSendLeaseHeartbeat(
+      pid,
+      slotNonce,
+      BROADCAST_CHAIN_SOLANA,
+      "withdraw",
+      ownerToken,
+    );
     try {
-      if (claim.decision === "duplicate") {
-        if (!isRecoverableDuplicateStatus(lease.status)) {
+      // N8-B: always decide from the CURRENT slot snapshot after acquiring
+      // ownership, regardless of the earlier claimSlot result.
+      const current = await this.idempotency.readSlot(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw");
+      if (!current) {
+        throw new ServiceUnavailableException("Withdrawal slot is missing — check the wallet status before retrying");
+      }
+      const plan = planSlotSend(current);
+      if (plan.kind === "recorded") {
+        if (agent) await this.markAgentWithdrawBroadcast(pid, agent, plan.signature);
+        return {
+          signature: plan.signature,
+          networkFeeLamports: networkFee.toString(),
+          protocolFeeLamports: protocolFee.toString(),
+          status: this.resultStatusForSlot(plan.status),
+          ...(feePolicyWarning ? { feePolicyWarning } : {}),
+        };
+      }
+      if (plan.kind === "refuse") {
+        if (plan.reason === "parked") {
+          await this.parkUnreconciledSolana(pid, slotNonce, ownerToken);
           throw new ServiceUnavailableException(
-            lease.status === "parked-unreadable"
-              ? "The network outcome is unclear and the request was parked for operator review — no funds moved twice"
-              : "Withdrawal may still be confirming — check the wallet status before retrying",
+            "Withdrawal may have been broadcast without a recoverable identity — parked for operator review; no funds moved twice",
           );
         }
-        const resolved = await this.resolveDuplicateSlot(
+        throw new ServiceUnavailableException(
+          current.status === "parked-unreadable"
+            ? "The network outcome is unclear and the request was parked for operator review — no funds moved twice"
+            : "Withdrawal may still be confirming — check the wallet status before retrying",
+        );
+      }
+      if (plan.kind === "recover-prepared") {
+        return await this.recoverPreparedSolana(
           pid,
           adapter,
           chain.address,
-          "withdraw",
           slotNonce,
-          chainNonce,
+          plan.preparedSignature,
+          plan.preparedRaw,
+          ownerToken,
           networkFee,
           protocolFee,
+          agent,
+          feePolicyWarning,
+          leg,
         );
-        if (resolved) {
-          if (agent && resolved.signature) await this.markAgentWithdrawBroadcast(pid, agent, resolved.signature);
-          return { ...resolved, ...(feePolicyWarning ? { feePolicyWarning } : {}) };
-        }
-        // Proven non-landing after expired/free lease + claimed slot: the one
-        // identical resume broadcast proceeds under this lease.
       }
 
+      const hooks = this.preparedHooks(pid, slotNonce, ownerToken);
+      const resolveState = async (): Promise<ChainStateResolution> => {
+        const slot = await this.idempotency
+          .readSlot(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw")
+          .catch(() => null);
+        const candidate = slot?.preparedSignature ?? slot?.signature ?? null;
+        return this.resolveSvmState(adapter, chain.address, chainNonce, candidate);
+      };
       // ANT-800: ACTIVE path is V4-only (H1). V3 broadcast is closed: the
       // passkey-signed authorization carries `maxTotalFee` and the V4 program
       // enforces `total ≤ maxTotalFee` (FeeExceedsMax). Fee recipients stay
@@ -1858,6 +2180,7 @@ export class SponsoredWithdrawService {
           nonce: slotNonce,
           chain: BROADCAST_CHAIN_SOLANA,
           entryPoint: "withdraw",
+          ownerToken,
           broadcast: async () =>
             adapter
               .sponsoredWithdrawSolV4(
@@ -1874,9 +2197,10 @@ export class SponsoredWithdrawService {
                 this.relayer(),
                 undefined,
                 await this.derivationAuthority(pid),
+                hooks,
               )
               .then((sig) => ({ signature: sig, result: null })),
-          resolveState: () => this.resolveSvmState(adapter, pid, chain.address, chainNonce),
+          resolveState,
         });
         signature = out.signature;
       } else {
@@ -1886,6 +2210,7 @@ export class SponsoredWithdrawService {
           nonce: slotNonce,
           chain: BROADCAST_CHAIN_SOLANA,
           entryPoint: "withdraw",
+          ownerToken,
           broadcast: async () =>
             adapter
               .sponsoredWithdrawTokenV4(
@@ -1902,15 +2227,17 @@ export class SponsoredWithdrawService {
                 assertion as never,
                 this.relayer(),
                 undefined,
+                undefined,
+                hooks,
               )
               .then((sig) => ({ signature: sig, result: null })),
-          resolveState: () => this.resolveSvmState(adapter, pid, chain.address, chainNonce),
+          resolveState,
         });
         signature = out.signature;
       }
       if (!signature) {
-        // Proven landed but unattributed (nonce consumed, history unreadable):
-        // reconcile what can be reconciled and alert — never rebroadcast.
+        // Proven landed but unattributed (nonce consumed, no exact persisted
+        // identity matched): never attach a guessed hash.
         await this.security.log(pid, RelayerH1Events.resolveLanded, {
           entryPoint: "withdraw",
           chain: BROADCAST_CHAIN_SOLANA,
@@ -1926,7 +2253,15 @@ export class SponsoredWithdrawService {
       const confirmation = await adapter.waitForConfirmation(signature, 8, 1000);
       if (confirmation === "failed") {
         // Post-confirmation failure: alert, never rebroadcast (H2.iii).
-        await this.idempotency.recordOutcome(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw", "failed", signature);
+        await this.idempotency.recordOutcome(
+          pid,
+          slotNonce,
+          BROADCAST_CHAIN_SOLANA,
+          "withdraw",
+          "failed",
+          signature,
+          ownerToken,
+        );
         // Post-confirmation failure is not an intent rejection (closed H1.ii
         // cause set): legacy-namespace alert row, never rebroadcast.
         await this.security.log(pid, "withdraw.confirm_failed", {
@@ -1946,7 +2281,15 @@ export class SponsoredWithdrawService {
         ...(feePolicyWarning ? { feePolicyWarning } : {}),
       });
       if (status === "confirmed") {
-        await this.idempotency.recordOutcome(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw", "confirmed", signature);
+        await this.idempotency.recordOutcome(
+          pid,
+          slotNonce,
+          BROADCAST_CHAIN_SOLANA,
+          "withdraw",
+          "confirmed",
+          signature,
+          ownerToken,
+        );
         await this.security.log(pid, RelayerH1Events.resolveLanded, {
           chain: BROADCAST_CHAIN_SOLANA,
           entryPoint: "withdraw",
@@ -1965,6 +2308,7 @@ export class SponsoredWithdrawService {
         ...(feePolicyWarning ? { feePolicyWarning } : {}),
       };
     } finally {
+      stopHeartbeat();
       await this.idempotency
         .releaseSendLease(pid, slotNonce, BROADCAST_CHAIN_SOLANA, "withdraw", ownerToken)
         .catch(() => undefined);
@@ -2339,7 +2683,7 @@ export class SponsoredWithdrawService {
               undefined,
             )
             .then((sig) => ({ signature: sig, result: null })),
-        resolveState: () => this.resolveSvmState(adapter, pid, accountAddress, chainNonce),
+        resolveState: () => this.resolveSvmState(adapter, accountAddress, chainNonce, null),
       });
     } catch (err) {
       if (!(err instanceof Error) || !/TxTooLarge/.test(err.message)) throw err;
@@ -2362,7 +2706,7 @@ export class SponsoredWithdrawService {
               await this.derivationAuthority(pid),
             )
             .then((sig) => ({ signature: sig, result: null })),
-        resolveState: () => this.resolveSvmState(adapter, pid, accountAddress, chainNonce),
+        resolveState: () => this.resolveSvmState(adapter, accountAddress, chainNonce, null),
       });
     }
     const signature = out.signature;
@@ -2614,7 +2958,7 @@ export class SponsoredWithdrawService {
             await this.derivationAuthority(pid),
           )
           .then((sig) => ({ signature: sig, result: null })),
-      resolveState: () => this.resolveSvmState(adapter, pid, chain.address, chainNonce),
+      resolveState: () => this.resolveSvmState(adapter, chain.address, chainNonce, null),
     });
     const signature = out.signature;
     if (!signature) {
@@ -2827,7 +3171,7 @@ export class SponsoredWithdrawService {
             lookupTables,
           )
           .then((sig) => ({ signature: sig, result: null })),
-      resolveState: () => this.resolveSvmState(adapter, pid, chain.address, chainNonce),
+      resolveState: () => this.resolveSvmState(adapter, chain.address, chainNonce, null),
     });
     const signature = out.signature;
     if (!signature) {

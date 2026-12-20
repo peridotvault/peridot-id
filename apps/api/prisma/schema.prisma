@@ -372,7 +372,7 @@ model RelayerBroadcast {
   txBytesHash String
   signature   String?
   // claimed|submitted|confirmed|failed|expired|rebroadcast|resolved-landed|
-  // resolved-not-landed-rebroadcast|parked-unreadable
+  // resolved-not-landed-rebroadcast|parked-unreadable|parked-unreconciled
   // Unique key includes entryPoint (F4): a terminally-failed withdraw must not
   // block an execute under the same chain nonce. The on-chain nonce still
   // prevents double-execution, so per-entry slots lose no replay safety.
@@ -381,6 +381,13 @@ model RelayerBroadcast {
   // lease may call the broadcast RPC; recovery requires expiry + evidence.
   sendLeaseToken String?
   sendLeaseUntil DateTime? @db.Timestamptz(3)
+  // N8-A: exact signed envelope identity persisted BEFORE any network send.
+  // Recovery reuses these identical bytes (same hash/signature), never re-signs.
+  preparedSignature String?
+  preparedRaw       String?
+  // N8-A: set when a send attempt begins without a persisted identity (legacy/
+  // fallback paths). Such a slot cannot be proven absent and is parked.
+  broadcastStartedAt DateTime? @db.Timestamptz(3)
   createdAt   DateTime @default(now()) @db.Timestamptz(3)
   updatedAt   DateTime @updatedAt @db.Timestamptz(3)
 
