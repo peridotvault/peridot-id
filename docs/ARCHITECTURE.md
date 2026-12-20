@@ -67,6 +67,12 @@ Environments: local (solana-test-validator) · devnet (staging) · mainnet (prod
   `@modelcontextprotocol/sdk`. See the [Insight guide](../apps/docs/insight.mdx).
   This is local implementation status, not a deployment claim.
 
+The [Agent Payments PRD](prds/AGENT_PAYMENTS.md) defines the proposed payment
+stage: authenticated MCP requests, per-payment review in PeridotID, existing
+user signing, and NEAR Confidential Intents as a provider (Hinkal validation as
+a conditional fallback). Payment tools, coordination and provider settlement
+are not implemented; OAuth connection consent does not grant spending power.
+
 The module list above is an overview. The full current registration is
 `apps/api/src/app.module.ts` (`AppModule`), including fiat, fees, administration,
 PID claims, session keys, experience, security events, and the local agent,

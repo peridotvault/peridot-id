@@ -15,6 +15,7 @@ Plans explicitly distinguish completed local work from unimplemented capabilitie
 | [Security](SECURITY.md) | Authentication, wallet trust boundaries and incident guidance |
 | [Fiat ledger](FIAT_LEDGER.md) | Active internal balance and accounting model |
 | [App payments](FIAT_PAYMENTS.md) | Checkout, payment events and refunds |
+| [Agent Payments PRD](prds/AGENT_PAYMENTS.md) | Proposed user-approved MCP payments, NEAR Confidential Intents provider validation and conditional Hinkal fallback; not implemented |
 | [Relying-party sessions](RP_SESSIONS.md) | Session recipe and Live2Dev integration example |
 | [Smart wallet specification](prds/PRD_v5.md) | Wallet specification; current code and contract whitepaper settle implementation status |
 | [Contract whitepaper](../contracts/WHITEPAPER.md) | Canonical smart-account contract specification |
