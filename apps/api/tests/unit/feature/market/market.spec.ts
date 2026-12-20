@@ -94,6 +94,16 @@ test("a held ERC-20 or SPL token charts from the onchain index, never a free-for
   } finally { global.fetch = original; }
 });
 
+test("an unindexed token's onchain history is flat, not a 503 outage", async () => {
+  const original = global.fetch;
+  global.fetch = jest.fn(async () => ({ ok: false, status: 404, json: async () => ({}) })) as any;
+  try {
+    const provider = new CoinGeckoProvider({ get: () => "pro-key" } as any);
+    const now = Date.now();
+    expect(await provider.history("eip155:56:0x2f8a339b5889ffac4c5a956787cda593b3c36867", now - 86_400_000, now)).toEqual([]);
+  } finally { global.fetch = original; }
+});
+
 test("wallet trades dedupe concurrent reads and lower-case the address", async () => {
   const { service, provider } = setup();
   const trade = { id: "t1", chain: "8453", txHash: "0xab", at: "2026-12-10T00:00:00Z", kind: "buy" as const, fromToken: "0xweth", fromAmount: "0.1", toToken: "0xtoken", toAmount: "10", valueUsd: 12, dex: null };

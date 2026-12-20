@@ -376,12 +376,17 @@ export class CoinGeckoProvider implements MarketProvider {
   private async onchainHistory(asset: string, from: number, to: number): Promise<[number, number][]> {
     const key = this.config.get<string>("COINGECKO_PRO_API_KEY");
     const target = onchainHistoryAsset(asset);
-    if (!key || !target) throw new Error("Unsupported historical asset");
+    if (!target) throw new Error("Unsupported historical asset");
+    // No Pro key: token legs stay flat (coin ids still chart via market_chart).
+    if (!key) return [];
     const { timeframe, aggregate } = historyWindow(to - from);
     const res = await fetch(
       `${PRO_HOST}/onchain/networks/${target.network}/tokens/${target.address}/ohlcv/${timeframe}?aggregate=${aggregate}&limit=1000&currency=usd&token=base`,
       { signal: AbortSignal.timeout(8000), headers: { "x-cg-pro-api-key": key } },
     );
+    // An unindexed/sparse token is no data, not an outage: the chart stays flat
+    // instead of surfacing a 503 (matches the no-key behavior in the docs).
+    if (res.status === 404) return [];
     if (!res.ok) throw new Error(`Onchain history HTTP ${res.status}`);
     const json = await res.json();
     const rows: unknown = json?.data?.attributes?.ohlcv_list;
@@ -392,7 +397,6 @@ export class CoinGeckoProvider implements MarketProvider {
       .map((r): [number, number] => [Number(r[0]) * 1000, Number(r[4])])
       .filter(([at]) => at >= from && at <= to)
       .sort((a, b) => a[0] - b[0]);
-    if (!points.length) throw new Error("Empty price history");
     return points;
   }
 }
