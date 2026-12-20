@@ -3,6 +3,7 @@
 // 401 refresh replay and the JSON content type. CSRF on the API is Origin
 // allowlist based, which the browser attaches on these same-origin writes.
 import type {
+  AbandonAgentPaymentDispatchRequest,
   AgentPaymentDetailView,
   AgentPaymentErrorBody,
   AgentPaymentErrorCode,
@@ -11,6 +12,8 @@ import type {
   AgentPaymentView,
   ApproveAgentPaymentRequest,
   ApproveAgentPaymentResponse,
+  CheckAgentPaymentDispatchRequest,
+  CheckAgentPaymentDispatchResponse,
   ClaimAgentPaymentDispatchRequest,
   ClaimAgentPaymentDispatchResponse,
   RejectAgentPaymentRequest,
@@ -153,6 +156,24 @@ export function claimAgentPaymentDispatch(
   request: ClaimAgentPaymentDispatchRequest,
 ): Promise<ClaimAgentPaymentDispatchResponse> {
   return run<ClaimAgentPaymentDispatchResponse>(() => api.post(`${one(id)}/dispatch`, request));
+}
+
+/** Live claim-bound dispatch policy check immediately before any signer runs. */
+export function checkAgentPaymentDispatch(
+  api: AgentPaymentsTransport,
+  id: string,
+  request: CheckAgentPaymentDispatchRequest,
+): Promise<CheckAgentPaymentDispatchResponse> {
+  return run<CheckAgentPaymentDispatchResponse>(() => api.post(`${one(id)}/dispatch/check`, request));
+}
+
+/** Definitive pre-signature rejection after a claim (terminal failed). */
+export function abandonAgentPaymentDispatch(
+  api: AgentPaymentsTransport,
+  id: string,
+  request: AbandonAgentPaymentDispatchRequest,
+): Promise<AgentPaymentView> {
+  return run<AgentPaymentView>(() => api.post(`${one(id)}/abandon`, request));
 }
 
 export function submitAgentPayment(

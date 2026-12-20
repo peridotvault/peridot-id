@@ -12,6 +12,8 @@ import { AgentPaymentDispatchGate } from "./agent-payment-dispatch.gate";
 @Module({
   imports: [SharedModule, PaymentsIntegrationModule],
   providers: [AgentPaymentsRepository, AgentPaymentDispatchGate],
-  exports: [AgentPaymentsRepository, AgentPaymentDispatchGate],
+  // N1: re-export the provider module so importers of this module (the
+  // coordinator's providers module) can resolve the PAYMENT_PROVIDER token.
+  exports: [AgentPaymentsRepository, AgentPaymentDispatchGate, PaymentsIntegrationModule],
 })
 export class AgentPaymentDispatchModule {}

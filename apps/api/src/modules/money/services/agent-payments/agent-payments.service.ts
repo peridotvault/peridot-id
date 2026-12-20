@@ -509,7 +509,7 @@ export class AgentPaymentsService implements AgentPaymentsPort {
   async submitExecution(
     pid: string,
     id: string,
-    input: { expectedVersion: number; signedOperationRef: string; chainTxHash: string },
+    input: { expectedVersion: number; signedOperationRef: string; chainTxHash: string; claimId?: string },
   ): Promise<AgentPaymentView> {
     if (!SIGNED_OPERATION_REF_RE.test(input.signedOperationRef ?? "")) {
       throw new AgentPaymentError("validation", "signedOperationRef is invalid", "validation");
@@ -519,6 +519,13 @@ export class AgentPaymentsService implements AgentPaymentsPort {
     }
     const intent = await this.repo.findUserIntent(pid, id);
     if (!intent) throw this.notFound();
+    if (input.claimId !== undefined && input.claimId !== intent.dispatchClaimId) {
+      throw new AgentPaymentError(
+        "conflict",
+        "Submission does not match the claimed dispatch attempt",
+        "dispatch_claim_mismatch",
+      );
+    }
     if (
       ["submitting", "submitted", "settling", "reconciliation_required", "completed", "refunded"].includes(
         intent.status,
@@ -543,6 +550,13 @@ export class AgentPaymentsService implements AgentPaymentsPort {
         "conflict",
         "Payment dispatch must be claimed before a submission can be attached",
         "dispatch_not_claimed",
+      );
+    }
+    if (input.claimId !== undefined && input.claimId !== intent.dispatchClaimId) {
+      throw new AgentPaymentError(
+        "conflict",
+        "Submission does not match the claimed dispatch attempt",
+        "dispatch_claim_mismatch",
       );
     }
     if (intent.status !== "submitting") {
@@ -641,6 +655,80 @@ export class AgentPaymentsService implements AgentPaymentsPort {
       }
       throw err;
     }
+  }
+
+  /**
+   * H3: claim-bound live dispatch check (`POST /:id/dispatch/check`). Runs the
+   * full live dispatch policy without changing claim state. The wallet calls
+   * this immediately before invoking ANY signer (after connect/chain-switch/
+   * fee waits). After the signer has run and broadcast, a later policy change
+   * cannot recall the transaction — this is the last enforceable boundary.
+   */
+  async checkInjectedDispatch(
+    pid: string,
+    id: string,
+    input: { claimId: string },
+  ): Promise<{ ok: true }> {
+    if (typeof input.claimId !== "string" || !/^[A-Za-z0-9._:-]{1,64}$/.test(input.claimId)) {
+      throw new AgentPaymentError("validation", "claimId is invalid", "validation");
+    }
+    try {
+      await this.gate.checkClaim({ pid, intentId: id, claimId: input.claimId });
+      return { ok: true };
+    } catch (err) {
+      if (err instanceof AgentPaymentGateError) {
+        if (err.code === "not_found") throw this.notFound();
+        throw new AgentPaymentError(err.code, err.message, err.reason);
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * H2.4: definitive pre-signature rejection after a claim. Only the closed
+   * `signer_rejected` reason is accepted; timeouts or unknown send outcomes
+   * must stay `submitting` so reconciliation can resolve them from evidence.
+   */
+  async abandonInjectedDispatch(
+    pid: string,
+    id: string,
+    input: { claimId: string; expectedVersion: number; reason: string },
+  ): Promise<AgentPaymentView> {
+    if (input.reason !== "signer_rejected") {
+      throw new AgentPaymentError("validation", "reason is invalid", "validation");
+    }
+    if (typeof input.claimId !== "string" || !/^[A-Za-z0-9._:-]{1,64}$/.test(input.claimId)) {
+      throw new AgentPaymentError("validation", "claimId is invalid", "validation");
+    }
+    if (!Number.isInteger(input.expectedVersion) || input.expectedVersion < 1) {
+      throw new AgentPaymentError("validation", "expectedVersion is invalid", "validation");
+    }
+    const abandoned = await this.gate.abandon({
+      pid,
+      intentId: id,
+      claimId: input.claimId,
+      expectedVersion: input.expectedVersion,
+    });
+    if (!abandoned) {
+      const latest = await this.repo.findUserIntent(pid, id);
+      if (!latest) throw this.notFound();
+      if (latest.dispatchClaimId && latest.dispatchClaimId !== input.claimId) {
+        throw new AgentPaymentError("conflict", "Payment dispatch claim does not match", "dispatch_claim_mismatch");
+      }
+      if (latest.status !== "submitting") {
+        throw new AgentPaymentError("conflict", "Payment is not awaiting a signature", `status_${latest.status}`);
+      }
+      if (latest.version !== input.expectedVersion) {
+        throw new AgentPaymentError("conflict", "Payment version is stale", "stale_version");
+      }
+      throw new AgentPaymentError("conflict", "Payment dispatch claim is no longer active", "already_dispatched");
+    }
+    await this.security.log(pid, "agent_payment.failed", {
+      intentId: id,
+      dispatchClaimId: input.claimId,
+      reason: "signer_rejected",
+    });
+    return mapView(abandoned.intent, this.links());
   }
 
   async getUserReceipt(pid: string, id: string): Promise<AgentPaymentReceipt> {
@@ -1180,16 +1268,21 @@ export class AgentPaymentsService implements AgentPaymentsPort {
     const tracked = TRACKED_STATUSES.includes(intent.status);
     const terminalReview = TERMINAL_REVIEW_STATUSES.includes(intent.status);
     if (!tracked && !terminalReview) return intent;
-    if (!intent.providerRef && !intent.providerQuoteId && !intent.depositAddress && !intent.chainTxHash) {
+    // Recovery refs: an unresolved claim may only have its attempt-persisted refs.
+    const claimAttempt =
+      intent.status === "submitting" ? await this.repo.findLatestDispatchAttempt(intent.id).catch(() => null) : null;
+    const pollProviderRef = intent.providerRef ?? claimAttempt?.providerRef ?? null;
+    const pollTxHash = intent.chainTxHash ?? claimAttempt?.chainTxHash ?? null;
+    if (!pollProviderRef && !intent.providerQuoteId && !intent.depositAddress && !pollTxHash) {
       return intent;
     }
     let status: PaymentProviderStatus;
     try {
       status = await this.provider.getStatus({
-        providerRef: intent.providerRef,
+        providerRef: pollProviderRef,
         quoteId: intent.providerQuoteId,
         depositAddress: intent.depositAddress,
-        chainTxHash: intent.chainTxHash,
+        chainTxHash: pollTxHash,
         sourceChain: intent.sourceChain,
         sourceAsset: intent.sourceAsset,
         destinationChain: intent.destinationChain,
@@ -1212,11 +1305,124 @@ export class AgentPaymentsService implements AgentPaymentsPort {
     return this.applyProviderStatus(intent, status);
   }
 
+  private providerEvidenceTxHash(status: PaymentProviderStatus): string | null {
+    const candidates = [status.chainTxHash, ...(status.txRefs ?? [])];
+    for (const candidate of candidates) {
+      if (typeof candidate === "string" && CHAIN_TX_HASH_RE.test(candidate)) return candidate;
+    }
+    return null;
+  }
+
+  private signedOperationRefFor(sourceChain: string, txHash: string): string {
+    if (sourceChain.startsWith("eip155:")) return `evm:${sourceChain.slice("eip155:".length)}:${txHash}`;
+    return `solana:${txHash}`;
+  }
+
+  /**
+   * H2.1: a claimed attempt whose response/markBroadcast was lost has no stored
+   * chainTxHash. Decisive corroborated provider evidence (funded/settling,
+   * completed, explicit refund, partial/late, or a determined failure) is
+   * attached to that same claimed attempt and the lifecycle continues — never
+   * a new funding/claim, and never reviving a terminal approval.
+   */
+  private async reconcileClaimedAttemptFromEvidence(
+    intent: AgentPaymentIntentRow,
+    status: PaymentProviderStatus,
+  ): Promise<AgentPaymentIntentRow | null> {
+    if (!intent.dispatchClaimId) return null;
+    const decisive = ["funded", "settling", "completed", "refunded", "partial", "late", "failed"];
+    if (!decisive.includes(status.state)) return null;
+    const now = new Date();
+    const txHash = this.providerEvidenceTxHash(status);
+    const signedOperationRef = txHash ? this.signedOperationRefFor(intent.sourceChain, txHash) : null;
+    if (status.state === "failed") {
+      const outcome = this.outcomeSnapshot(intent, status);
+      const result = await this.repo.attachProviderEvidence({
+        id: intent.id,
+        pid: intent.pid,
+        dispatchClaimId: intent.dispatchClaimId,
+        expectedVersion: intent.version,
+        nextStatus: "failed",
+        chainTxHash: txHash,
+        signedOperationRef,
+        data: {
+          failedAt: now,
+          outcome: json({
+            ...outcome,
+            state: "failed",
+            corroborated: true,
+            reason: status.reason ?? "provider_failed",
+          }),
+        },
+        now,
+        event: {
+          type: "failed",
+          data: {
+            providerState: status.state,
+            corroborated: true,
+            observedAt: status.observedAt.toISOString(),
+            reconciledFromClaim: true,
+          },
+        },
+      });
+      if (!result) {
+        const latest = await this.repo.findById(intent.id);
+        return latest ?? intent;
+      }
+      await this.security.log(intent.pid, "agent_payment.failed", {
+        intentId: intent.id,
+        providerState: status.state,
+        reconciledFromClaim: true,
+      });
+      return result.intent;
+    }
+    const attached = await this.repo.attachProviderEvidence({
+      id: intent.id,
+      pid: intent.pid,
+      dispatchClaimId: intent.dispatchClaimId,
+      expectedVersion: intent.version,
+      nextStatus: "submitted",
+      chainTxHash: txHash,
+      signedOperationRef,
+      data: {},
+      now,
+      event: {
+        type: "provider_evidence_attached",
+        data: {
+          providerState: status.state,
+          corroborated: true,
+          observedAt: status.observedAt.toISOString(),
+          chainTxHash: txHash,
+          signedOperationRef,
+          reconciledFromClaim: true,
+        },
+      },
+    });
+    if (!attached) {
+      const latest = await this.repo.findById(intent.id);
+      return latest ?? intent;
+    }
+    await this.security.log(intent.pid, "agent_payment.submitted", {
+      intentId: intent.id,
+      providerState: status.state,
+      reconciledFromClaim: true,
+    });
+    return attached.intent;
+  }
+
   private async applyProviderStatus(
     intent: AgentPaymentIntentRow,
     status: PaymentProviderStatus,
   ): Promise<AgentPaymentIntentRow> {
     if (!status.corroborated) return intent;
+    // H2: lost claim response / failed broadcast attach — resolve the claimed
+    // attempt from provider evidence before the normal lifecycle ordering.
+    if (intent.status === "submitting" && !intent.chainTxHash) {
+      const reconciled = await this.reconcileClaimedAttemptFromEvidence(intent, status);
+      if (!reconciled) return intent;
+      intent = reconciled;
+      if (intent.status === "failed") return intent;
+    }
     // Lifecycle ordering: submitted → settling → completed/refunded.
     if (
       (status.state === "completed" || status.state === "refunded") &&

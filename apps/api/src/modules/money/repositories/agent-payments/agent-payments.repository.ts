@@ -90,6 +90,27 @@ export interface CompleteDispatchClaimArgs {
   now: Date;
 }
 
+export interface AbandonDispatchClaimArgs {
+  id: string;
+  pid: string;
+  dispatchClaimId: string;
+  expectedVersion: number;
+  now: Date;
+}
+
+export interface AttachProviderEvidenceArgs {
+  id: string;
+  pid: string;
+  dispatchClaimId: string;
+  expectedVersion: number;
+  nextStatus: "submitted" | "failed";
+  chainTxHash?: string | null;
+  signedOperationRef?: string | null;
+  data: Prisma.AgentPaymentIntentUpdateManyMutationInput;
+  now: Date;
+  event: { type: string; data: Prisma.InputJsonValue };
+}
+
 export interface DispatchContext {
   intent: AgentPaymentIntentRow;
   policy: Omit<DispatchPolicyInput, "expected" | "now">;
@@ -485,6 +506,122 @@ export class AgentPaymentsRepository {
         },
       });
       return { intent, attempt };
+    });
+  }
+
+  /**
+   * H2.4: close a claimed attempt for a proven pre-signature rejection. CAS on
+   * submitting + version + claim; the intent becomes terminal `failed` (no
+   * fresh debit on this intent, out of the open quota count).
+   */
+  async abandonDispatchClaim(args: AbandonDispatchClaimArgs): Promise<{
+    intent: AgentPaymentIntentRow;
+    attempt: AgentPaymentAttemptRow | null;
+  } | null> {
+    return this.db.$transaction(async (tx) => {
+      const updated = await tx.agentPaymentIntent.updateMany({
+        where: {
+          id: args.id,
+          pid: args.pid,
+          status: "submitting",
+          version: args.expectedVersion,
+          dispatchClaimId: args.dispatchClaimId,
+        },
+        data: {
+          status: "failed",
+          version: { increment: 1 },
+          failedAt: args.now,
+          outcome: {
+            state: "failed",
+            corroborated: false,
+            reason: "signer_rejected",
+            observedAt: args.now.toISOString(),
+          } as Prisma.InputJsonValue,
+          updatedAt: args.now,
+        },
+      });
+      if (updated.count === 0) return null;
+      const attempt = await tx.agentPaymentAttempt.findFirst({
+        where: { intentId: args.id, dispatchClaimId: args.dispatchClaimId },
+      });
+      if (attempt) {
+        await tx.agentPaymentAttempt.update({
+          where: { id: attempt.id },
+          data: { status: "failed", updatedAt: args.now },
+        });
+      }
+      const intent = await tx.agentPaymentIntent.findUniqueOrThrow({ where: { id: args.id } });
+      await tx.agentPaymentEvent.create({
+        data: {
+          intentId: args.id,
+          ...(attempt ? { attemptId: attempt.id } : {}),
+          type: "dispatch_abandoned",
+          actor: "user",
+          data: { reason: "signer_rejected", dispatchClaimId: args.dispatchClaimId },
+        },
+      });
+      return { intent, attempt };
+    });
+  }
+
+  /**
+   * H2.1: attach corroborated provider evidence to an existing dispatch claim
+   * (lost response / failed broadcast attach). Never creates a claim or a new
+   * attempt; CAS on submitting + version + claim.
+   */
+  async attachProviderEvidence(args: AttachProviderEvidenceArgs): Promise<{
+    intent: AgentPaymentIntentRow;
+    attempt: AgentPaymentAttemptRow | null;
+  } | null> {
+    return this.db.$transaction(async (tx) => {
+      const updated = await tx.agentPaymentIntent.updateMany({
+        where: {
+          id: args.id,
+          pid: args.pid,
+          status: "submitting",
+          version: args.expectedVersion,
+          dispatchClaimId: args.dispatchClaimId,
+        },
+        data: {
+          ...args.data,
+          status: args.nextStatus,
+          version: { increment: 1 },
+          updatedAt: args.now,
+        },
+      });
+      if (updated.count === 0) return null;
+      const attempt = await tx.agentPaymentAttempt.findFirst({
+        where: { intentId: args.id, dispatchClaimId: args.dispatchClaimId },
+      });
+      if (attempt) {
+        await tx.agentPaymentAttempt.update({
+          where: { id: attempt.id },
+          data: {
+            status: args.nextStatus,
+            ...(args.chainTxHash ? { chainTxHash: args.chainTxHash } : {}),
+            ...(args.signedOperationRef ? { signedOperationRef: args.signedOperationRef } : {}),
+            updatedAt: args.now,
+          },
+        });
+      }
+      const intent = await tx.agentPaymentIntent.findUniqueOrThrow({ where: { id: args.id } });
+      await tx.agentPaymentEvent.create({
+        data: {
+          intentId: args.id,
+          ...(attempt ? { attemptId: attempt.id } : {}),
+          type: args.event.type,
+          actor: "provider",
+          data: args.event.data,
+        },
+      });
+      return { intent, attempt };
+    });
+  }
+
+  async findLatestDispatchAttempt(intentId: string): Promise<AgentPaymentAttemptRow | null> {
+    return this.db.agentPaymentAttempt.findFirst({
+      where: { intentId, kind: "dispatch" },
+      orderBy: { attemptNo: "desc" },
     });
   }
 

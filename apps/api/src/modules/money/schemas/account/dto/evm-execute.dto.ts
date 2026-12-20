@@ -26,6 +26,12 @@ export class EvmExecuteQuoteDto {
   @IsInt()
   @Min(1)
   agentPaymentVersion?: number;
+
+  /** Pre-signature dispatch claim binding (H2.3). */
+  @IsOptional()
+  @IsString()
+  @Matches(/^[A-Za-z0-9._:-]{1,64}$/, { message: "agentPaymentClaimId is invalid" })
+  agentPaymentClaimId?: string;
 }
 
 export class EvmExecuteDto {
@@ -71,6 +77,12 @@ export class EvmExecuteDto {
   @IsInt()
   @Min(1)
   agentPaymentVersion?: number;
+
+  /** Pre-signature dispatch claim binding (claimed via POST /v1/agent/payments/:id/dispatch). */
+  @IsOptional()
+  @IsString()
+  @Matches(/^[A-Za-z0-9._:-]{1,64}$/, { message: "agentPaymentClaimId is invalid" })
+  agentPaymentClaimId?: string;
 
   @IsOptional()
   @IsString()

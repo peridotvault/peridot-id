@@ -107,7 +107,11 @@ export class WalletController {
         assertion: dto.assertion as never,
         activation: dto.activation as never,
         ...(dto.agentPaymentIntentId
-          ? { agentPaymentIntentId: dto.agentPaymentIntentId, agentPaymentVersion: dto.agentPaymentVersion }
+          ? {
+              agentPaymentIntentId: dto.agentPaymentIntentId,
+              agentPaymentVersion: dto.agentPaymentVersion,
+              agentPaymentClaimId: dto.agentPaymentClaimId,
+            }
           : {}),
       },
       await this.selection(chainRefHeader, chainRefQuery),

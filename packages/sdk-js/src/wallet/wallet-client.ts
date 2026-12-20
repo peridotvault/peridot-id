@@ -48,6 +48,8 @@ export interface WithdrawInput {
   /** Agent-payment intent binding (intent id + reviewed version). */
   agentPaymentIntentId?: string;
   agentPaymentVersion?: number;
+  /** Pre-signature dispatch claim id from POST /v1/agent/payments/:id/dispatch. */
+  agentPaymentClaimId?: string;
   /** Effective payment deadline (ISO) — chain expiry is clamped below it. */
   agentPaymentExpiresAt?: string;
 }
@@ -59,6 +61,8 @@ export interface EvmExecuteInput {
   data: string;
   agentPaymentIntentId?: string;
   agentPaymentVersion?: number;
+  /** Pre-signature dispatch claim id from POST /v1/agent/payments/:id/dispatch. */
+  agentPaymentClaimId?: string;
   /** Effective payment deadline (ISO) — chain deadline is clamped below it. */
   agentPaymentExpiresAt?: string;
 }
@@ -596,6 +600,30 @@ export class PeridotWallet {
   }
 
   /**
+   * H3: claim-bound live dispatch check immediately before a passkey signer is
+   * invoked. Runs the server's live policy (kill switch, grant/source, provider
+   * simulation, deadline margin) without changing claim state; a refusal means
+   * nothing is signed. After the signer has run and the relayer broadcasts, a
+   * later policy change cannot recall the transaction.
+   */
+  private async assertAgentDispatchCheck(intentId: string, claimId: string): Promise<void> {
+    const res = await this.api.post<{ ok?: boolean; message?: string; reason?: string }>(
+      `/v1/agent/payments/${encodeURIComponent(intentId)}/dispatch/check`,
+      { claimId },
+    );
+    if (!res.ok || (res.data as { ok?: unknown } | null)?.ok !== true) {
+      const data = res.data as { message?: unknown; error?: { message?: unknown } } | null;
+      const message =
+        (typeof data?.message === "string" && data.message) ||
+        (typeof data?.error?.message === "string" && data.error.message) ||
+        "This payment can no longer be signed — nothing was signed or sent.";
+      const error = new Error(message) as Error & { code?: string };
+      error.code = "dispatch_check_refused";
+      throw error;
+    }
+  }
+
+  /**
    * Relayer-sponsored withdrawal (V4, ANT-800). Peridot's relayer pays the network fee (the smart
    * account is a PDA and can't); the smart account reimburses the attested network cost
    * in full plus the on-chain-recomputed protocol fee. The client signs the intent plus
@@ -613,6 +641,9 @@ export class PeridotWallet {
     if (input.agentPaymentIntentId) {
       if (!Number.isInteger(input.agentPaymentVersion) || (input.agentPaymentVersion as number) < 1) {
         throw new Error("Agent payment version is required — review the payment again before signing");
+      }
+      if (!input.agentPaymentClaimId) {
+        throw new Error("Agent payment dispatch must be claimed before signing — nothing was signed");
       }
       if (!input.agentPaymentExpiresAt) {
         throw new Error("Agent payment deadline is required — review the payment again before signing");
@@ -674,6 +705,10 @@ export class PeridotWallet {
               maxTotalFee,
               sourceAta: await adapter.tokenAta(pid, await this.authorityCompressed(), new PublicKey(input.asset)),
             });
+      // H3: live claim-bound policy check immediately before the passkey signer.
+      if (input.agentPaymentIntentId) {
+        await this.assertAgentDispatchCheck(input.agentPaymentIntentId, input.agentPaymentClaimId as string);
+      }
       const a = await this.signer().sign(p, {});
       const res = await this.api.post<SponsoredSubmitResult>("/v1/wallet/withdraw", {
         asset: input.asset,
@@ -683,6 +718,7 @@ export class PeridotWallet {
           ? {
               agentPaymentIntentId: input.agentPaymentIntentId,
               agentPaymentVersion: input.agentPaymentVersion,
+              agentPaymentClaimId: input.agentPaymentClaimId,
             }
           : {}),
         amount: input.amount,
@@ -772,6 +808,9 @@ export class PeridotWallet {
       if (!Number.isInteger(input.agentPaymentVersion) || (input.agentPaymentVersion as number) < 1) {
         throw new Error("Agent payment version is required — review the payment again before signing");
       }
+      if (!input.agentPaymentClaimId) {
+        throw new Error("Agent payment dispatch must be claimed before signing — nothing was signed");
+      }
       if (!input.agentPaymentExpiresAt) {
         throw new Error("Agent payment deadline is required — review the payment again before signing");
       }
@@ -779,7 +818,11 @@ export class PeridotWallet {
     const base = `/v1/account/evm/${encodeURIComponent(input.chainReference)}/execute`;
     const binding = {
       ...(input.agentPaymentIntentId
-        ? { agentPaymentIntentId: input.agentPaymentIntentId, agentPaymentVersion: input.agentPaymentVersion }
+        ? {
+            agentPaymentIntentId: input.agentPaymentIntentId,
+            agentPaymentVersion: input.agentPaymentVersion,
+            agentPaymentClaimId: input.agentPaymentClaimId,
+          }
         : {}),
     };
     const getQuote = async () => {
@@ -820,6 +863,10 @@ export class PeridotWallet {
         feePolicyVersion: quote.normalized.feePolicyVersion,
         maxTotalFee: BigInt(quote.normalized.maxTotalFee),
       });
+      // H3: live claim-bound policy check immediately before the passkey signer.
+      if (input.agentPaymentIntentId) {
+        await this.assertAgentDispatchCheck(input.agentPaymentIntentId, input.agentPaymentClaimId as string);
+      }
       const a = await this.signer().sign(payload, {});
       const r = a.signature.slice(0, 32);
       const s = a.signature.slice(32);

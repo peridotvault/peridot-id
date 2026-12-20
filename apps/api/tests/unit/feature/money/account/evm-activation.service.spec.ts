@@ -959,8 +959,9 @@ describe("EVM post-activation execute + agent-payment plan binding", () => {
     return {
       id: INTENT_ID,
       pid: IDENTITY_ID,
-      status: "approved",
+      status: "submitting",
       version: 4,
+      dispatchClaimId: "claim-1",
       approvalDigest: DIGEST,
       fundingPlan: plan(),
       sourceAccountId: "ca-1",
@@ -981,7 +982,7 @@ describe("EVM post-activation execute + agent-payment plan binding", () => {
   }
 
   function binding(intentRow: Record<string, unknown> | null, version = 4) {
-    return { agentPaymentIntentId: INTENT_ID, agentPaymentVersion: version };
+    return { agentPaymentIntentId: INTENT_ID, agentPaymentVersion: version, agentPaymentClaimId: "claim-1" };
   }
 
   function mockExecuteLeg(service: { estimateTxGas: unknown; sendExecuteTx: unknown }, hash = "0xexec") {
@@ -1044,13 +1045,26 @@ describe("EVM post-activation execute + agent-payment plan binding", () => {
   it("executes the exact approved ERC-20 transfer plan through the relayer", async () => {
     code = "0x6080604052";
     balance = "0x" + (10n ** 18n).toString(16);
-    const { service, prisma } = setup("0x" + "11".repeat(32));
+    const { service, prisma, gate } = setup("0x" + "11".repeat(32));
     (prisma.agentPaymentIntent.findFirst as jest.Mock).mockResolvedValue(intent());
     mockExecuteLeg(service as never, "0xbound-exec");
     const call = erc20Call();
     const res = await service.execute({ pid: IDENTITY_ID }, "97", executeDto(call, binding(intent())));
     expect(res.txHash).toBe("0xbound-exec");
     expect(res.status).toBe("confirmed");
+    // H2.3: the submit consumes the pre-created claim and never creates a second one.
+    expect(gate.claim).not.toHaveBeenCalled();
+    expect(gate.recheck).toHaveBeenCalledWith(
+      expect.objectContaining({ pid: IDENTITY_ID, intentId: INTENT_ID, claimId: "claim-1" }),
+    );
+    expect(gate.markBroadcast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        intentId: INTENT_ID,
+        claimId: "claim-1",
+        expectedVersion: 4,
+        chainTxHash: "0xbound-exec",
+      }),
+    );
     const types = (prisma.transaction.create as jest.Mock).mock.calls.map(
       (c: Array<{ data: { type: string } }>) => c[0].data.type,
     );
@@ -1185,7 +1199,7 @@ describe("EVM post-activation execute + agent-payment plan binding", () => {
     const call = erc20Call();
     await service.quoteExecute({ pid: IDENTITY_ID }, "97", { ...call, ...binding(intent()) });
     expect(gate.precheck).toHaveBeenCalledWith(
-      expect.objectContaining({ pid: IDENTITY_ID, intentId: INTENT_ID, version: 4, chain: CHAIN }),
+      expect.objectContaining({ pid: IDENTITY_ID, intentId: INTENT_ID, version: 4, claimId: "claim-1", chain: CHAIN }),
     );
     gate.precheck.mockRejectedValueOnce(new AgentPaymentGateError("capability_error", "grant_unavailable", "Payment grant is no longer active or sufficient"));
     const refusedQuote = await service
@@ -1193,27 +1207,31 @@ describe("EVM post-activation execute + agent-payment plan binding", () => {
       .catch((e: unknown) => e);
     expect(refusedQuote).toBeInstanceOf(UnprocessableEntityException);
 
-    gate.claim.mockRejectedValueOnce(new AgentPaymentGateError("conflict", "already_dispatched", "Payment was already dispatched"));
-    const replay = await service
-      .execute({ pid: IDENTITY_ID }, "97", executeDto(call, binding(intent())))
+    // Direct API call without a pre-signature claim is refused explicitly.
+    const noClaim = await service
+      .execute({ pid: IDENTITY_ID }, "97", executeDto(call, { agentPaymentIntentId: INTENT_ID, agentPaymentVersion: 4 }))
       .catch((e: unknown) => e);
-    expect(replay).toBeInstanceOf(ConflictException);
-    expect((replay as ConflictException).getResponse()).toMatchObject({ reason: "already_dispatched" });
+    expect(noClaim).toBeInstanceOf(ConflictException);
+    expect((noClaim as ConflictException).getResponse()).toMatchObject({ reason: "dispatch_required" });
+    // An unclaimed approved intent requires /dispatch first (never claims here).
+    const unclaimed = intent({ dispatchClaimId: null, status: "approved" });
+    (prisma.agentPaymentIntent.findFirst as jest.Mock).mockResolvedValue(unclaimed);
+    const unclaimedErr = await service
+      .execute({ pid: IDENTITY_ID }, "97", executeDto(call, binding(unclaimed)))
+      .catch((e: unknown) => e);
+    expect(unclaimedErr).toBeInstanceOf(ConflictException);
+    expect((unclaimedErr as ConflictException).getResponse()).toMatchObject({ reason: "dispatch_required" });
+    expect(gate.claim).not.toHaveBeenCalled();
     expect((service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx).not.toHaveBeenCalled();
 
-    gate.claim.mockResolvedValue({
-      intent: { id: INTENT_ID, version: 5 },
-      attempt: {},
-      claimId: "claim-2",
-      plan: {},
-      deadlineMs: Date.now() + 60_000,
-    });
+    (prisma.agentPaymentIntent.findFirst as jest.Mock).mockResolvedValue(intent());
     gate.recheck.mockRejectedValueOnce(new AgentPaymentGateError("feature_disabled", "kill_switch", "Agent payments are disabled"));
     const revoked = await service
       .execute({ pid: IDENTITY_ID }, "97", executeDto(call, binding(intent())))
       .catch((e: unknown) => e);
     expect(revoked).toBeInstanceOf(ServiceUnavailableException);
     expect((service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx).not.toHaveBeenCalled();
+    expect(gate.claim).not.toHaveBeenCalled();
   });
 
   it("clamps EVM chain authorizations to the reviewed payment deadline", async () => {

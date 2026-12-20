@@ -1,6 +1,7 @@
 // Pure review/signing model for Agent Payments (PRD §4 "Review and native
 // smart-account payment"). No React, no network — views and node:test both use it.
 import type {
+  AbandonAgentPaymentDispatchRequest,
   AgentPaymentDetailView,
   AgentPaymentFundingPlan,
   AgentPaymentPrivacyMode,
@@ -9,6 +10,7 @@ import type {
   AgentPaymentSummary,
   AgentPaymentView,
   AgentPaymentReceipt,
+  CheckAgentPaymentDispatchRequest,
   ClaimAgentPaymentDispatchRequest,
   Chain,
   ChainAccount,
@@ -327,6 +329,47 @@ export function isTrackingStatus(status: AgentPaymentStatus): boolean {
 
 export function shouldFetchReceipt(status: AgentPaymentStatus): boolean {
   return status === "completed" || status === "refunded";
+}
+
+const CLAIM_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/;
+
+/** Claim-bound live dispatch check request (called immediately before any signer). */
+export function buildDispatchCheckRequest(claimId: string | null | undefined): CheckAgentPaymentDispatchRequest | null {
+  if (!claimId || !CLAIM_ID_RE.test(claimId)) return null;
+  return { claimId };
+}
+
+/**
+ * Abandon request for a proven pre-signature rejection. Only a claimed,
+ * unbroadcast attempt qualifies; a returned hash is never abandoned.
+ */
+export function buildAbandonDispatchRequest(view: AgentPaymentView): AbandonAgentPaymentDispatchRequest | null {
+  if (view.status !== "submitting" || !view.dispatchClaimId) return null;
+  if (view.chainTxHash || view.signedOperationRef) return null;
+  return { claimId: view.dispatchClaimId, expectedVersion: view.version, reason: "signer_rejected" };
+}
+
+const PRE_SIGN_REJECTION_RE =
+  /user rejected|user denied|user cancelled|user canceled|rejected the request|cancelled in your wallet|canceled in your wallet|declined by (?:the )?(?:user|wallet)|approval denied|refused the (?:connection|transfer)/i;
+
+/**
+ * True ONLY when a signer prompt was definitively rejected before producing a
+ * signature/transaction (e.g. EIP-1193 4001, WebAuthn NotAllowedError, user
+ * cancelled the fee review). Timeouts, network errors and unknown send
+ * outcomes return false and must stay `submitting` for reconciliation.
+ */
+export function isDefinitivePreSignRejection(error: unknown): boolean {
+  if (error instanceof FeeApprovalDeniedError) return true;
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === 4001 || code === "dispatch_check_refused") return true;
+  if (error instanceof Error && error.name === "NotAllowedError") return true;
+  const msg = error instanceof Error ? error.message : String(error ?? "");
+  if (/timed? ?out|still pending|unknown|unclear|timeout/i.test(msg)) return false;
+  // Deterministic local refusals before any signature request.
+  if (/deadline is too close to sign safely|payment deadline is required|agent payment deadline is invalid/i.test(msg)) {
+    return true;
+  }
+  return PRE_SIGN_REJECTION_RE.test(msg);
 }
 
 export function buildApproveRequest(
@@ -770,7 +813,12 @@ export function buildSubmissionRequest(
     signedOperationRef = `solana:${txHash}`;
   }
   if (!SIGNED_REF_RE.test(signedOperationRef) || !CHAIN_TX_HASH_RE.test(txHash)) return null;
-  return { expectedVersion: view.version, signedOperationRef, chainTxHash: txHash };
+  return {
+    expectedVersion: view.version,
+    signedOperationRef,
+    chainTxHash: txHash,
+    ...(view.dispatchClaimId ? { claimId: view.dispatchClaimId } : {}),
+  };
 }
 
 export type SubmissionDecision =
@@ -860,6 +908,10 @@ export function agentPaymentErrorMessage(failure: AgentPaymentFailure): string {
       }
       if (failure.reason === "expired") return "This payment request expired. Nothing was signed or sent.";
       if (failure.reason === "already_dispatched") return "This payment was already submitted. Showing its current status.";
+      if (failure.reason === "dispatch_required" || failure.reason === "dispatch_claim_mismatch") {
+        return "This payment wasn't reserved for signing — refresh and review it again. Nothing was signed or sent.";
+      }
+      if (failure.reason === "signer_rejected") return "Signing was cancelled before anything was signed.";
       if (failure.reason === "missing_funding_plan") return "This payment has no bound funding plan, so it can't be signed.";
       if (failure.reason === "simulated_provider") {
         return "This payment uses a simulated provider and can't fund real transfers. Nothing was signed or sent.";

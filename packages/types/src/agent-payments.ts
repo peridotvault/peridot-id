@@ -259,9 +259,12 @@ export interface RejectAgentPaymentRequest {
 
 /** `POST /v1/agent/payments/:id/submission` — attaches the signed operation + tx reference. */
 export interface SubmitAgentPaymentRequest {
+  /** Current intent version (after the dispatch claim incremented it). */
   expectedVersion: number;
   signedOperationRef: string;
   chainTxHash: string;
+  /** Optional binding to the claimed dispatch attempt (must match when sent). */
+  claimId?: string;
 }
 
 export type AgentPaymentSubmitResponse = AgentPaymentView;
@@ -275,6 +278,31 @@ export interface ClaimAgentPaymentDispatchRequest {
 export interface ClaimAgentPaymentDispatchResponse {
   payment: AgentPaymentView;
   attempt: AgentPaymentAttemptView;
+}
+
+/**
+ * `POST /v1/agent/payments/:id/dispatch/check` — claim-bound live dispatch
+ * policy validation immediately before ANY signer is invoked. Never mutates
+ * claim state; a refusal means nothing was signed.
+ */
+export interface CheckAgentPaymentDispatchRequest {
+  claimId: string;
+}
+
+export interface CheckAgentPaymentDispatchResponse {
+  ok: true;
+}
+
+/**
+ * `POST /v1/agent/payments/:id/abandon` — definitive pre-signature rejection
+ * after a dispatch claim. Accepted ONLY when the signer/prompt was rejected
+ * before producing a signature or transaction; unknown outcomes stay
+ * `submitting` for reconciliation.
+ */
+export interface AbandonAgentPaymentDispatchRequest {
+  claimId: string;
+  expectedVersion: number;
+  reason: "signer_rejected";
 }
 
 /** `GET /v1/agent/payments` query/page. */

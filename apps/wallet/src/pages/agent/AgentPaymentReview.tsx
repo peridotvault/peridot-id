@@ -32,15 +32,19 @@ import { getCachedChains, refreshRegistryChains } from "../../shared/data/select
 import { FeePanel } from "../../feat/chain/components/FeePanel";
 import { useQuoteCountdown } from "../../feat/chain/hooks/useQuoteCountdown";
 import {
+  connectMetaMaskWallet,
+  connectPhantomWallet,
   couldSignWith,
   preparePhantomTransfer,
-  sendPreparedWithPhantom,
-  sendWithMetaMask,
+  sendMetaMaskTransaction,
+  sendPhantomTransaction,
 } from "../../feat/chain/utils/externalSend";
 import { PaymentStatusChip } from "../../feat/agent/components/PaymentStatusChip";
 import {
   agentPaymentErrorMessage,
+  buildAbandonDispatchRequest,
   buildApproveRequest,
+  buildDispatchCheckRequest,
   buildDispatchRequest,
   buildRejectRequest,
   canApprove,
@@ -48,6 +52,7 @@ import {
   classifySource,
   formatAssetAmount,
   isAgentPaymentExpired,
+  isDefinitivePreSignRejection,
   isTrackingStatus,
   prepareSigning,
   privacyModeInfo,
@@ -64,7 +69,9 @@ import {
 } from "../../feat/agent/utils/agentPaymentsModel";
 import {
   AgentPaymentsApiError,
+  abandonAgentPaymentDispatch,
   approveAgentPayment,
+  checkAgentPaymentDispatch,
   claimAgentPaymentDispatch,
   getAgentPayment,
   getAgentPaymentReceipt,
@@ -72,6 +79,11 @@ import {
   submitAgentPayment,
   toAgentPaymentFailure,
 } from "../../feat/agent/utils/agentPaymentsApi";
+import {
+  clearPendingAgentAction,
+  readPendingAgentAction,
+  savePendingAgentAction,
+} from "../../feat/agent/utils/agentPendingActions";
 import { loadAssetMetadata } from "../../feat/agent/utils/agentAssetCatalog";
 
 /** Trim the middle of a long address for glanceable labels (full value shown in the detail rows). */
@@ -152,6 +164,70 @@ export function AgentPaymentReview({
     [peridot],
   );
 
+  /**
+   * Finish a durable pending action for this payment (returned tx hash attach
+   * or definitive pre-signature reject). Never discards a hash: a transient
+   * failure leaves the action stored for the next load/refresh.
+   */
+  const flushPendingFor = useCallback(
+    async (view: AgentPaymentView) => {
+      const pending = readPendingAgentAction(view.id);
+      if (!pending) return false;
+      if (pending.kind === "abandon" && view.status !== "submitting") {
+        clearPendingAgentAction(view.id);
+        return true;
+      }
+      if (
+        pending.kind === "submit" &&
+        (view.chainTxHash === pending.request.chainTxHash ||
+          ["submitted", "settling", "completed", "refunded", "reconciliation_required", "failed"].includes(view.status))
+      ) {
+        clearPendingAgentAction(view.id);
+        return true;
+      }
+      try {
+        if (pending.kind === "submit") {
+          const updated = await submitAgentPayment(peridot, view.id, pending.request);
+          clearPendingAgentAction(view.id);
+          if (mountedRef.current) {
+            setPayment((prev) => (prev ? { ...prev, ...updated } : prev));
+            setNotice("Submitted. PeridotID is tracking settlement — a pending payment is not a receipt.");
+          }
+          return true;
+        }
+        const updated = await abandonAgentPaymentDispatch(peridot, view.id, pending.request);
+        clearPendingAgentAction(view.id);
+        if (mountedRef.current) {
+          setPayment((prev) => (prev ? { ...prev, ...updated } : prev));
+          setNotice("Signing was cancelled before anything was signed.");
+        }
+        return true;
+      } catch (e) {
+        const failure = toAgentPaymentFailure(e);
+        // Reconcile a moot action against fresh server state before surfacing.
+        if (failure.code === "conflict" || failure.code === "not_found") {
+          try {
+            const fresh = await getAgentPayment(peridot, view.id);
+            const settled =
+              pending.kind === "submit"
+                ? fresh.chainTxHash === pending.request.chainTxHash
+                : fresh.status !== "submitting";
+            if (settled) {
+              clearPendingAgentAction(view.id);
+              if (mountedRef.current) setPayment((prev) => (prev ? { ...prev, ...fresh } : prev));
+              return true;
+            }
+          } catch {
+            /* keep the pending action for a later attempt */
+          }
+        }
+        if (mountedRef.current) setActionError(agentPaymentErrorMessage(failure));
+        return false;
+      }
+    },
+    [peridot],
+  );
+
   const load = useCallback(
     async (opts?: { silent?: boolean }) => {
       if (!id) {
@@ -186,6 +262,7 @@ export function AgentPaymentReview({
         setMeta(nextMeta);
         setLoadFailure(null);
         void loadReceipt(view);
+        void flushPendingFor(view);
       } catch (e) {
         if (!mountedRef.current) return;
         setLoadFailure(toAgentPaymentFailure(e));
@@ -193,7 +270,7 @@ export function AgentPaymentReview({
         if (mountedRef.current) setLoading(false);
       }
     },
-    [id, peridot, loadReceipt],
+    [id, peridot, loadReceipt, flushPendingFor],
   );
 
   useEffect(() => {
@@ -280,6 +357,11 @@ export function AgentPaymentReview({
     }
   };
 
+  /**
+   * Attach a returned hash. Stores the request durably BEFORE the POST so a
+   * lost/refused attach retries with the post-claim version and never discards
+   * the transaction hash (H2.2).
+   */
   const attachSubmission = async (
     view: AgentPaymentView,
     signed: { chain: "evm" | "solana"; chainReference?: string; txHash: string },
@@ -292,20 +374,11 @@ export function AgentPaymentReview({
     }
     setAction("submitting");
     setSigningPhase("submitting");
-    try {
-      const updated = await submitAgentPayment(peridot, view.id, decision.request);
-      if (!mountedRef.current) return;
-      setPayment((prev) => (prev ? { ...prev, ...updated } : prev));
-      setNotice("Submitted. PeridotID is tracking settlement — a pending payment is not a receipt.");
-      await load({ silent: true });
-    } catch (e) {
-      const failure = toAgentPaymentFailure(e);
-      setActionError(agentPaymentErrorMessage(failure));
-      if (shouldRefetchPayment(failure)) await load({ silent: true });
-    }
+    savePendingAgentAction(view.id, { kind: "submit", request: decision.request });
+    await flushPendingFor(view);
   };
 
-  /** Claim dispatch exactly once before prompting an external wallet. */
+  /** Claim dispatch exactly once before ANY signer (passkey or extension). */
   const claimExternalDispatch = async (view: AgentPaymentView): Promise<AgentPaymentView | null> => {
     const req = buildDispatchRequest(view, Date.now());
     if (!req) {
@@ -319,6 +392,26 @@ export function AgentPaymentReview({
     return claimed.payment;
   };
 
+  /** Live claim-bound policy check immediately before a signer request (after all waits). */
+  const checkClaimPolicy = async (claimed: AgentPaymentView): Promise<void> => {
+    const req = buildDispatchCheckRequest(claimed.dispatchClaimId);
+    if (!req) throw new Error("This payment isn't reserved for signing — nothing was signed.");
+    await checkAgentPaymentDispatch(peridot, claimed.id, req);
+  };
+
+  /** Durable definitive pre-signature rejection: closes the claim as failed. */
+  const abandonClaim = async (claimed: AgentPaymentView): Promise<boolean> => {
+    const req = buildAbandonDispatchRequest(claimed);
+    if (!req) return false;
+    savePendingAgentAction(claimed.id, { kind: "abandon", request: req });
+    return flushPendingFor(claimed);
+  };
+
+  // Every funding route reserves the dispatch claim first (before fee review /
+  // any extension or passkey prompt), runs the claim-bound live policy check
+  // immediately before the signer request (after connect/chain-switch waits),
+  // and attaches the returned hash durably. Boundary: once the signer has run
+  // and broadcast, a later policy change cannot recall the chain transaction.
   const runSigning = async (view: AgentPaymentView, plan: AgentPaymentSigningPlan) => {
     const prepared = prepareSigning(view, plan, accounts, wallets, {
       hasEvmProvider: typeof window !== "undefined" && couldSignWith("evm"),
@@ -333,17 +426,26 @@ export function AgentPaymentReview({
     setActivePlan(plan);
     setAction("signing");
     setActionError(null);
+    let claimed: AgentPaymentView | null = null;
+    let signerInvoked = false;
     try {
       if (prepared.mode === "smart_solana") {
+        const current = await claimExternalDispatch(view);
+        if (!current) return;
+        claimed = current;
         setFeeMeta({ symbol: "SOL", decimals: SOLANA_DECIMALS });
+        signerInvoked = true;
+        // SDK quotes the fee, runs onQuote, checks /dispatch/check right
+        // before the passkey signer, then submits with the pre-signature claim.
         const result = await peridot.wallet.withdraw(
           {
             amount: prepared.amount,
             asset: prepared.withdrawAsset,
             to: prepared.to,
             ...(prepared.withdrawAsset === "SOL" ? {} : { depositAddress: prepared.to }),
-            agentPaymentIntentId: view.id,
-            agentPaymentVersion: view.version,
+            agentPaymentIntentId: current.id,
+            agentPaymentVersion: current.version,
+            agentPaymentClaimId: current.dispatchClaimId as string,
             agentPaymentExpiresAt: plan.expiresAt,
           },
           {
@@ -361,8 +463,11 @@ export function AgentPaymentReview({
         );
         setFeeQuote(null);
         setSigningPhase("submitting");
-        await attachSubmission(view, { chain: "solana", txHash: result.signature });
+        await attachSubmission(current, { chain: "solana", txHash: result.signature });
       } else if (prepared.mode === "smart_evm") {
+        const current = await claimExternalDispatch(view);
+        if (!current) return;
+        claimed = current;
         const chainRow = meta.chains.find(
           (c) => c.namespace === "eip155" && c.reference === prepared.chainReference,
         );
@@ -370,14 +475,16 @@ export function AgentPaymentReview({
           symbol: chainRow?.nativeSymbol ?? "native",
           decimals: chainRow?.decimals ?? 18,
         });
+        signerInvoked = true;
         const result = await peridot.wallet.evmExecute(
           {
             chainReference: prepared.chainReference,
             to: prepared.to,
             value: prepared.value,
             data: prepared.data,
-            agentPaymentIntentId: view.id,
-            agentPaymentVersion: view.version,
+            agentPaymentIntentId: current.id,
+            agentPaymentVersion: current.version,
+            agentPaymentClaimId: current.dispatchClaimId as string,
             agentPaymentExpiresAt: plan.expiresAt,
           },
           {
@@ -395,17 +502,26 @@ export function AgentPaymentReview({
         );
         setFeeQuote(null);
         setSigningPhase("submitting");
-        await attachSubmission(view, {
+        await attachSubmission(current, {
           chain: "evm",
           chainReference: prepared.chainReference,
           txHash: result.txHash,
         });
       } else if (prepared.mode === "external_evm") {
-        const claimed = await claimExternalDispatch(view);
-        if (!claimed) return;
+        // Claim BEFORE any extension prompt; connect + chain switch first,
+        // then the live policy check, then the signing request.
+        const current = await claimExternalDispatch(view);
+        if (!current) return;
+        claimed = current;
         setSigningPhase("external");
-        const txHash = await sendWithMetaMask({
+        await connectMetaMaskWallet({
           reference: prepared.reference,
+          from: prepared.from,
+          providerCode: prepared.providerCode,
+        });
+        await checkClaimPolicy(current);
+        signerInvoked = true;
+        const txHash = await sendMetaMaskTransaction({
           from: prepared.from,
           to: prepared.to,
           amount: prepared.amount,
@@ -413,7 +529,7 @@ export function AgentPaymentReview({
           providerCode: prepared.providerCode,
         });
         setSigningPhase("submitting");
-        await attachSubmission(claimed, { chain: "evm", chainReference: prepared.reference, txHash });
+        await attachSubmission(current, { chain: "evm", chainReference: prepared.reference, txHash });
       } else {
         let chains = getCachedChains();
         if (!chains) chains = await refreshRegistryChains(API_BASE_URL).catch(() => []);
@@ -424,8 +540,14 @@ export function AgentPaymentReview({
           setActionError("No Solana RPC is configured for this source chain — nothing was sent.");
           return;
         }
-        // RPC preflight (verified SPL deposit target) before claiming dispatch;
-        // the extension prompt itself happens only after the claim succeeds.
+        // Claim BEFORE the Phantom connection prompt; connect/chain wait first,
+        // then a FRESH blockhash transaction, live policy check + deadline
+        // margin, and only then the signing request (H3/M3).
+        const current = await claimExternalDispatch(view);
+        if (!current) return;
+        claimed = current;
+        setSigningPhase("external");
+        await connectPhantomWallet(prepared.from);
         const preparedTx = await preparePhantomTransfer({
           rpcUrl: chainRow.rpcUrls,
           from: prepared.from,
@@ -434,17 +556,29 @@ export function AgentPaymentReview({
           depositAddress: prepared.to,
           ...(prepared.mint ? { mint: prepared.mint } : {}),
         });
-        const claimed = await claimExternalDispatch(view);
-        if (!claimed) return;
-        setSigningPhase("external");
-        const signature = await sendPreparedWithPhantom(preparedTx);
+        await checkClaimPolicy(current);
+        signerInvoked = true;
+        const signature = await sendPhantomTransaction(preparedTx.transaction);
         setSigningPhase("submitting");
-        await attachSubmission(claimed, { chain: "solana", txHash: signature });
+        await attachSubmission(current, { chain: "solana", txHash: signature });
       }
     } catch (e) {
       if (!mountedRef.current) return;
       setFeeQuote(null);
       setSigningPhase("idle");
+      // Proven pre-signature failure (or rejection before any signature/tx):
+      // close the claimed attempt as failed so no fresh debit is possible and
+      // pending quota is released. Only definitive rejections qualify; after a
+      // signer ran, timeouts/unknown outcomes stay submitting for reconciliation.
+      if (claimed && (!signerInvoked || isDefinitivePreSignRejection(e))) {
+        const message =
+          e instanceof AgentPaymentsApiError
+            ? agentPaymentErrorMessage(toAgentPaymentFailure(e))
+            : signatureResultFromError(e).message;
+        setNotice(message);
+        await abandonClaim(claimed);
+        return;
+      }
       if (e instanceof AgentPaymentsApiError) {
         setActionError(agentPaymentErrorMessage(toAgentPaymentFailure(e)));
         await load({ silent: true });

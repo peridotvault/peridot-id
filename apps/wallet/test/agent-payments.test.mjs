@@ -20,7 +20,9 @@ import {
 } from "../src/shared/app/agentPaymentResume.ts";
 import {
   AgentPaymentsApiError,
+  abandonAgentPaymentDispatch,
   approveAgentPayment,
+  checkAgentPaymentDispatch,
   claimAgentPaymentDispatch,
   listAgentPayments,
   rejectAgentPayment,
@@ -30,7 +32,9 @@ import {
 } from "../src/feat/agent/utils/agentPaymentsApi.ts";
 import {
   agentPaymentErrorMessage,
+  buildAbandonDispatchRequest,
   buildApproveRequest,
+  buildDispatchCheckRequest,
   buildDispatchRequest,
   buildRejectRequest,
   canApprove,
@@ -40,6 +44,7 @@ import {
   formatAssetAmount,
   inboxOrder,
   isAgentPaymentExpired,
+  isDefinitivePreSignRejection,
   isTrackingStatus,
   prepareSigning,
   privacyModeInfo,
@@ -55,6 +60,11 @@ import {
   submissionFromSignature,
   validateSigningPlan,
 } from "../src/feat/agent/utils/agentPaymentsModel.ts";
+import {
+  clearPendingAgentAction,
+  readPendingAgentAction,
+  savePendingAgentAction,
+} from "../src/feat/agent/utils/agentPendingActions.ts";
 
 const DIGEST = "a".repeat(64);
 const NOW = Date.parse("2026-12-20T12:00:00Z");
@@ -883,7 +893,10 @@ describe("source classification and signing preparation", () => {
     const review = readFileSync(new URL("../src/pages/agent/AgentPaymentReview.tsx", import.meta.url), "utf8");
     assert.match(review, /peridot\.wallet\.evmExecute/);
     assert.match(review, /depositAddress: prepared\.to/);
-    assert.match(review, /agentPaymentIntentId: view\.id/);
+    assert.match(review, /agentPaymentIntentId: current\.id/);
+    assert.match(review, /agentPaymentClaimId: current\.dispatchClaimId/);
+    assert.match(review, /agentPaymentVersion: current\.version/);
+    assert.match(review, /agentPaymentExpiresAt: plan\.expiresAt/);
   });
 });
 
@@ -1045,23 +1058,200 @@ describe("hardening regressions: simulated plans, dispatch claims and verified S
     assert.match(result.message, /can't be verified/i);
   });
 
-  it("wires the verified deposit target, intent binding and payment deadline into signing calls", () => {
+  it("wires the verified deposit target, pre-signature claim, live check and deadline into every signing route", () => {
     const source = readFileSync(new URL("../src/pages/agent/AgentPaymentReview.tsx", import.meta.url), "utf8");
     const send = readFileSync(new URL("../src/feat/chain/utils/externalSend.ts", import.meta.url), "utf8");
     assert.match(source, /claimAgentPaymentDispatch/);
     assert.match(source, /claimExternalDispatch\(view\)/);
     assert.match(source, /preparePhantomTransfer\(\{[\s\S]*?depositAddress: prepared\.to/);
-    assert.match(source, /agentPaymentIntentId: view\.id/);
+    assert.match(source, /agentPaymentClaimId: current\.dispatchClaimId/);
     assert.match(source, /agentPaymentExpiresAt: plan\.expiresAt/);
     assert.match(send, /depositAddress\?: string/);
     assert.match(send, /buildExternalTransfer\(\{[\s\S]*?depositAddress/);
-    // External signing happens only after the dispatch claim call in each external branch.
+
+    // Smart-account routes: claim BEFORE the fee quote / passkey signer.
+    const smartSol = source.slice(source.indexOf('prepared.mode === "smart_solana"'), source.indexOf('} else if (prepared.mode === "smart_evm")'));
+    assert.ok(smartSol.indexOf("claimExternalDispatch(view)") >= 0);
+    assert.ok(smartSol.indexOf("claimExternalDispatch(view)") < smartSol.indexOf("peridot.wallet.withdraw("));
+    const smartEvm = source.slice(source.indexOf('prepared.mode === "smart_evm"'), source.indexOf('} else if (prepared.mode === "external_evm")'));
+    assert.ok(smartEvm.indexOf("claimExternalDispatch(view)") >= 0);
+    assert.ok(smartEvm.indexOf("claimExternalDispatch(view)") < smartEvm.indexOf("peridot.wallet.evmExecute("));
+
+    // External EVM: claim → connect/switch waits → live policy check → signing request.
     const evmBranch = source.slice(source.indexOf('prepared.mode === "external_evm"'), source.indexOf("} else {", source.indexOf('prepared.mode === "external_evm"')));
-    assert.ok(evmBranch.indexOf("claimExternalDispatch(view)") >= 0);
-    assert.ok(evmBranch.indexOf("claimExternalDispatch(view)") < evmBranch.indexOf("sendWithMetaMask("));
-    const solBranch = source.slice(source.indexOf("const preparedTx = await preparePhantomTransfer"));
-    // Verified deposit preflight runs before the claim; the Phantom prompt after it.
-    assert.ok(solBranch.indexOf("claimExternalDispatch(view)") > solBranch.indexOf("preparePhantomTransfer("));
-    assert.ok(solBranch.indexOf("claimExternalDispatch(view)") < solBranch.indexOf("sendPreparedWithPhantom("));
+    assert.ok(evmBranch.indexOf("claimExternalDispatch(view)") < evmBranch.indexOf("connectMetaMaskWallet("));
+    assert.ok(evmBranch.indexOf("connectMetaMaskWallet(") < evmBranch.indexOf("checkClaimPolicy(current)"));
+    assert.ok(evmBranch.indexOf("checkClaimPolicy(current)") < evmBranch.indexOf("sendMetaMaskTransaction("));
+
+    // External Solana: claim → Phantom connect wait → fresh blockhash tx → live check → signing request.
+    const solBranch = source.slice(source.indexOf("prepared.mode === \"external_solana\"") >= 0 ? source.indexOf("// Claim BEFORE the Phantom connection prompt") : source.indexOf("// Claim BEFORE the Phantom connection prompt"));
+    assert.ok(solBranch.indexOf("claimExternalDispatch(view)") >= 0);
+    assert.ok(solBranch.indexOf("claimExternalDispatch(view)") < solBranch.indexOf("connectPhantomWallet("));
+    assert.ok(solBranch.indexOf("connectPhantomWallet(") < solBranch.indexOf("preparePhantomTransfer("));
+    assert.ok(solBranch.indexOf("preparePhantomTransfer(") < solBranch.indexOf("checkClaimPolicy(current)"));
+    assert.ok(solBranch.indexOf("checkClaimPolicy(current)") < solBranch.indexOf("sendPhantomTransaction("));
+    assert.equal(source.includes("sendPreparedWithPhantom("), false, "external wallet sign no longer combines connect + sign");
+
+    // Returned hashes are stored durably before attaching; definitive pre-sign rejection abandons the claim.
+    assert.match(source, /savePendingAgentAction\(view\.id, \{ kind: "submit"/);
+    assert.match(source, /abandonClaim\(claimed\)/);
+    assert.match(source, /readPendingAgentAction\(view\.id\)/);
+  });
+});
+
+describe("hardening round 2: pre-signer check, abandon, durable retry, external wallet waits", () => {
+  it("classifies only definitive pre-signature rejections (never timeouts/unknown)", () => {
+    assert.equal(isDefinitivePreSignRejection(Object.assign(new Error("User rejected the request."), { code: 4001 })), true);
+    assert.equal(isDefinitivePreSignRejection(new FeeApprovalDeniedError()), true);
+    const notAllowed = new Error("operation cancelled");
+    notAllowed.name = "NotAllowedError";
+    assert.equal(isDefinitivePreSignRejection(notAllowed), true);
+    assert.equal(
+      isDefinitivePreSignRejection(Object.assign(new Error("This payment can no longer be signed"), { code: "dispatch_check_refused" })),
+      true,
+    );
+    assert.equal(isDefinitivePreSignRejection(new Error("Request timeout after 30s")), false);
+    assert.equal(isDefinitivePreSignRejection(new Error("Unknown send outcome")), false);
+    assert.equal(isDefinitivePreSignRejection(new Error("RPC connection failed")), false);
+  });
+
+  it("builds claim-bound check and abandon requests only for valid claimed attempts", () => {
+    assert.deepEqual(buildDispatchCheckRequest("claim-1"), { claimId: "claim-1" });
+    assert.equal(buildDispatchCheckRequest(""), null);
+    const approved = approvedView();
+    assert.equal(buildAbandonDispatchRequest(approved), null);
+    const claimed = { ...approved, status: "submitting", version: approved.version + 1, dispatchClaimId: "claim-1" };
+    assert.deepEqual(buildAbandonDispatchRequest(claimed), {
+      claimId: "claim-1",
+      expectedVersion: claimed.version,
+      reason: "signer_rejected",
+    });
+    assert.equal(buildAbandonDispatchRequest({ ...claimed, chainTxHash: "0x" + "a".repeat(64) }), null);
+    assert.equal(buildAbandonDispatchRequest({ ...claimed, signedOperationRef: "evm:56:0xabc" }), null);
+  });
+
+  it("stores durable pending actions per intent and rejects malformed storage", () => {
+    const store = new Map();
+    const storage = {
+      getItem: (k) => store.get(k) ?? null,
+      setItem: (k, v) => store.set(k, v),
+      removeItem: (k) => store.delete(k),
+    };
+    const req = { expectedVersion: 4, signedOperationRef: "evm:56:0x" + "a".repeat(64), chainTxHash: "0x" + "a".repeat(64) };
+    savePendingAgentAction("pay-1", { kind: "submit", request: req }, storage);
+    assert.deepEqual(readPendingAgentAction("pay-1", storage), { kind: "submit", request: req });
+    clearPendingAgentAction("pay-1", storage);
+    assert.equal(readPendingAgentAction("pay-1", storage), null);
+    store.set(
+      "pid_agent_pending_pay-2",
+      JSON.stringify({ kind: "abandon", request: { claimId: "c", expectedVersion: 0, reason: "signer_rejected" } }),
+    );
+    assert.equal(readPendingAgentAction("pay-2", storage), null);
+    savePendingAgentAction(
+      "pay-3",
+      { kind: "abandon", request: { claimId: "claim-1", expectedVersion: 2, reason: "signer_rejected" } },
+      storage,
+    );
+    assert.deepEqual(readPendingAgentAction("pay-3", storage), {
+      kind: "abandon",
+      request: { claimId: "claim-1", expectedVersion: 2, reason: "signer_rejected" },
+    });
+  });
+
+  it("calls the claim check and abandon endpoints with first-party POSTs", async () => {
+    const api = fakeTransport({
+      "POST /v1/agent/payments/pay_abc123/dispatch/check": { ok: true, data: { ok: true } },
+      "POST /v1/agent/payments/pay_abc123/abandon": { ok: true, data: { ...approvedView(), status: "failed" } },
+    });
+    assert.deepEqual(await checkAgentPaymentDispatch(api, "pay_abc123", { claimId: "claim-1" }), { ok: true });
+    assert.equal(api.calls[0].path, "/v1/agent/payments/pay_abc123/dispatch/check");
+    assert.deepEqual(api.calls[0].body, { claimId: "claim-1" });
+    const failed = await abandonAgentPaymentDispatch(api, "pay_abc123", {
+      claimId: "claim-1",
+      expectedVersion: 4,
+      reason: "signer_rejected",
+    });
+    assert.equal(failed.status, "failed");
+    assert.equal(api.calls[1].path, "/v1/agent/payments/pay_abc123/abandon");
+  });
+
+  it("separates extension connect/switch waits from the transaction-signing request", async () => {
+    const { connectMetaMaskWallet, sendMetaMaskTransaction, connectPhantomWallet, sendPhantomTransaction } =
+      await import("../src/feat/chain/utils/externalSend.ts");
+    const prevWindow = globalThis.window;
+    const evmCalls = [];
+    const evm = {
+      isMetaMask: true,
+      request: async ({ method }) => {
+        evmCalls.push(method);
+        if (method === "eth_requestAccounts") return ["0x" + "1".repeat(40)];
+        if (method === "eth_chainId") return "0x61";
+        if (method === "eth_sendTransaction") return "0x" + "b".repeat(64);
+        return null;
+      },
+    };
+    const phantomCalls = [];
+    const phantom = {
+      connect: async () => ({ publicKey: { toString: () => "11111111111111111111111111111111" } }),
+      signAndSendTransaction: async () => {
+        phantomCalls.push("signAndSendTransaction");
+        return { signature: "5".repeat(64) };
+      },
+    };
+    globalThis.window = { ethereum: evm, phantom: { solana: phantom } };
+    try {
+      await connectMetaMaskWallet({ reference: "97", from: "0x" + "1".repeat(40) });
+      assert.ok(evmCalls.includes("eth_requestAccounts"));
+      assert.ok(evmCalls.includes("wallet_switchEthereumChain"));
+      assert.equal(evmCalls.includes("eth_sendTransaction"), false, "connect/switch never requests a signature");
+      const hash = await sendMetaMaskTransaction({ from: "0x" + "1".repeat(40), to: "0x" + "2".repeat(40), amount: "10" });
+      assert.match(hash, /^0x[0-9a-f]{64}$/);
+      assert.equal(evmCalls.filter((m) => m === "eth_sendTransaction").length, 1);
+
+      await connectPhantomWallet("11111111111111111111111111111111");
+      assert.deepEqual(phantomCalls, []);
+      const sig = await sendPhantomTransaction({});
+      assert.equal(sig, "5".repeat(64));
+      assert.deepEqual(phantomCalls, ["signAndSendTransaction"]);
+    } finally {
+      if (prevWindow === undefined) delete globalThis.window;
+      else globalThis.window = prevWindow;
+    }
+  });
+
+  it("a policy refusal after the connection wait aborts before any signing request", async () => {
+    const { connectMetaMaskWallet } = await import("../src/feat/chain/utils/externalSend.ts");
+    const prevWindow = globalThis.window;
+    const calls = [];
+    globalThis.window = {
+      ethereum: {
+        isMetaMask: true,
+        request: async ({ method }) => {
+          calls.push(method);
+          if (method === "eth_requestAccounts") return ["0x" + "1".repeat(40)];
+          if (method === "eth_chainId") return "0x61";
+          return "0x" + "b".repeat(64);
+        },
+      },
+    };
+    try {
+      await connectMetaMaskWallet({ reference: "97", from: "0x" + "1".repeat(40) });
+      const policy = await checkAgentPaymentDispatch(
+        fakeTransport({
+          "POST /v1/agent/payments/pay_abc123/dispatch/check": {
+            ok: false,
+            data: { error: { code: "capability_error", reason: "grant_unavailable", message: "Payment grant is no longer active or sufficient" } },
+          },
+        }),
+        "pay_abc123",
+        { claimId: "claim-1" },
+      ).catch((e) => e);
+      assert.ok(policy instanceof AgentPaymentsApiError);
+      assert.equal(policy.reason, "grant_unavailable");
+      assert.equal(calls.includes("eth_sendTransaction"), false, "refused check never reaches signing");
+    } finally {
+      if (prevWindow === undefined) delete globalThis.window;
+      else globalThis.window = prevWindow;
+    }
   });
 });

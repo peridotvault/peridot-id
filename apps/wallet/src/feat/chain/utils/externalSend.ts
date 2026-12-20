@@ -1,6 +1,14 @@
 // External-wallet sends. Keys never leave the extension: the wallet app builds
 // the transfer (pid-solana) or the calldata, the injected provider signs and
 // broadcasts. A request the user rejects arrives as the provider's own error.
+//
+// Connection / chain-switch waits are separate from `eth_sendTransaction` /
+// `signAndSendTransaction` so an agent-payment caller can run the claim-bound
+// live policy check after those waits and immediately before the signing
+// request. Boundary: an injected EOA transaction carries no on-chain payment
+// deadline, and once the extension has been asked to sign/broadcast a later
+// policy change cannot recall the transaction. The pre-signer check (including
+// the remaining deadline margin) is the last enforceable point.
 import { buildExternalSwap, buildExternalTransfer, type ExternalSwapCall } from "@peridotvault/pid-solana";
 import { EVM_NATIVE_TOKEN } from "../../../shared/data/swap.ts";
 
@@ -95,11 +103,12 @@ export async function preparePhantomTransfer(
   return { transaction, from: input.from };
 }
 
-/** Prompt Phantom (verifying the same linked account) and broadcast a prepared transfer. */
-export async function sendPreparedWithPhantom(input: {
-  transaction: object;
-  from: string;
-}): Promise<string> {
+/**
+ * Prompt Phantom to connect and verify it is on the linked account. Kept
+ * separate from signing so a live policy check can run AFTER this wait and
+ * BEFORE the transaction-signing request (H3/M3). Nothing is signed here.
+ */
+export async function connectPhantomWallet(from: string): Promise<void> {
   const provider = solanaProvider();
   if (!provider) throw new Error("Phantom isn't installed in this browser.");
   const connected = await provider
@@ -108,19 +117,34 @@ export async function sendPreparedWithPhantom(input: {
     .catch((e: unknown) => {
       throw new Error(message(e, "Phantom refused the connection."));
     });
-  if (!connected || connected !== input.from) {
+  if (!connected || connected !== from) {
     throw new Error(
       connected
         ? `Phantom is on ${connected.slice(0, 4)}… — switch it to the linked account.`
         : "Phantom returned no account — reconnect the linked account.",
     );
   }
+}
+
+/** Request the transaction signature + broadcast from Phantom (no connect prompt). */
+export async function sendPhantomTransaction(transaction: object): Promise<string> {
+  const provider = solanaProvider();
+  if (!provider) throw new Error("Phantom isn't installed in this browser.");
   const { signature } = await provider
-    .signAndSendTransaction(input.transaction)
+    .signAndSendTransaction(transaction)
     .catch((e: unknown) => {
       throw new Error(message(e, "Phantom refused the transfer."));
     });
   return base58(signature);
+}
+
+/** Prompt Phantom (verifying the same linked account) and broadcast a prepared transfer. */
+export async function sendPreparedWithPhantom(input: {
+  transaction: object;
+  from: string;
+}): Promise<string> {
+  await connectPhantomWallet(input.from);
+  return sendPhantomTransaction(input.transaction);
 }
 
 /** Phantom: same account as the linked wallet, then sign + send the transfer. */
@@ -320,19 +344,19 @@ export function erc20TransferData(to: string, amount: string): string {
   return `0xa9059cbb${address}${value}`;
 }
 
-/** MetaMask: switch to the coin's chain, then hand the transfer to the wallet. */
-export async function sendWithMetaMask(input: {
+/**
+ * Prompt MetaMask/EVM extension to connect, switch to the coin's chain and
+ * verify the active account/chain. Kept separate from `eth_sendTransaction` so
+ * a live policy check runs AFTER these waits and BEFORE the signing request
+ * (H3/M3). Nothing is signed here.
+ */
+export async function connectMetaMaskWallet(input: {
   /** Chain reference as the registry knows it ("1", "8453", …). */
   reference: string;
   from: string;
-  to: string;
-  /** Base units. */
-  amount: string;
-  /** ERC-20 contract; omitted = the chain's native coin. */
-  contract?: string;
   /** Linked wallet brand ("phantom" uses Phantom's EVM provider). */
   providerCode?: string | null;
-}): Promise<string> {
+}): Promise<void> {
   const provider = evmProviderFor(input.providerCode);
   if (!provider) {
     throw new Error(input.providerCode === "phantom" ? "Phantom EVM isn't available in this browser." : "MetaMask isn't installed in this browser.");
@@ -357,6 +381,22 @@ export async function sendWithMetaMask(input: {
   if (typeof switched === "string" && Number(switched) !== Number(input.reference)) {
     throw new Error(`Wallet is on chain ${Number(switched)} — switch it to the linked account's chain.`);
   }
+}
+
+/** Request the transaction signature + broadcast from MetaMask/EVM extension (no connect prompt). */
+export async function sendMetaMaskTransaction(input: {
+  from: string;
+  to: string;
+  /** Base units. */
+  amount: string;
+  /** ERC-20 contract; omitted = the chain's native coin. */
+  contract?: string;
+  providerCode?: string | null;
+}): Promise<string> {
+  const provider = evmProviderFor(input.providerCode);
+  if (!provider) {
+    throw new Error(input.providerCode === "phantom" ? "Phantom EVM isn't available in this browser." : "MetaMask isn't installed in this browser.");
+  }
   const hash = await provider
     .request({
       method: "eth_sendTransaction",
@@ -374,4 +414,31 @@ export async function sendWithMetaMask(input: {
     });
   if (typeof hash !== "string") throw new Error("MetaMask returned no transaction hash.");
   return hash;
+}
+
+/** MetaMask: switch to the coin's chain, then hand the transfer to the wallet. */
+export async function sendWithMetaMask(input: {
+  /** Chain reference as the registry knows it ("1", "8453", …). */
+  reference: string;
+  from: string;
+  to: string;
+  /** Base units. */
+  amount: string;
+  /** ERC-20 contract; omitted = the chain's native coin. */
+  contract?: string;
+  /** Linked wallet brand ("phantom" uses Phantom's EVM provider). */
+  providerCode?: string | null;
+}): Promise<string> {
+  await connectMetaMaskWallet({
+    reference: input.reference,
+    from: input.from,
+    providerCode: input.providerCode,
+  });
+  return sendMetaMaskTransaction({
+    from: input.from,
+    to: input.to,
+    amount: input.amount,
+    contract: input.contract,
+    providerCode: input.providerCode,
+  });
 }

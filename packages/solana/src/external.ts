@@ -7,6 +7,7 @@ import {
   createAssociatedTokenAccountIdempotentInstruction,
   createTransferInstruction,
   getAssociatedTokenAddress,
+  TOKEN_PROGRAM_ID,
 } from "@solana/spl-token";
 import { resolveTokenDepositTarget } from "./tokenDeposit.js";
 
@@ -82,17 +83,23 @@ export async function buildExternalTransferWithConnection(
     transaction.add(SystemProgram.transfer({ fromPubkey: from, toPubkey: to, lamports: input.amount }));
   } else {
     const mint = new PublicKey(input.mint);
-    const source = await getAssociatedTokenAddress(mint, from);
+    // Classic Token program consistently for source ATA derivation, destination
+    // resolution and the transfer instruction (M1; Token-2022 targets are refused).
+    const source = await getAssociatedTokenAddress(mint, from, false, TOKEN_PROGRAM_ID);
     if (input.depositAddress) {
-      // Verified deposit target: existing token account or existing canonical
-      // ATA only; never derive from the owner or create an account.
+      // Verified deposit target: classic, initialized, unfrozen token account
+      // or existing canonical ATA only; never derive from the owner or create.
       const resolved = await resolveTokenDepositTarget(connection, mint, new PublicKey(input.depositAddress));
-      transaction.add(createTransferInstruction(source, resolved.tokenAccount, from, input.amount));
+      transaction.add(
+        createTransferInstruction(source, resolved.tokenAccount, from, input.amount, [], TOKEN_PROGRAM_ID),
+      );
     } else {
-      const destination = await getAssociatedTokenAddress(mint, to);
+      const destination = await getAssociatedTokenAddress(mint, to, false, TOKEN_PROGRAM_ID);
       // Idempotent: an existing destination account is left alone.
-      transaction.add(createAssociatedTokenAccountIdempotentInstruction(from, destination, to, mint));
-      transaction.add(createTransferInstruction(source, destination, from, input.amount));
+      transaction.add(
+        createAssociatedTokenAccountIdempotentInstruction(from, destination, to, mint, TOKEN_PROGRAM_ID),
+      );
+      transaction.add(createTransferInstruction(source, destination, from, input.amount, [], TOKEN_PROGRAM_ID));
     }
   }
   return { transaction };

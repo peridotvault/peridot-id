@@ -37,12 +37,13 @@ function quote(overrides = {}) {
   };
 }
 
-function fakeSigner() {
+function fakeSigner(events) {
   const challenges = [];
   return {
     challenges,
     signer: {
       async sign(challenge) {
+        events?.push("sign");
         challenges.push(challenge);
         const signature = new Uint8Array(64);
         signature.fill(0x11, 0, 32);
@@ -78,9 +79,14 @@ function captureFetch(handler) {
   };
 }
 
-test("evmExecute quotes, gates on onQuote, signs the bound V4 payload and submits", async () => {
-  const { signer, challenges } = fakeSigner();
+test("evmExecute quotes, gates on onQuote, runs the claim check BEFORE signing, signs the bound V4 payload and submits", async () => {
+  const order = [];
+  const { signer, challenges } = fakeSigner(order);
   const cap = captureFetch((url) => {
+    if (url.endsWith("/dispatch/check")) {
+      order.push("check");
+      return { body: { ok: true } };
+    }
     if (url.endsWith("/execute/quote")) return { body: quote() };
     if (url.endsWith("/execute")) {
       return {
@@ -105,6 +111,7 @@ test("evmExecute quotes, gates on onQuote, signs the bound V4 payload and submit
         data: DATA,
         agentPaymentIntentId: "intent-1",
         agentPaymentVersion: 4,
+        agentPaymentClaimId: "claim-1",
         agentPaymentExpiresAt: new Date((1_000_000_000 + 400) * 1000).toISOString(),
       },
       {
@@ -117,9 +124,14 @@ test("evmExecute quotes, gates on onQuote, signs the bound V4 payload and submit
     assert.equal(res.txHash, "0x" + "ab".repeat(32));
     assert.equal(seen.length, 1);
     assert.equal(seen[0].totalFee, "150000000000000");
+    // quote → claim-bound live check → signer → submit
+    assert.deepEqual(order, ["check", "sign"]);
     assert.equal(cap.calls[0].url, "http://localhost:3301/v1/account/evm/97/execute/quote");
     assert.equal(cap.calls[0].body.agentPaymentIntentId, "intent-1");
     assert.equal(cap.calls[0].body.agentPaymentVersion, 4);
+    assert.equal(cap.calls[0].body.agentPaymentClaimId, "claim-1");
+    assert.equal(cap.calls[1].url, "http://localhost:3301/v1/agent/payments/intent-1/dispatch/check");
+    assert.deepEqual(cap.calls[1].body, { claimId: "claim-1" });
 
     const expected = buildExecuteV4Payload({
       chainId: 97n,
@@ -135,8 +147,9 @@ test("evmExecute quotes, gates on onQuote, signs the bound V4 payload and submit
     assert.equal(challenges.length, 1);
     assert.deepEqual(Array.from(challenges[0]), Array.from(expected));
 
-    const submit = cap.calls[1];
+    const submit = cap.calls[2];
     assert.equal(submit.url, "http://localhost:3301/v1/account/evm/97/execute");
+    assert.equal(submit.body.agentPaymentClaimId, "claim-1");
     assert.equal(submit.body.to, TOKEN);
     assert.equal(submit.body.value, "0");
     assert.equal(submit.body.data, DATA);
@@ -158,6 +171,7 @@ test("evmExecute quotes, gates on onQuote, signs the bound V4 payload and submit
 test("denied fee approval signs nothing and posts no execute", async () => {
   const { signer, challenges } = fakeSigner();
   const cap = captureFetch((url) => {
+    if (url.endsWith("/dispatch/check")) return { body: { ok: true } };
     if (url.endsWith("/execute/quote")) return { body: quote() };
     return { body: {} };
   });
@@ -215,6 +229,7 @@ test("mismatched quote chain and API errors fail closed before signing", async (
           data: DATA,
           agentPaymentIntentId: "intent-1",
           agentPaymentVersion: 4,
+          agentPaymentClaimId: "claim-1",
           agentPaymentExpiresAt: new Date((1_000_000_000 + 400) * 1000).toISOString(),
         }),
       /does not match the approved payment plan/,
@@ -227,6 +242,7 @@ test("mismatched quote chain and API errors fail closed before signing", async (
 test("clamps the EVM chain deadline to the payment deadline minus the safety margin", async () => {
   const { signer, challenges } = fakeSigner();
   const cap = captureFetch((url) => {
+    if (url.endsWith("/dispatch/check")) return { body: { ok: true } };
     if (url.endsWith("/execute/quote")) return { body: quote() };
     return { body: { txHash: "0x" + "ab".repeat(32), status: "confirmed", networkFeeWei: "1", protocolFeeWei: "1" } };
   });
@@ -239,6 +255,7 @@ test("clamps the EVM chain deadline to the payment deadline minus the safety mar
       data: DATA,
       agentPaymentIntentId: "intent-1",
       agentPaymentVersion: 4,
+      agentPaymentClaimId: "claim-1",
       agentPaymentExpiresAt: new Date((1_000_000_000 + 100) * 1000).toISOString(),
     });
     assert.equal(challenges.length, 1);
@@ -255,7 +272,7 @@ test("clamps the EVM chain deadline to the payment deadline minus the safety mar
       maxTotalFee: 150_000_000_000_000n,
     });
     assert.deepEqual(Array.from(challenges[0]), Array.from(expected));
-    assert.equal(cap.calls[1].body.deadline, 1_000_000_070);
+    assert.equal(cap.calls[2].body.deadline, 1_000_000_070);
   } finally {
     cap.restore();
   }
@@ -264,6 +281,7 @@ test("clamps the EVM chain deadline to the payment deadline minus the safety mar
 test("refuses to sign when the payment deadline leaves no safety margin", async () => {
   const { signer, challenges } = fakeSigner();
   const cap = captureFetch((url) => {
+    if (url.endsWith("/dispatch/check")) return { body: { ok: true } };
     if (url.endsWith("/execute/quote")) return { body: quote() };
     return { body: {} };
   });
@@ -278,12 +296,83 @@ test("refuses to sign when the payment deadline leaves no safety margin", async 
           data: DATA,
           agentPaymentIntentId: "intent-1",
           agentPaymentVersion: 4,
+          agentPaymentClaimId: "claim-1",
           agentPaymentExpiresAt: new Date((1_000_000_000 + 10) * 1000).toISOString(),
         }),
       /deadline is too close/i,
     );
     assert.equal(challenges.length, 0);
     assert.equal(cap.calls.some((c) => c.url.endsWith("/execute")), false);
+  } finally {
+    cap.restore();
+  }
+});
+
+test("dispatch/check refusal blocks the passkey signer and submits nothing", async () => {
+  const order = [];
+  const { signer, challenges } = fakeSigner(order);
+  const cap = captureFetch((url) => {
+    if (url.endsWith("/dispatch/check")) {
+      return { status: 422, body: { statusCode: 422, code: "capability_error", reason: "grant_unavailable", message: "Payment grant is no longer active or sufficient" } };
+    }
+    if (url.endsWith("/execute/quote")) return { body: quote() };
+    return { body: {} };
+  });
+  try {
+    const peridot = Peridot({ baseUrl: "http://localhost:3301", passkeySigner: signer });
+    await assert.rejects(
+      () =>
+        peridot.wallet.evmExecute({
+          chainReference: "97",
+          to: TOKEN,
+          value: "0",
+          data: DATA,
+          agentPaymentIntentId: "intent-1",
+          agentPaymentVersion: 4,
+          agentPaymentClaimId: "claim-1",
+          agentPaymentExpiresAt: new Date((1_000_000_000 + 400) * 1000).toISOString(),
+        }),
+      (e) => e.code === "dispatch_check_refused" && /grant|no longer active/i.test(e.message),
+    );
+    assert.equal(challenges.length, 0);
+    assert.equal(order.includes("sign"), false);
+    assert.equal(cap.calls.some((c) => c.url.endsWith("/execute")), false);
+  } finally {
+    cap.restore();
+  }
+});
+
+test("agent-bound evmExecute and withdraw refuse to sign without a pre-signature dispatch claim", async () => {
+  const { signer } = fakeSigner();
+  const cap = captureFetch(() => ({ status: 500, body: {} }));
+  try {
+    const peridot = Peridot({ baseUrl: "http://localhost:3301", passkeySigner: signer });
+    await assert.rejects(
+      () =>
+        peridot.wallet.evmExecute({
+          chainReference: "97",
+          to: TOKEN,
+          value: "0",
+          data: DATA,
+          agentPaymentIntentId: "intent-1",
+          agentPaymentVersion: 4,
+          agentPaymentExpiresAt: new Date((1_000_000_000 + 400) * 1000).toISOString(),
+        }),
+      /must be claimed before signing/i,
+    );
+    await assert.rejects(
+      () =>
+        peridot.wallet.withdraw({
+          amount: "1000",
+          asset: "SOL",
+          to: "DeSt1111111111111111111111111111111111111",
+          agentPaymentIntentId: "intent-1",
+          agentPaymentVersion: 4,
+          agentPaymentExpiresAt: new Date((1_000_000_000 + 400) * 1000).toISOString(),
+        }),
+      /must be claimed before signing/i,
+    );
+    assert.equal(cap.calls.length, 0);
   } finally {
     cap.restore();
   }

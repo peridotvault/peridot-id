@@ -908,18 +908,28 @@ describe("SponsoredWithdrawService — DB fee legs ignored (ANT-743 pure percent
 });
 
 describe("SponsoredWithdrawService — agent payment funding binding", () => {
-  const agentDto = { ...base, agentPaymentIntentId: "payment-intent-1", agentPaymentVersion: 3 };
+  const agentDto = {
+    ...base,
+    agentPaymentIntentId: "payment-intent-1",
+    agentPaymentVersion: 3,
+    agentPaymentClaimId: "claim-1",
+  };
 
-  it("claims dispatch before broadcast, rechecks immediately before broadcast and records the signature", async () => {
+  it("requires the pre-signature claim (never creates one), rechecks live policy and records the signature", async () => {
     const { service, gate } = setup();
     const res = await service.withdraw(IDENTITY_ID, agentDto);
     expect(res.signature).toBe("sig-sponsor-sol");
     expect(gate.precheck).toHaveBeenCalledWith(
-      expect.objectContaining({ pid: IDENTITY_ID, intentId: "payment-intent-1", version: 3, sourceAccountId: "chain-1" }),
+      expect.objectContaining({
+        pid: IDENTITY_ID,
+        intentId: "payment-intent-1",
+        version: 3,
+        claimId: "claim-1",
+        sourceAccountId: "chain-1",
+      }),
     );
-    expect(gate.claim).toHaveBeenCalledWith(
-      expect.objectContaining({ pid: IDENTITY_ID, intentId: "payment-intent-1", expectedVersion: 3 }),
-    );
+    // The claim is created ONLY via POST /v1/agent/payments/:id/dispatch.
+    expect(gate.claim).not.toHaveBeenCalled();
     expect(gate.recheck).toHaveBeenCalledWith(
       expect.objectContaining({ pid: IDENTITY_ID, intentId: "payment-intent-1", claimId: "claim-1" }),
     );
@@ -927,16 +937,25 @@ describe("SponsoredWithdrawService — agent payment funding binding", () => {
       expect.objectContaining({
         intentId: "payment-intent-1",
         claimId: "claim-1",
+        expectedVersion: 3,
         chainTxHash: "sig-sponsor-sol",
         signedOperationRef: "solana:sig-sponsor-sol",
       }),
     );
-    expect(gate.claim.mock.invocationCallOrder[0]).toBeLessThan(
-      adapterMock.sponsoredWithdrawSolV4.mock.invocationCallOrder[0],
-    );
     expect(gate.recheck.mock.invocationCallOrder[0]).toBeLessThan(
       adapterMock.sponsoredWithdrawSolV4.mock.invocationCallOrder[0],
     );
+  });
+
+  it("refuses a bound withdraw without a pre-signature claim (dispatch_required)", async () => {
+    const { service, gate } = setup();
+    const { agentPaymentClaimId: _omit, ...unclaimed } = agentDto;
+    const err = await service.withdraw(IDENTITY_ID, unclaimed).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ConflictException);
+    expect((err as ConflictException).getResponse()).toMatchObject({ reason: "dispatch_required" });
+    expect(gate.precheck).not.toHaveBeenCalled();
+    expect(gate.claim).not.toHaveBeenCalled();
+    expect(adapterMock.sponsoredWithdrawSolV4).not.toHaveBeenCalled();
   });
 
   it("refuses live revocation / kill switch / simulated provider before any broadcast", async () => {
@@ -959,9 +978,9 @@ describe("SponsoredWithdrawService — agent payment funding binding", () => {
     }
   });
 
-  it("does not broadcast when the claim fails or the pre-broadcast recheck fails", async () => {
+  it("does not broadcast when the claim validation fails or the pre-broadcast recheck fails", async () => {
     const { service, gate } = setup();
-    gate.claim.mockRejectedValueOnce(new AgentPaymentGateError("conflict", "already_dispatched", "Payment was already dispatched"));
+    gate.precheck.mockRejectedValueOnce(new AgentPaymentGateError("conflict", "already_dispatched", "Payment was already dispatched"));
     const replay = await service.withdraw(IDENTITY_ID, agentDto).catch((e: unknown) => e);
     expect(replay).toBeInstanceOf(ConflictException);
     expect((replay as ConflictException).getResponse()).toMatchObject({ reason: "already_dispatched" });
@@ -1036,7 +1055,7 @@ describe("SponsoredWithdrawService — agent payment funding binding", () => {
     expect(adapterMock.sponsoredWithdrawSolV4).not.toHaveBeenCalled();
   });
 
-  it("claims before the first-action composite broadcast too", async () => {
+  it("uses the pre-created claim for the first-action composite broadcast too", async () => {
     adapterMock.isActivated.mockResolvedValue(false);
     adapterMock.getNonce.mockResolvedValue(0n);
     const { service, gate } = setup();
@@ -1047,6 +1066,7 @@ describe("SponsoredWithdrawService — agent payment funding binding", () => {
       maxTotalFeeLamports: "1362000",
       agentPaymentIntentId: "payment-intent-1",
       agentPaymentVersion: 3,
+      agentPaymentClaimId: "claim-1",
       activation: {
         expiry: 1_000_300,
         feePolicyVersion: 2,
@@ -1057,13 +1077,13 @@ describe("SponsoredWithdrawService — agent payment funding binding", () => {
     };
     const res = await service.withdraw(IDENTITY_ID, firstAction);
     expect(res.signature).toBe("sig-first-action");
-    expect(gate.claim).toHaveBeenCalledWith(expect.objectContaining({ expectedVersion: 3 }));
+    expect(gate.claim).not.toHaveBeenCalled();
+    expect(gate.precheck).toHaveBeenCalledWith(
+      expect.objectContaining({ claimId: "claim-1", version: 3 }),
+    );
     expect(gate.recheck).toHaveBeenCalled();
     expect(gate.markBroadcast).toHaveBeenCalledWith(
-      expect.objectContaining({ chainTxHash: "sig-first-action", signedOperationRef: "solana:sig-first-action" }),
-    );
-    expect(gate.claim.mock.invocationCallOrder[0]).toBeLessThan(
-      adapterMock.sponsoredActivatePlusWithdrawSolV4.mock.invocationCallOrder[0],
+      expect.objectContaining({ expectedVersion: 3, chainTxHash: "sig-first-action", signedOperationRef: "solana:sig-first-action" }),
     );
     adapterMock.isActivated.mockResolvedValue(true);
     adapterMock.getNonce.mockResolvedValue(7n);

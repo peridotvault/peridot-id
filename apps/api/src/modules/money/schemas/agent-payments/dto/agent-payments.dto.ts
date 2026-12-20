@@ -1,4 +1,4 @@
-import { IsInt, IsOptional, IsString, Matches, MaxLength, Min } from "class-validator";
+import { IsIn, IsInt, IsOptional, IsString, Matches, MaxLength, Min } from "class-validator";
 
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 const DIGEST_RE = /^[0-9a-f]{64}$/;
@@ -33,6 +33,26 @@ export class DispatchAgentPaymentDto {
   expectedDigest!: string;
 }
 
+export class CheckAgentPaymentDispatchDto {
+  @IsString()
+  @Matches(/^[A-Za-z0-9._:-]{1,64}$/, { message: "claimId is invalid" })
+  claimId!: string;
+}
+
+export class AbandonAgentPaymentDispatchDto {
+  @IsString()
+  @Matches(/^[A-Za-z0-9._:-]{1,64}$/, { message: "claimId is invalid" })
+  claimId!: string;
+
+  @IsInt()
+  @Min(1)
+  expectedVersion!: number;
+
+  /** Only a proven pre-signature rejection; unknown outcomes stay reconciling. */
+  @IsIn(["signer_rejected"], { message: "reason is invalid" })
+  reason!: "signer_rejected";
+}
+
 export class RejectAgentPaymentDto {
   @IsInt()
   @Min(1)
@@ -51,4 +71,9 @@ export class SubmitAgentPaymentDto {
   @IsString()
   @Matches(CHAIN_TX_HASH_RE, { message: "chainTxHash is invalid" })
   chainTxHash!: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^[A-Za-z0-9._:-]{1,64}$/, { message: "claimId is invalid" })
+  claimId?: string;
 }

@@ -155,8 +155,10 @@ interface AgentWithdrawContext {
   version: number;
   plan: AgentPaymentFundingPlan;
   deadlineMs: number;
-  claimId?: string;
-  claimedVersion?: number;
+  /** Pre-signature dispatch claim created via /v1/agent/payments/:id/dispatch. */
+  claimId: string;
+  /** Intent version after the claim (the value expected by markBroadcast). */
+  claimedVersion: number;
 }
 
 @Injectable()
@@ -591,6 +593,7 @@ export class SponsoredWithdrawService {
       activation?: FirstActionAuth;
       agentPaymentIntentId?: string;
       agentPaymentVersion?: number;
+      agentPaymentClaimId?: string;
     },
     selection?: SolanaSelection,
     agent: AgentWithdrawContext | null = null,
@@ -759,8 +762,6 @@ export class SponsoredWithdrawService {
       throw new ConflictException("Total fee exceeds your authorized activation maximum — re-quote and try again");
     }
 
-    // H2: claim dispatch before any broadcast.
-    if (agent) await this.claimAgentWithdraw(pid, chainAccountId, selection, agent);
     const slotHash = this.intentHash("withdraw", dto.assertion.signature, [
       dto.asset,
       dto.to,
@@ -954,19 +955,28 @@ export class SponsoredWithdrawService {
       amount: string;
       agentPaymentIntentId?: string;
       agentPaymentVersion?: number;
+      agentPaymentClaimId?: string;
     },
   ): Promise<AgentWithdrawContext | null> {
     if (!dto.agentPaymentIntentId) return null;
+    if (!dto.agentPaymentClaimId) {
+      throw new ConflictException({
+        code: "conflict",
+        reason: "dispatch_required",
+        message: "Payment dispatch must be claimed before signing — nothing was signed or sent.",
+      });
+    }
     if (!Number.isInteger(dto.agentPaymentVersion) || (dto.agentPaymentVersion as number) < 1) {
       throw new BadRequestException("Payment version is required for bound funding");
     }
     const solChain = await this.chains.solanaChain(selection).catch(() => undefined);
-    let checked: { intent: { id: string }; plan: AgentPaymentFundingPlan; deadlineMs: number };
+    let checked: { intent: { id: string; version?: number }; plan: AgentPaymentFundingPlan; deadlineMs: number };
     try {
       checked = await this.agentPayments.precheck({
         pid,
         intentId: dto.agentPaymentIntentId,
         version: dto.agentPaymentVersion,
+        claimId: dto.agentPaymentClaimId,
         sourceAccountId: chainAccountId,
         ...(solChain ? { chain: `solana:${solChain.reference}` } : {}),
       });
@@ -1030,6 +1040,8 @@ export class SponsoredWithdrawService {
       version: dto.agentPaymentVersion as number,
       plan,
       deadlineMs: checked.deadlineMs,
+      claimId: dto.agentPaymentClaimId,
+      claimedVersion: checked.intent.version ?? (dto.agentPaymentVersion as number),
     };
   }
 
@@ -1053,31 +1065,6 @@ export class SponsoredWithdrawService {
     }
   }
 
-  private async claimAgentWithdraw(
-    pid: string,
-    chainAccountId: string,
-    selection: SolanaSelection | undefined,
-    agent: AgentWithdrawContext,
-  ): Promise<void> {
-    if (agent.claimId) return;
-    const solChain = await this.chains.solanaChain(selection).catch(() => undefined);
-    let claimed;
-    try {
-      claimed = await this.agentPayments.claim({
-        pid,
-        intentId: agent.intentId,
-        expectedVersion: agent.version,
-        expectedDigest: agent.plan.digest,
-        sourceAccountId: chainAccountId,
-        ...(solChain ? { chain: `solana:${solChain.reference}` } : {}),
-      });
-    } catch (err) {
-      throw toNestAgentPaymentError(err);
-    }
-    agent.claimId = claimed.claimId;
-    agent.claimedVersion = claimed.intent.version;
-  }
-
   private async recheckAgentWithdraw(pid: string, agent: AgentWithdrawContext | null): Promise<void> {
     if (!agent?.claimId) return;
     try {
@@ -1093,6 +1080,8 @@ export class SponsoredWithdrawService {
     signature: string,
   ): Promise<void> {
     if (!agent?.claimId || !agent.claimedVersion) return;
+    // H2.2: a failed attach is logged (never silently swallowed); the wallet
+    // receives the signature and durably retries POST /:id/submission.
     await this.agentPayments
       .markBroadcast({
         pid,
@@ -1104,7 +1093,9 @@ export class SponsoredWithdrawService {
         now: new Date(),
       })
       .catch((err) =>
-        this.logger.warn(`agent payment broadcast attach failed for ${signature}: ${(err as Error).message}`),
+        this.logger.error(
+          `agent payment broadcast attach failed for ${signature} (wallet must retry submission): ${(err as Error).message}`,
+        ),
       );
   }
 
@@ -1137,6 +1128,7 @@ export class SponsoredWithdrawService {
       activation?: FirstActionAuth;
       agentPaymentIntentId?: string;
       agentPaymentVersion?: number;
+      agentPaymentClaimId?: string;
     },
     selection?: SolanaSelection,
   ): Promise<SponsoredWithdrawResult> {
@@ -1297,8 +1289,6 @@ export class SponsoredWithdrawService {
     // H2: claim the (pid, nonce, chain) slot. Same-signed-intent retries return
     // the recorded signature with no new broadcast; different bytes under the
     // same nonce throw (conflicting submissions are forbidden).
-    // H2: claim dispatch before any broadcast.
-    if (agent) await this.claimAgentWithdraw(pid, chain.id, selection, agent);
     const slotHash = this.intentHash("withdraw", dto.assertion.signature, [
       dto.asset,
       dto.to,

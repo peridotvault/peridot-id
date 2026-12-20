@@ -14,6 +14,7 @@ import {
 import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
 import type {
   AgentPaymentDetailView,
+  CheckAgentPaymentDispatchResponse,
   ClaimAgentPaymentDispatchResponse,
   AgentPaymentErrorCode,
   AgentPaymentPage,
@@ -27,7 +28,9 @@ import { AuthenticatedUser, CurrentUser } from "../../../../shared/current-user.
 import { FirstPartySessionGuard } from "../../../../shared/first-party-session.guard";
 import { JwtAuthGuard } from "../../../../shared/jwt-auth.guard";
 import {
+  AbandonAgentPaymentDispatchDto,
   ApproveAgentPaymentDto,
+  CheckAgentPaymentDispatchDto,
   DispatchAgentPaymentDto,
   ListAgentPaymentsQueryDto,
   RejectAgentPaymentDto,
@@ -136,6 +139,44 @@ export class AgentPaymentsController {
     }
   }
 
+  /** Claim-bound live policy check immediately before any signer is invoked. */
+  @Post(":id/dispatch/check")
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
+  @UseGuards(JwtAuthGuard, FirstPartySessionGuard, CsrfOriginGuard)
+  async dispatchCheck(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("id", ParseUUIDPipe) id: string,
+    @Body() dto: CheckAgentPaymentDispatchDto,
+  ): Promise<CheckAgentPaymentDispatchResponse> {
+    try {
+      return await this.payments.checkInjectedDispatch(user.pid, id, { claimId: dto.claimId });
+    } catch (err) {
+      mapError(err);
+    }
+  }
+
+  /** Definitive pre-signature rejection after a dispatch claim (terminal failed). */
+  @Post(":id/abandon")
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @UseGuards(JwtAuthGuard, FirstPartySessionGuard, CsrfOriginGuard)
+  async abandon(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("id", ParseUUIDPipe) id: string,
+    @Body() dto: AbandonAgentPaymentDispatchDto,
+  ): Promise<AgentPaymentView> {
+    try {
+      return await this.payments.abandonInjectedDispatch(user.pid, id, {
+        claimId: dto.claimId,
+        expectedVersion: dto.expectedVersion,
+        reason: dto.reason,
+      });
+    } catch (err) {
+      mapError(err);
+    }
+  }
+
   @Post(":id/reject")
   @HttpCode(HttpStatus.OK)
   @Throttle({ default: { limit: 30, ttl: 60000 } })
@@ -166,6 +207,7 @@ export class AgentPaymentsController {
         expectedVersion: dto.expectedVersion,
         signedOperationRef: dto.signedOperationRef,
         chainTxHash: dto.chainTxHash,
+        ...(dto.claimId ? { claimId: dto.claimId } : {}),
       });
     } catch (err) {
       mapError(err);

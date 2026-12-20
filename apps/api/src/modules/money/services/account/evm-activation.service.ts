@@ -859,7 +859,14 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
   async quoteExecute(
     user: { pid: string },
     chainReference: string,
-    dto: { to: string; value: string; data: string; agentPaymentIntentId?: string; agentPaymentVersion?: number },
+    dto: {
+      to: string;
+      value: string;
+      data: string;
+      agentPaymentIntentId?: string;
+      agentPaymentVersion?: number;
+      agentPaymentClaimId?: string;
+    },
   ): Promise<EvmExecuteQuoteView> {
     const chain = await this.chainOrThrow(chainReference);
     const row = await this.ownedRow(user.pid, chain);
@@ -925,6 +932,7 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
       assertion: { id: string; r: string; s: string; authenticatorData: string; clientDataJSON: string };
       agentPaymentIntentId?: string;
       agentPaymentVersion?: number;
+      agentPaymentClaimId?: string;
       firstActionId?: string;
     },
   ): Promise<EvmExecuteResult> {
@@ -946,12 +954,17 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
             intentId: dto.agentPaymentIntentId as string,
             expectedVersion: dto.agentPaymentVersion as number,
             expectedDigest: binding.approvalDigest,
+            claimId: binding.claimId,
+            claimedVersion: binding.claimedVersion,
             sourceAccountId: row.id,
             chain: `eip155:${chainReference}`,
           }
         : undefined,
     );
     if (out.agentClaim) {
+      // H2.2: a failed attach is logged (never silently swallowed); the wallet
+      // receives the hash and durably retries POST /:id/submission with the
+      // post-claim version.
       await this.agentPayments
         .markBroadcast({
           pid: user.pid,
@@ -963,7 +976,9 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
           now: new Date(),
         })
         .catch((err) =>
-          this.logger.warn(`agent payment broadcast attach failed for ${out.hash}: ${(err as Error).message}`),
+          this.logger.error(
+            `agent payment broadcast attach failed for ${out.hash} (wallet must retry submission): ${(err as Error).message}`,
+          ),
         );
     }
     return {
@@ -979,7 +994,7 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
     pid: string,
     chainReference: string,
     sourceAccountId: string,
-    dto: { agentPaymentIntentId?: string; agentPaymentVersion?: number },
+    dto: { agentPaymentIntentId?: string; agentPaymentVersion?: number; agentPaymentClaimId?: string },
   ): Promise<void> {
     if (!dto.agentPaymentIntentId) return;
     try {
@@ -987,6 +1002,7 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
         pid,
         intentId: dto.agentPaymentIntentId,
         version: dto.agentPaymentVersion,
+        claimId: dto.agentPaymentClaimId,
         sourceAccountId,
         chain: `eip155:${chainReference}`,
       });
@@ -1069,8 +1085,10 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Server-side proof that the execute call is exactly the approved agent
-   * payment plan: owned intent, approved + unexpired, version match, smart
-   * account source, chain/asset/amount/deposit address and fee cap digest.
+   * payment plan: owned intent, ACTIVE pre-signature dispatch claim (claimed
+   * via /v1/agent/payments/:id/dispatch), current version, smart-account
+   * source, chain/asset/amount/deposit address, fee cap digest and deadlines.
+   * Never creates a claim: an unclaimed approved intent must be claimed first.
    */
   private async assertAgentPaymentBinding(
     pid: string,
@@ -1083,9 +1101,17 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
       deadline?: number;
       agentPaymentIntentId?: string;
       agentPaymentVersion?: number;
+      agentPaymentClaimId?: string;
     },
-  ): Promise<{ approvalDigest: string; deadlineMs: number } | null> {
+  ): Promise<{ approvalDigest: string; deadlineMs: number; claimId: string; claimedVersion: number } | null> {
     if (!dto.agentPaymentIntentId) return null;
+    if (!dto.agentPaymentClaimId) {
+      throw new ConflictException({
+        code: "conflict",
+        reason: "dispatch_required",
+        message: "Payment dispatch must be claimed before signing — nothing was signed or sent.",
+      });
+    }
     if (!Number.isInteger(dto.agentPaymentVersion) || (dto.agentPaymentVersion as number) < 1) {
       throw new UnprocessableEntityException("Payment version is required for bound funding");
     }
@@ -1093,18 +1119,25 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
       where: { id: dto.agentPaymentIntentId, pid },
     });
     if (!intent) throw new NotFoundException("Payment request not found");
-    if (intent.dispatchClaimId) {
+    if (!intent.dispatchClaimId) {
+      throw new ConflictException({
+        code: "conflict",
+        reason: "dispatch_required",
+        message: "Payment dispatch must be claimed before signing — nothing was signed or sent.",
+      });
+    }
+    if (intent.dispatchClaimId !== dto.agentPaymentClaimId) {
       throw new ConflictException({
         code: "conflict",
         reason: "already_dispatched",
         message: "Payment was already dispatched — check its status",
       });
     }
-    if (intent.status !== "approved") {
+    if (intent.status !== "submitting") {
       throw new ConflictException({
         code: "conflict",
         reason: `status_${intent.status}`,
-        message: "Payment is not approved for signing",
+        message: "Payment is not awaiting signature",
       });
     }
     if (intent.version !== dto.agentPaymentVersion) {
@@ -1193,7 +1226,12 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
         message: "Authorization deadline exceeds the payment deadline — re-quote and sign again",
       });
     }
-    return { approvalDigest: intent.approvalDigest, deadlineMs };
+    return {
+      approvalDigest: intent.approvalDigest,
+      deadlineMs,
+      claimId: intent.dispatchClaimId,
+      claimedVersion: intent.version,
+    };
   }
 
   /**
@@ -1223,6 +1261,8 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
       intentId: string;
       expectedVersion: number;
       expectedDigest: string;
+      claimId: string;
+      claimedVersion: number;
       sourceAccountId: string;
       chain: string;
     },
@@ -1339,31 +1379,20 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
     });
     let agentClaim: { intentId: string; claimId: string; version: number } | undefined;
     if (agentBinding) {
-      // H2: atomically claim dispatch right before broadcast (after fee checks).
-      let claimed;
-      try {
-        claimed = await this.agentPayments.claim({
-          pid: agentBinding.pid,
-          intentId: agentBinding.intentId,
-          expectedVersion: agentBinding.expectedVersion,
-          expectedDigest: agentBinding.expectedDigest,
-          sourceAccountId: agentBinding.sourceAccountId,
-          chain: agentBinding.chain,
-        });
-      } catch (err) {
-        throw toNestAgentPaymentError(err);
-      }
+      // H2.3: the claim was created by /v1/agent/payments/:id/dispatch BEFORE
+      // the passkey ceremony. Never create a second claim here; bind to the
+      // pre-existing claim and re-check live policy immediately before broadcast.
       agentClaim = {
         intentId: agentBinding.intentId,
-        claimId: claimed.claimId,
-        version: claimed.intent.version,
+        claimId: agentBinding.claimId,
+        version: agentBinding.claimedVersion,
       };
       // H3: re-check live revocation/narrowing/kill switch immediately before broadcast.
       try {
         await this.agentPayments.recheck({
           pid: agentBinding.pid,
           intentId: agentBinding.intentId,
-          claimId: claimed.claimId,
+          claimId: agentBinding.claimId,
         });
       } catch (err) {
         throw toNestAgentPaymentError(err);

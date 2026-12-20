@@ -36,6 +36,8 @@ export interface GatePrecheckInput {
   digest?: string;
   sourceAccountId?: string;
   chain?: string;
+  /** When set, validates a CLAIMED intent (submitting + matching claim) instead of an approved one. */
+  claimId?: string;
 }
 
 export interface GateClaimInput extends GatePrecheckInput {
@@ -106,13 +108,22 @@ export class AgentPaymentDispatchGate {
       mockExecutionEnabled: this.mockExecutionEnabled(),
       providerSimulated: provider.simulated,
       providerCaps: provider.caps,
-      expected: {
-        mode: "precheck",
-        version: input.version,
-        digest: input.digest,
-        sourceAccountId: input.sourceAccountId,
-        chain: input.chain,
-      },
+      expected: input.claimId
+        ? {
+            mode: "recheck",
+            claimId: input.claimId,
+            version: input.version,
+            digest: input.digest,
+            sourceAccountId: input.sourceAccountId,
+            chain: input.chain,
+          }
+        : {
+            mode: "precheck",
+            version: input.version,
+            digest: input.digest,
+            sourceAccountId: input.sourceAccountId,
+            chain: input.chain,
+          },
     });
     if (!evaluation.ok) throw evaluation.error;
     return {
@@ -173,6 +184,36 @@ export class AgentPaymentDispatchGate {
       plan: evaluation.plan as AgentPaymentFundingPlan,
       deadlineMs: evaluation.deadlineMs as number,
     };
+  }
+
+  /**
+   * Claim-bound live validation without any state change (H3 `POST /dispatch/check`).
+   * Runs the full dispatch policy immediately before a signer is invoked.
+   */
+  async checkClaim(input: {
+    pid: string;
+    intentId: string;
+    claimId: string;
+    now?: Date;
+  }): Promise<{ intent: AgentPaymentIntentRow; plan: AgentPaymentFundingPlan; deadlineMs: number }> {
+    return this.recheck(input);
+  }
+
+  /** H2.4: close a claimed attempt only for a proven pre-signature rejection. */
+  async abandon(input: {
+    pid: string;
+    intentId: string;
+    claimId: string;
+    expectedVersion: number;
+    now?: Date;
+  }): Promise<{ intent: AgentPaymentIntentRow; attempt: AgentPaymentAttemptRow | null } | null> {
+    return this.repo.abandonDispatchClaim({
+      id: input.intentId,
+      pid: input.pid,
+      dispatchClaimId: input.claimId,
+      expectedVersion: input.expectedVersion,
+      now: input.now ?? new Date(),
+    });
   }
 
   async markBroadcast(input: {
