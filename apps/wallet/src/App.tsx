@@ -3,6 +3,7 @@ import { StyleSheet, flatten } from "./shared/styles/stylesheet";
 import { Peridot, BrowserPasskeySigner } from "@peridotvault/pid-sdk-js";
 import { readPopupParams } from "@peridotvault/pid-sdk-js";
 import { API_BASE_URL, BOOT_NETWORK_MODE } from "./shared/app/config";
+import { clearAgentPaymentLink, resolveAgentPaymentLink } from "./shared/app/agentPaymentResume";
 import { historyStore } from "./shared/data/historyStore";
 import { forgetApiCache, peekCached, writeCached } from "./shared/data/apiCache";
 import { AppContext } from "./shared/app/AppContext";
@@ -29,7 +30,17 @@ import { useWideLayout } from "./shared/hooks/useWideLayout";
 import type { FiatItem, FiatLedgerItem } from "./shared/data/fiat";
 import { coinSlug, type Coin, type InsightSnapshot } from "./feat/chain/utils/coins";
 import { pages } from "./pages/route";
-import { coinHistoryPath, coinPath, coinRouteOf, isTopLevelScreen, isTabRootScreen, pathOf, screenOf } from "./shared/app/routes";
+import {
+  agentPaymentPath,
+  agentPaymentRouteOf,
+  coinHistoryPath,
+  coinPath,
+  coinRouteOf,
+  isTopLevelScreen,
+  isTabRootScreen,
+  pathOf,
+  screenOf,
+} from "./shared/app/routes";
 import { installInteractionSounds, installSoundUnlock, play, stopAllSounds } from "./shared/sfx/player";
 import { dispatchRevalidate } from "./shared/hooks/useRevalidate";
 
@@ -64,6 +75,8 @@ const {
   connected: ConnectedAccounts,
   "app-connections": AppConnections,
   "ai-assistants": AiAssistants,
+  "agent-payments": AgentPayments,
+  "agent-payment": AgentPaymentReview,
   embed: EmbedConnect,
 } = pages;
 
@@ -183,6 +196,13 @@ export default function App() {
   // (?popup=, ?redirect_uri=, ?pid_code=) that must survive untouched.
   const urlOwned = !popupRequest && !embedParams && !loginContext;
   const [deepLink] = useState(() => (urlOwned ? screenOf(window.location.pathname) : null));
+  // Agent payment review links survive login across every method: the live
+  // pathname for same-page methods, the same-tab pending link after a full
+  // OAuth redirect (validated path, same network mode).
+  const [agentRoute] = useState(() =>
+    urlOwned ? resolveAgentPaymentLink(window.location.pathname, BOOT_NETWORK_MODE) : null,
+  );
+  const [agentPaymentId, setAgentPaymentId] = useState<string | null>(() => agentRoute?.id ?? null);
   // A shared /token/<slug> or /token/<slug>/history link: the coin needs Home's
   // loaded balances, so the slug waits here until Home reports that coin exists.
   const initialCoinRoute = useRef(urlOwned ? coinRouteOf(window.location.pathname) : null).current;
@@ -208,7 +228,22 @@ export default function App() {
   }, []);
   const deepApplied = useRef(false);
   useEffect(() => {
-    if (deepApplied.current || !deepLink || !session.authed) return;
+    if (deepApplied.current || !session.authed) return;
+    if (agentRoute) {
+      // Wait for post-auth routing to land on Home (it runs async after authed);
+      // burning the guard earlier would drop the payment link.
+      if (screen !== "home") {
+        if (screen === agentRoute.screen) deepApplied.current = true;
+        return;
+      }
+      deepApplied.current = true;
+      setAgentPaymentId(agentRoute.id);
+      setScreen("home");
+      setStack([agentRoute.screen]);
+      clearAgentPaymentLink();
+      return;
+    }
+    if (!deepLink) return;
     // Wait for post-auth routing to land on Home (it runs async after authed);
     // burning the guard on the login screen would drop every deep link.
     if (screen !== "home") {
@@ -228,13 +263,18 @@ export default function App() {
     // or refresh opens that overlay on the tab it belongs to.
     setScreen(baseTabOf(deepLink));
     setStack([deepLink]);
-  }, [deepLink, insightSnapshot, session.authed, screen]);
+  }, [agentRoute, deepLink, insightSnapshot, session.authed, screen]);
   useEffect(() => {
     if (!urlOwned || session.bootstrapping) return;
     if (!session.authed) {
       // Signed out: a deep link has nothing to show — except a consent link,
-      // whose `?request=` is the pending authorization and must survive login.
-      if (window.location.pathname !== "/" && window.location.pathname !== "/consent") {
+      // whose `?request=` is the pending authorization, and an agent payment
+      // link, whose path resumes after login under the same tab.
+      if (
+        window.location.pathname !== "/" &&
+        window.location.pathname !== "/consent" &&
+        agentPaymentRouteOf(window.location.pathname) === null
+      ) {
         window.history.replaceState({}, "", "/");
       }
       return;
@@ -243,6 +283,15 @@ export default function App() {
   useEffect(() => {
     if (!urlOwned) return;
     const onPop = () => {
+      const agentRoute = agentPaymentRouteOf(window.location.pathname);
+      if (agentRoute) {
+        deepApplied.current = true;
+        setPendingCoinSlug(null);
+        setAgentPaymentId(agentRoute.id);
+        setScreen("home");
+        setStack([agentRoute.screen]);
+        return;
+      }
       const coinRoute = coinRouteOf(window.location.pathname);
       if (coinRoute) {
         setPendingCoinSlug(coinRoute.slug);
@@ -324,13 +373,16 @@ export default function App() {
     const top = stack[stack.length - 1];
     const isCoin = top === "coin-detail" && coin !== null;
     const isCoinHistory = top === "coin-history" && coin !== null;
+    const isAgentReview = top === "agent-payment" && agentPaymentId !== null;
     const path = isCoin
       ? coinPath(coinSlug(coin.key))
       : isCoinHistory
         ? coinHistoryPath(coinSlug(coin.key))
-        : top
-          ? pathOf(top)
-          : pathOf(screen);
+        : isAgentReview
+          ? agentPaymentPath(agentPaymentId)
+          : top
+            ? pathOf(top)
+            : pathOf(screen);
     const ownEntry = path !== pathOf(screen);
     // A shared /token/<slug> link is still loading its balances: keep the
     // address until Home opens the coin (or the user leaves the tab).
@@ -353,10 +405,17 @@ export default function App() {
       screen === "home" &&
       window.location.pathname === pathOf(deepLink);
     if (pendingDeepLink) return;
+    // A cold or resumed agent payment link keeps its exact address until the
+    // overlay opens with its request id.
+    const pendingAgentLink =
+      agentRoute !== null &&
+      !deepApplied.current &&
+      window.location.pathname === (agentRoute.id ? agentPaymentPath(agentRoute.id) : pathOf("agent-payments"));
+    if (pendingAgentLink) return;
     if (window.location.pathname === path) return;
     if (ownEntry) window.history.pushState({ screen }, "", path);
     else window.history.replaceState({ screen }, "", path);
-  }, [coin, pendingCoinScreen, pendingCoinSlug, screen, session.authed, session.bootstrapping, stack, urlOwned]);
+  }, [agentPaymentId, agentRoute, coin, pendingCoinScreen, pendingCoinSlug, screen, session.authed, session.bootstrapping, stack, urlOwned]);
 
   // Persistent shell chrome (top bar + tab bar/sidebar) mounts on tab roots
   // only — pushes render chromeless, as before.
@@ -469,6 +528,25 @@ export default function App() {
         return <AppConnections onDone={pop} />;
       case "ai-assistants":
         return <AiAssistants onDone={pop} />;
+      case "agent-payments":
+        return (
+          <AgentPayments
+            onDone={pop}
+            onOpenReview={(id) => {
+              setAgentPaymentId(id);
+              push("agent-payment");
+            }}
+          />
+        );
+      case "agent-payment":
+        return (
+          <AgentPaymentReview
+            key={agentPaymentId ?? "none"}
+            id={agentPaymentId}
+            onDone={pop}
+            onOpenInbox={() => push("agent-payments")}
+          />
+        );
       case "coin-detail":
         // Same rule as every detail push: a missing payload never strands a
         // bare overlay — fallback with a working Close that pops the stack.
@@ -517,6 +595,7 @@ export default function App() {
       stopAllSounds();
       play("signed-out");
       session.setAuthed(false);
+      setAgentPaymentId(null);
       setScreen("login");
     }
   }, [peridot, session]);
@@ -528,6 +607,7 @@ export default function App() {
   // identity's cached profile.
   const switchDone = useCallback(() => {
     setStack([]);
+    setAgentPaymentId(null);
     setVisitedTabs(new Set());
     setEpoch((n) => n + 1);
     forgetApiCache();

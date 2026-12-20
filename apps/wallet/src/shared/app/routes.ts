@@ -34,6 +34,8 @@ const PATH: Record<Screen, string> = {
   connected: "/connected",
   "app-connections": "/apps",
   "ai-assistants": "/ai-assistants",
+  "agent-payments": "/agent/payments",
+  "agent-payment": "/agent/payments",
 };
 
 // Reverse map written out (several screens share a path, so Object.entries
@@ -64,6 +66,7 @@ const SCREEN_BY_PATH: Record<string, Screen> = {
   "/connected": "connected",
   "/apps": "app-connections",
   "/ai-assistants": "ai-assistants",
+  "/agent/payments": "agent-payments",
 };
 
 // Coin detail carries the coin's slug in the address (/token/ethereum), so the
@@ -113,8 +116,37 @@ export function pathOf(screen: Screen): string {
   return PATH[screen];
 }
 
+// Agent payment review links carry an opaque request id: /agent/payments/<id>.
+// Only ids matching this shape are accepted — an arbitrary URL never rides in.
+const AGENT_PAYMENTS_PATH = "/agent/payments";
+const AGENT_PAYMENT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+export interface AgentPaymentRoute {
+  screen: "agent-payments" | "agent-payment";
+  id: string | null;
+}
+
+/** Agent payment inbox or review route for a pathname, or null. */
+export function agentPaymentRouteOf(pathname: string): AgentPaymentRoute | null {
+  const clean = pathname.replace(/\/+$/, "") || "/";
+  if (clean === AGENT_PAYMENTS_PATH) return { screen: "agent-payments", id: null };
+  if (!clean.startsWith(`${AGENT_PAYMENTS_PATH}/`)) return null;
+  const raw = clean.slice(AGENT_PAYMENTS_PATH.length + 1);
+  if (!AGENT_PAYMENT_ID_RE.test(raw)) return null;
+  return { screen: "agent-payment", id: raw };
+}
+
+/** Address of the payment inbox, or of one payment's review screen. */
+export function agentPaymentPath(id?: string | null): string {
+  if (!id) return AGENT_PAYMENTS_PATH;
+  if (!AGENT_PAYMENT_ID_RE.test(id)) return AGENT_PAYMENTS_PATH;
+  return `${AGENT_PAYMENTS_PATH}/${id}`;
+}
+
 /** Screen for a path, or null when the address belongs to nobody. */
 export function screenOf(pathname: string): Screen | null {
+  const agent = agentPaymentRouteOf(pathname);
+  if (agent) return agent.screen;
   return SCREEN_BY_PATH[pathname.replace(/\/+$/, "") || "/"] ?? null;
 }
 

@@ -1,0 +1,884 @@
+// Agent payments wallet side: routes, login-resume helper, review view model,
+// approve/reject/submission state rules and API error mapping.
+// Run: node --test "test/*.test.mjs" from apps/wallet.
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { FeeApprovalDeniedError } from "@peridotvault/pid-sdk-js";
+import {
+  agentPaymentPath,
+  agentPaymentRouteOf,
+  isTopLevelScreen,
+  pathOf,
+  screenOf,
+} from "../src/shared/app/routes.ts";
+import {
+  clearAgentPaymentLink,
+  isAgentPaymentPath,
+  resolveAgentPaymentLink,
+} from "../src/shared/app/agentPaymentResume.ts";
+import {
+  AgentPaymentsApiError,
+  approveAgentPayment,
+  listAgentPayments,
+  rejectAgentPayment,
+  submitAgentPayment,
+  getAgentPayment,
+  toAgentPaymentFailure,
+} from "../src/feat/agent/utils/agentPaymentsApi.ts";
+import {
+  agentPaymentErrorMessage,
+  buildApproveRequest,
+  buildRejectRequest,
+  canApprove,
+  canReject,
+  classifySource,
+  describeAsset,
+  formatAssetAmount,
+  inboxOrder,
+  isAgentPaymentExpired,
+  isTrackingStatus,
+  prepareSigning,
+  privacyModeInfo,
+  purposeSummary,
+  receiptDisplay,
+  reviewAssets,
+  shouldFetchReceipt,
+  shouldRefetchPayment,
+  signatureResultFromError,
+  signingPlanFor,
+  signingSupport,
+  statusLabel,
+  submissionFromSignature,
+  validateSigningPlan,
+} from "../src/feat/agent/utils/agentPaymentsModel.ts";
+
+const DIGEST = "a".repeat(64);
+const NOW = Date.parse("2026-12-20T12:00:00Z");
+const FUTURE = "2026-12-20T12:10:00Z";
+
+const CHAINS = [
+  {
+    id: "c-bsc",
+    namespace: "eip155",
+    reference: "56",
+    name: "BNB Smart Chain",
+    nativeSymbol: "BNB",
+    decimals: 18,
+    rpcUrls: ["https://bsc.example"],
+    explorerUrl: null,
+    logoUrl: null,
+    isTestnet: false,
+    isActive: true,
+    createdAt: "",
+    updatedAt: "",
+  },
+  {
+    id: "c-base",
+    namespace: "eip155",
+    reference: "8453",
+    name: "Base",
+    nativeSymbol: "ETH",
+    decimals: 18,
+    rpcUrls: ["https://base.example"],
+    explorerUrl: null,
+    logoUrl: null,
+    isTestnet: false,
+    isActive: true,
+    createdAt: "",
+    updatedAt: "",
+  },
+  {
+    id: "c-sol",
+    namespace: "solana",
+    reference: "mainnet-beta",
+    name: "Solana",
+    nativeSymbol: "SOL",
+    decimals: 9,
+    rpcUrls: ["https://sol.example"],
+    explorerUrl: null,
+    logoUrl: null,
+    isTestnet: false,
+    isActive: true,
+    createdAt: "",
+    updatedAt: "",
+  },
+];
+
+const TOKENS = [
+  {
+    id: "t-usdt",
+    chainNamespace: "eip155",
+    chainReference: "56",
+    mint: "0x55d398326f99059ff775485246999027b3197955",
+    symbol: "USDT",
+    name: "Tether USD",
+    decimals: 18,
+    logoUrl: null,
+    isVisible: true,
+    isPinned: true,
+    sortOrder: 0,
+    createdAt: "",
+    updatedAt: "",
+  },
+  {
+    id: "t-usdc",
+    chainNamespace: "eip155",
+    chainReference: "8453",
+    mint: "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+    symbol: "USDC",
+    name: "USD Coin",
+    decimals: 6,
+    logoUrl: null,
+    isVisible: true,
+    isPinned: true,
+    sortOrder: 0,
+    createdAt: "",
+    updatedAt: "",
+  },
+];
+
+const META = { chains: CHAINS, tokens: TOKENS };
+const USDT = "eip155:56/erc20:0x55d398326f99059ff775485246999027b3197955";
+const USDC = "eip155:8453/erc20:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
+const RECIPIENT = "0x1111111111111111111111111111111111111111";
+const DEPOSIT = "0x2222222222222222222222222222222222222222";
+const REFUND = "0x3333333333333333333333333333333333333333";
+const SOURCE = "0x4444444444444444444444444444444444444444";
+const SOL_RECIPIENT = "11111111111111111111111111111113";
+
+function makeView(overrides = {}) {
+  const { quote: quoteOverrides, ...rest } = overrides;
+  const quote = {
+    provider: "mock",
+    providerVersion: "1.0.0",
+    providerQuoteId: "q-1",
+    providerRef: "mockq_1",
+    quoteVersion: "1",
+    sourceChain: "eip155:56",
+    sourceAsset: USDT,
+    sourceAmount: "1000000000000000000",
+    destinationChain: "eip155:8453",
+    destinationAsset: USDC,
+    destinationAmount: "2500000",
+    destinationMinAmount: "2000000",
+    feeAsset: USDT,
+    feeAmount: "2500000000000000",
+    maxFeeAmount: "5000000000000000",
+    depositAddress: DEPOSIT,
+    refundAddress: REFUND,
+    privacyMode: "basic",
+    quoteExpiresAt: FUTURE,
+    ...(quoteOverrides ?? {}),
+  };
+  const base = {
+    id: "pay_abc123",
+    status: "pending_approval",
+    version: 3,
+    provider: "mock",
+    providerVersion: "1.0.0",
+    privacyMode: "basic",
+    expiresAt: FUTURE,
+    createdAt: "2026-12-20T11:55:00Z",
+    updatedAt: "2026-12-20T11:55:00Z",
+    approvalUrl: "https://peridot.id/agent/payments/pay_abc123",
+    source: { ref: "acct_1", chain: "eip155:56", asset: USDT, address: SOURCE },
+    destination: { chain: "eip155:8453", asset: USDC, recipient: RECIPIENT },
+    amounts: {
+      amountMode: "exact_out",
+      sourceAmount: quote.sourceAmount,
+      destinationAmount: quote.destinationAmount,
+      destinationMinAmount: quote.destinationMinAmount,
+      feeAsset: quote.feeAsset,
+      feeAmount: quote.feeAmount,
+      maxFeeAmount: quote.maxFeeAmount,
+    },
+    purpose: "Pay for the shared design subscription",
+    clientId: "pidapp_assistant",
+    grantId: "grant_1",
+    environment: "production",
+    resource: "https://api.peridot.id/mcp",
+    idempotencyKey: "idem-key-123456",
+    quote,
+    approvalDigest: DIGEST,
+    fundingPlan: null,
+    depositAddress: DEPOSIT,
+    refundAddress: REFUND,
+    quoteExpiresAt: FUTURE,
+    approvedAt: null,
+    rejectedAt: null,
+    cancelledAt: null,
+    completedAt: null,
+    refundedAt: null,
+    failedAt: null,
+    signedOperationRef: null,
+    chainTxHash: null,
+    reconciliationRequired: false,
+    attempts: [],
+    events: [],
+  };
+  return { ...base, ...rest, quote, amounts: {
+    amountMode: "exact_out",
+    sourceAmount: quote.sourceAmount,
+    destinationAmount: quote.destinationAmount,
+    destinationMinAmount: quote.destinationMinAmount,
+    feeAsset: quote.feeAsset,
+    feeAmount: quote.feeAmount,
+    maxFeeAmount: quote.maxFeeAmount,
+  } };
+}
+
+function makePlan(view, overrides = {}) {
+  const q = view.quote;
+  return {
+    intentId: view.id,
+    digest: view.approvalDigest,
+    provider: q.provider,
+    providerVersion: q.providerVersion,
+    sourceChain: q.sourceChain,
+    sourceAsset: q.sourceAsset,
+    sourceAmount: q.sourceAmount,
+    destinationChain: q.destinationChain,
+    destinationAsset: q.destinationAsset,
+    destinationAmount: q.destinationAmount,
+    destinationMinAmount: q.destinationMinAmount,
+    feeAsset: q.feeAsset,
+    feeAmount: q.feeAmount,
+    maxFeeAmount: q.maxFeeAmount,
+    depositAddress: DEPOSIT,
+    refundAddress: REFUND,
+    recipient: RECIPIENT,
+    privacyMode: q.privacyMode,
+    expiresAt: FUTURE,
+    version: view.version,
+    ...overrides,
+  };
+}
+
+function approvedView(overrides = {}) {
+  const base = makeView(overrides);
+  const plan = {
+    intentId: base.id,
+    digest: base.approvalDigest,
+    provider: base.quote.provider,
+    providerVersion: base.quote.providerVersion,
+    sourceChain: base.quote.sourceChain,
+    sourceAsset: base.quote.sourceAsset,
+    sourceAmount: base.quote.sourceAmount,
+    destinationChain: base.quote.destinationChain,
+    destinationAsset: base.quote.destinationAsset,
+    destinationAmount: base.quote.destinationAmount,
+    destinationMinAmount: base.quote.destinationMinAmount,
+    feeAsset: base.quote.feeAsset,
+    feeAmount: base.quote.feeAmount,
+    maxFeeAmount: base.quote.maxFeeAmount,
+    depositAddress: DEPOSIT,
+    refundAddress: REFUND,
+    recipient: RECIPIENT,
+    privacyMode: base.quote.privacyMode,
+    expiresAt: FUTURE,
+  };
+  const fundingPlan = Object.prototype.hasOwnProperty.call(overrides, "fundingPlan") ? overrides.fundingPlan : plan;
+  return { ...base, status: "approved", version: base.version + 1, approvedAt: "2026-12-20T11:58:00Z", fundingPlan };
+}
+
+function fakeTransport(responses) {
+  const calls = [];
+  const resolve = (method, path, body) => {
+    const key = `${method} ${path.replace(/\?.*$/, "")}`;
+    const handler = responses[key] ?? responses[path] ?? responses[method];
+    if (!handler) throw new Error(`unexpected ${method} ${path}`);
+    calls.push({ method, path, body });
+    return Promise.resolve(typeof handler === "function" ? handler(body, path) : handler);
+  };
+  return {
+    calls,
+    get: (path) => resolve("GET", path),
+    post: (path, body) => resolve("POST", path, body),
+  };
+}
+
+describe("agent payment routes", () => {
+  it("parses the inbox and review deep links", () => {
+    assert.deepEqual(agentPaymentRouteOf("/agent/payments"), { screen: "agent-payments", id: null });
+    assert.deepEqual(agentPaymentRouteOf("/agent/payments/"), { screen: "agent-payments", id: null });
+    assert.deepEqual(agentPaymentRouteOf("/agent/payments/pay_abc-123"), { screen: "agent-payment", id: "pay_abc-123" });
+    assert.deepEqual(agentPaymentRouteOf("/agent/payments/550e8400-e29b-41d4-a716-446655440000/"), {
+      screen: "agent-payment",
+      id: "550e8400-e29b-41d4-a716-446655440000",
+    });
+  });
+
+  it("rejects arbitrary or malformed paths", () => {
+    assert.equal(agentPaymentRouteOf("/agent/payments/a/b"), null);
+    assert.equal(agentPaymentRouteOf("/agent/payments/..%2F..%2Fsettings"), null);
+    assert.equal(agentPaymentRouteOf("/agent/payments/%3Cscript%3E"), null);
+    assert.equal(agentPaymentRouteOf("/agent/payment"), null);
+    assert.equal(agentPaymentRouteOf("/send"), null);
+    assert.equal(agentPaymentRouteOf("/agent/payments/x?redirect=https://evil.example"), null, "query strings never parse as ids");
+  });
+
+  it("registers both screens in the wallet registry", () => {
+    assert.equal(pathOf("agent-payments"), "/agent/payments");
+    assert.equal(agentPaymentPath("pay_abc123"), "/agent/payments/pay_abc123");
+    assert.equal(agentPaymentPath(null), "/agent/payments");
+    assert.equal(agentPaymentPath("../evil"), "/agent/payments");
+    assert.equal(screenOf("/agent/payments"), "agent-payments");
+    assert.equal(screenOf("/agent/payments/pay_abc123"), "agent-payment");
+    assert.equal(screenOf("/agent/payments/"), "agent-payments");
+    assert.equal(isTopLevelScreen("agent-payments"), false);
+    assert.equal(isTopLevelScreen("agent-payment"), false);
+  });
+});
+
+describe("agent payment deep-link login resume", () => {
+  function memoryStorage() {
+    const map = new Map();
+    return {
+      map,
+      getItem: (k) => (map.has(k) ? map.get(k) : null),
+      setItem: (k, v) => map.set(k, String(v)),
+      removeItem: (k) => map.delete(k),
+    };
+  }
+
+  it("keeps the review path across a full-page OAuth round-trip", () => {
+    const storage = memoryStorage();
+    const first = resolveAgentPaymentLink("/agent/payments/pay_abc123", "mainnet", storage);
+    assert.deepEqual(first, { screen: "agent-payment", id: "pay_abc123" });
+    // Google returns to the bare origin; the same-tab pending link resumes.
+    const resumed = resolveAgentPaymentLink("/", "mainnet", storage);
+    assert.deepEqual(resumed, { screen: "agent-payment", id: "pay_abc123" });
+  });
+
+  it("resumes the inbox link too and lets a live path win over a stale pending link", () => {
+    const storage = memoryStorage();
+    resolveAgentPaymentLink("/agent/payments", "mainnet", storage);
+    assert.deepEqual(resolveAgentPaymentLink("/", "mainnet", storage), { screen: "agent-payments", id: null });
+    resolveAgentPaymentLink("/agent/payments/pay_one", "mainnet", storage);
+    assert.deepEqual(resolveAgentPaymentLink("/agent/payments/pay_two", "mainnet", storage), {
+      screen: "agent-payment",
+      id: "pay_two",
+    });
+  });
+
+  it("never resumes across environments or from a stored arbitrary URL", () => {
+    const storage = memoryStorage();
+    resolveAgentPaymentLink("/agent/payments/pay_abc123", "mainnet", storage);
+    assert.equal(resolveAgentPaymentLink("/", "testnet", storage), null, "testnet boot must not resume a mainnet link");
+
+    storage.setItem("pid_pending_agent_payment", JSON.stringify({ path: "https://evil.example/agent/payments/pay_x", mode: "mainnet" }));
+    assert.equal(resolveAgentPaymentLink("/", "mainnet", storage), null);
+    assert.equal(storage.getItem("pid_pending_agent_payment"), null, "invalid pending link is dropped");
+
+    storage.setItem("pid_pending_agent_payment", JSON.stringify({ path: "/agent/payments/pay_x?next=https://evil.example", mode: "mainnet" }));
+    assert.equal(resolveAgentPaymentLink("/", "mainnet", storage), null);
+  });
+
+  it("clears the pending link once applied", () => {
+    const storage = memoryStorage();
+    resolveAgentPaymentLink("/agent/payments/pay_abc123", "mainnet", storage);
+    clearAgentPaymentLink(storage);
+    assert.equal(resolveAgentPaymentLink("/", "mainnet", storage), null);
+  });
+
+  it("recognises agent payment paths and wires resume in the shell", () => {
+    assert.equal(isAgentPaymentPath("/agent/payments/pay_abc123"), true);
+    assert.equal(isAgentPaymentPath("/send"), false);
+    const app = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
+    assert.match(app, /resolveAgentPaymentLink/);
+    assert.match(app, /clearAgentPaymentLink/);
+    assert.match(app, /agentPaymentPath\(agentPaymentId\)/);
+    assert.match(app, /agentPaymentRouteOf\(window\.location\.pathname\) === null/);
+    // Every login method funnels into onLoggedIn -> routeAfterAuth -> home,
+    // where the agentRoute effect opens the same review link.
+    const login = readFileSync(new URL("../src/pages/auth/Login.tsx", import.meta.url), "utf8");
+    assert.match(login, /useSignInMethods/);
+    assert.match(login, /useEmailSignIn/);
+    assert.match(login, /usePidClaim/);
+    const signIn = readFileSync(new URL("../src/feat/auth/hooks/useSignInMethods.ts", import.meta.url), "utf8");
+    assert.match(signIn, /onLoggedIn\(\)/);
+    const bootstrap = readFileSync(new URL("../src/shared/hooks/useSessionBootstrap.ts", import.meta.url), "utf8");
+    assert.match(bootstrap, /landingScreen\(\{ authInNewTab: false/);
+  });
+});
+
+describe("review view model", () => {
+  it("distinguishes provider deposit address from recipient and formats base units with real decimals", () => {
+    const view = makeView();
+    const assets = reviewAssets(view, META);
+    assert.equal(assets.source.symbol, "USDT");
+    assert.equal(assets.source.decimals, 18);
+    assert.equal(assets.destination.symbol, "USDC");
+    assert.equal(assets.destination.decimals, 6);
+    assert.equal(formatAssetAmount(view.quote.sourceAmount, assets.source), "1 USDT");
+    assert.equal(formatAssetAmount(view.quote.destinationAmount, assets.destination), "2.5 USDC");
+    assert.equal(formatAssetAmount(view.quote.destinationMinAmount, assets.destination), "2 USDC");
+    assert.equal(formatAssetAmount(view.quote.feeAmount, assets.fee), "0.0025 USDT");
+    assert.notEqual(view.depositAddress, view.destination.recipient);
+    const source = readFileSync(new URL("../src/pages/agent/AgentPaymentReview.tsx", import.meta.url), "utf8");
+    assert.match(source, /Provider deposit address — not the recipient/);
+    assert.match(source, /Recipient \(payee\)/);
+    assert.match(source, /requested purpose/i);
+  });
+
+  it("never assumes 18 decimals when the token registry has no row", () => {
+    const unknown = describeAsset("eip155:56/erc20:0x9999999999999999999999999999999999999999", { chains: CHAINS, tokens: [] });
+    assert.equal(unknown.decimals, null);
+    const formatted = formatAssetAmount("1000000000000000000", unknown);
+    assert.match(formatted, /base units/);
+    assert.equal(formatted.includes("1 "), false, "must not print a guessed 18-decimal value");
+    assert.equal(formatAssetAmount("123456789012345678901234", unknown).startsWith("123456789012345678901234"), true);
+  });
+
+  it("resolves native assets from the chain registry and labels chains", () => {
+    const bnb = describeAsset("eip155:56/slip44:60", META);
+    assert.equal(bnb.native, true);
+    assert.equal(bnb.symbol, "BNB");
+    assert.equal(bnb.decimals, 18);
+    assert.equal(bnb.chainLabel, "BNB Smart Chain");
+    const sol = describeAsset("solana:mainnet-beta/SOL", META);
+    assert.equal(sol.native, true);
+    assert.equal(sol.symbol, "SOL");
+    assert.equal(sol.decimals, 9);
+    assert.equal(formatAssetAmount("1000000000", sol), "1 SOL");
+  });
+
+  it("keeps privacy wording within provider limits", () => {
+    for (const mode of ["public", "basic", "advanced"]) {
+      const info = privacyModeInfo(mode);
+      assert.ok(info.label.length > 0);
+      assert.equal(/unlinkab|fully private|\banonymous\b/i.test(info.detail), false, `${mode} wording must not promise anonymity`);
+    }
+    assert.match(privacyModeInfo("basic").detail, /remain visible/i);
+  });
+
+  it("summarises and orders inbox rows with pending first", () => {
+    const rows = [
+      { id: "a", status: "completed", createdAt: "2026-12-20T10:00:00Z", purpose: "x" },
+      { id: "b", status: "pending_approval", createdAt: "2026-12-20T09:00:00Z", purpose: "y" },
+      { id: "c", status: "pending_approval", createdAt: "2026-12-20T09:30:00Z", purpose: "z" },
+      { id: "d", status: "rejected", createdAt: "2026-12-20T11:00:00Z", purpose: "w" },
+    ];
+    assert.deepEqual(inboxOrder(rows).map((r) => r.id), ["c", "b", "d", "a"]);
+    assert.equal(purposeSummary("  line one\nline two  "), "line one line two");
+    assert.equal(purposeSummary("a".repeat(200)).length <= 120, true);
+    assert.equal(purposeSummary("a".repeat(200)).endsWith("…"), true);
+  });
+});
+
+describe("approve, reject and signing rules", () => {
+  it("reject only posts the reject route and never produces a signing plan", async () => {
+    const rejected = makeView({ status: "rejected", version: 4, rejectedAt: "2026-12-20T11:59:00Z" });
+    const api = fakeTransport({ "POST /v1/agent/payments/pay_abc123/reject": { ok: true, data: rejected } });
+    const view = makeView({ status: "pending_approval", version: 3 });
+    const req = buildRejectRequest(view, NOW);
+    assert.deepEqual(req, { expectedVersion: 3 });
+    const res = await rejectAgentPayment(api, view.id, req);
+    assert.equal(res.status, "rejected");
+    assert.deepEqual(
+      api.calls.map((c) => `${c.method} ${c.path}`),
+      ["POST /v1/agent/payments/pay_abc123/reject"],
+    );
+    assert.equal(api.calls.some((c) => c.path.endsWith("/approve") || c.path.endsWith("/submission")), false);
+    assert.equal(buildApproveRequest(rejected, NOW), null);
+    assert.equal(signingPlanFor(rejected, NOW), null);
+  });
+
+  it("maps a stale-version conflict to a fresh review refresh", async () => {
+    const api = fakeTransport({
+      "POST /v1/agent/payments/pay_abc123/approve": {
+        ok: false,
+        data: { error: { code: "conflict", reason: "stale_version", message: "Payment version is stale" } },
+      },
+    });
+    await assert.rejects(
+      () => approveAgentPayment(api, "pay_abc123", buildApproveRequest(makeView(), NOW)),
+      (e) => {
+        assert.ok(e instanceof AgentPaymentsApiError);
+        assert.equal(e.code, "conflict");
+        assert.equal(e.reason, "stale_version");
+        return true;
+      },
+    );
+    const failure = toAgentPaymentFailure(
+      new AgentPaymentsApiError("conflict", "Payment version is stale", "stale_version"),
+    );
+    assert.equal(shouldRefetchPayment(failure), true);
+    assert.match(agentPaymentErrorMessage(failure), /latest details/i);
+    assert.match(agentPaymentErrorMessage(failure), /review them again/i);
+
+    const digestFailure = { code: "conflict", reason: "digest_mismatch", message: "Terms changed" };
+    assert.equal(shouldRefetchPayment(digestFailure), true);
+    assert.match(agentPaymentErrorMessage(digestFailure), /review them again/i);
+  });
+
+  it("approve sends the fetched version and digest", async () => {
+    const view = makeView();
+    const approved = approvedView();
+    const plan = makePlan(approved);
+    const api = fakeTransport({
+      "POST /v1/agent/payments/pay_abc123/approve": { ok: true, data: { payment: approved, signingPlan: plan } },
+    });
+    const req = buildApproveRequest(view, NOW);
+    assert.deepEqual(req, { expectedVersion: 3, expectedDigest: DIGEST });
+    const res = await approveAgentPayment(api, view.id, req);
+    assert.equal(res.signingPlan.version, approved.version);
+    assert.deepEqual(api.calls[0].body, { expectedVersion: 3, expectedDigest: DIGEST });
+  });
+
+  it("validates the bound signing plan against the review before signing", () => {
+    const view = approvedView();
+    const plan = makePlan(view);
+    assert.deepEqual(validateSigningPlan(view, plan, NOW), { ok: true });
+    assert.equal(validateSigningPlan(view, makePlan(view, { sourceAmount: "2000" }), NOW).reason, "source_amount");
+    assert.equal(validateSigningPlan(view, makePlan(view, { digest: "b".repeat(64) }), NOW).reason, "digest_mismatch");
+    assert.equal(validateSigningPlan(view, makePlan(view, { depositAddress: RECIPIENT }), NOW).reason, "deposit_address");
+    const badFeeView = makeView({
+      status: "approved",
+      version: 4,
+      quote: { feeAmount: "9000000000000000", maxFeeAmount: "5000000000000000" },
+    });
+    assert.equal(validateSigningPlan(badFeeView, makePlan(badFeeView), NOW).reason, "fee_exceeds_max");
+    assert.equal(validateSigningPlan(view, makePlan(view, { expiresAt: "2026-12-20T11:00:00Z" }), NOW).reason, "expired");
+    assert.equal(validateSigningPlan(view, makePlan(view, { version: 1 }), NOW).reason, "version_mismatch");
+    assert.equal(validateSigningPlan(makeView({ status: "pending_approval" }), makePlan(makeView()), NOW).reason, "not_approved");
+  });
+
+  it("a cancelled or rejected signature never submits", () => {
+    const cancelled = signatureResultFromError(new FeeApprovalDeniedError());
+    assert.equal(cancelled.outcome, "cancelled");
+    assert.match(cancelled.message, /nothing was signed and no payment was submitted/i);
+    const view = approvedView();
+    const decision = submissionFromSignature(view, cancelled);
+    assert.equal(decision.kind, "none");
+    assert.equal("request" in decision, false);
+
+    const rejected = signatureResultFromError(Object.assign(new Error("User rejected the request."), { code: 4001 }));
+    assert.equal(rejected.outcome, "rejected");
+    const decision2 = submissionFromSignature(view, rejected);
+    assert.equal(decision2.kind, "none");
+
+    // Check the review screen only reaches submitAgentPayment after a signed outcome.
+    const source = readFileSync(new URL("../src/pages/agent/AgentPaymentReview.tsx", import.meta.url), "utf8");
+    assert.match(source, /submissionFromSignature/);
+    assert.match(source, /if \(decision\.kind === "none"\)/);
+  });
+
+  it("builds submission refs only from valid signed transaction references", () => {
+    const view = approvedView();
+    const solSig = "5".repeat(64);
+    const sol = submissionFromSignature(view, { outcome: "signed", chain: "solana", txHash: solSig });
+    assert.equal(sol.kind, "submit");
+    assert.deepEqual(sol.request, {
+      expectedVersion: view.version,
+      signedOperationRef: `solana:${solSig}`,
+      chainTxHash: solSig,
+    });
+    const evmHash = `0x${"ab".repeat(32)}`;
+    const evm = submissionFromSignature(view, { outcome: "signed", chain: "evm", chainReference: "56", txHash: evmHash });
+    assert.equal(evm.kind, "submit");
+    assert.equal(evm.request.signedOperationRef, `evm:56:${evmHash}`);
+    assert.equal(evm.request.chainTxHash, evmHash);
+    const bad = submissionFromSignature(view, { outcome: "signed", chain: "evm", chainReference: "56", txHash: "0x123" });
+    assert.equal(bad.kind, "none");
+    assert.equal(bad.reason, "invalid");
+
+    const api = fakeTransport({
+      "POST /v1/agent/payments/pay_abc123/submission": {
+        ok: true,
+        data: { ...view, status: "submitted", chainTxHash: solSig, signedOperationRef: `solana:${solSig}` },
+      },
+    });
+    return submitAgentPayment(api, view.id, sol.request).then((res) => {
+      assert.equal(res.status, "submitted");
+      assert.deepEqual(api.calls[0].body, sol.request);
+    });
+  });
+});
+
+describe("pending, receipt and terminal states", () => {
+  it("opens approve only for a live pending request", () => {
+    const pending = makeView();
+    assert.equal(canApprove(pending, NOW), true);
+    assert.equal(canReject(pending, NOW), true);
+    assert.equal(canApprove(makeView({ expiresAt: "2026-12-20T11:00:00Z" }), NOW), false);
+    assert.equal(canApprove(makeView({ quoteExpiresAt: "2026-12-20T11:00:00Z" }), NOW), false);
+    assert.equal(isAgentPaymentExpired(pending, NOW), false);
+    assert.equal(isAgentPaymentExpired(makeView({ expiresAt: "2026-12-20T11:00:00Z" }), NOW), true);
+    for (const status of ["expired", "cancelled", "rejected", "completed", "refunded", "failed"]) {
+      const view = makeView({ status });
+      assert.equal(canApprove(view, NOW), false, status);
+      assert.equal(canReject(view, NOW), false, status);
+    }
+    assert.equal(canApprove(makeView({ approvalDigest: null }), NOW), false);
+    assert.equal(canApprove(makeView({ status: "approved" }), NOW), false);
+    assert.equal(canReject(makeView({ status: "approved" }), NOW), true, "approved but unsigned can still be rejected");
+  });
+
+  it("resumes signing only from a matching bound funding plan", () => {
+    const view = approvedView();
+    const plan = signingPlanFor(view, NOW);
+    assert.ok(plan);
+    assert.equal(plan.version, view.version);
+    assert.equal(plan.digest, view.approvalDigest);
+    assert.equal(signingPlanFor(makeView({ status: "pending_approval" }), NOW), null);
+    assert.equal(signingPlanFor(approvedView({ fundingPlan: null }), NOW), null);
+    const mismatch = approvedView();
+    mismatch.fundingPlan = { ...mismatch.fundingPlan, digest: "c".repeat(64) };
+    assert.equal(signingPlanFor(mismatch, NOW), null);
+  });
+
+  it("tracks pending settlement without treating it as a receipt", () => {
+    for (const status of ["submitting", "submitted", "settling", "reconciliation_required"]) {
+      assert.equal(isTrackingStatus(status), true, status);
+      assert.equal(shouldFetchReceipt(status), false, status);
+    }
+    for (const status of ["pending_approval", "approved", "rejected", "expired", "cancelled", "failed"]) {
+      assert.equal(isTrackingStatus(status), false, status);
+      assert.equal(shouldFetchReceipt(status), false, status);
+    }
+    assert.equal(shouldFetchReceipt("completed"), true);
+    assert.equal(shouldFetchReceipt("refunded"), true);
+    assert.equal(statusLabel("reconciliation_required"), "Reconciliation required");
+  });
+
+  it("renders delivered amount and refund as separate receipt outcomes", () => {
+    const base = {
+      id: "pay_abc123",
+      provider: "mock",
+      providerVersion: "1.0.0",
+      privacyMode: "basic",
+      sourceChain: "eip155:56",
+      sourceAsset: USDT,
+      sourceAddress: SOURCE,
+      sourceAmount: "1000000000000000000",
+      destinationChain: "eip155:8453",
+      destinationAsset: USDC,
+      recipient: RECIPIENT,
+      deliveredAmount: null,
+      refundedAmount: null,
+      feeAsset: USDT,
+      feeAmount: "2500000000000000",
+      maxFeeAmount: "5000000000000000",
+      depositAddress: DEPOSIT,
+      refundAddress: REFUND,
+      txRefs: ["0xabc"],
+      approvalDigest: DIGEST,
+      corroboratedAt: "2026-12-20T12:05:00Z",
+      createdAt: "2026-12-20T11:55:00Z",
+    };
+    const delivered = receiptDisplay(
+      { ...base, status: "completed", deliveredAmount: "2500000" },
+      META,
+    );
+    assert.equal(delivered.title, "Payment delivered");
+    assert.equal(delivered.delivered, "2.5 USDC");
+    assert.equal(delivered.refunded, "—");
+    assert.deepEqual(delivered.txRefs, ["0xabc"]);
+
+    const refunded = receiptDisplay(
+      { ...base, status: "refunded", refundedAmount: "1000000000000000000" },
+      META,
+    );
+    assert.equal(refunded.title, "Payment refunded");
+    assert.equal(refunded.delivered, "—");
+    assert.equal(refunded.refunded, "1 USDT");
+  });
+});
+
+describe("source classification and signing preparation", () => {
+  const accounts = [
+    {
+      id: "acct_smart_evm",
+      chainNamespace: "eip155",
+      chainReference: "56",
+      isTestnet: false,
+      address: SOURCE,
+      accountType: "smart_account",
+      status: "active",
+      activationBalance: null,
+      activationRequired: null,
+      createdAt: "",
+    },
+    {
+      id: "acct_linked_evm",
+      chainNamespace: "eip155",
+      chainReference: "56",
+      isTestnet: false,
+      address: SOURCE,
+      accountType: "linked_address",
+      status: "active",
+      activationBalance: null,
+      activationRequired: null,
+      createdAt: "",
+    },
+    {
+      id: "acct_smart_sol",
+      chainNamespace: "solana",
+      chainReference: "mainnet-beta",
+      isTestnet: false,
+      address: "11111111111111111111111111111111",
+      accountType: "smart_account",
+      status: "active",
+      activationBalance: null,
+      activationRequired: null,
+      createdAt: "",
+    },
+  ];
+  const wallets = [
+    { id: "w1", namespace: "evm", address: SOURCE, providerCode: "metamask", linkedAt: "", lastLoginAt: null },
+  ];
+  const presence = { hasEvmProvider: true, hasSolanaProvider: true };
+
+  it("classifies smart accounts and linked wallets", () => {
+    assert.equal(classifySource({ ref: "acct_smart_evm", chain: "eip155:56", address: SOURCE }, accounts, wallets).kind, "smart_evm");
+    assert.equal(classifySource({ ref: "acct_linked_evm", chain: "eip155:56", address: SOURCE }, accounts, wallets).kind, "external_evm");
+    const solSource = { ref: "x", chain: "solana:mainnet-beta", address: "11111111111111111111111111111111" };
+    assert.equal(classifySource(solSource, [accounts[2]], []).kind, "smart_solana");
+    assert.equal(classifySource({ ref: "missing", chain: "eip155:56", address: "0x9999999999999999999999999999999999999999" }, accounts, wallets).kind, "unknown");
+  });
+
+  it("prepares native smart-account, external EVM and external Solana signing routes", () => {
+    const solView = makeView({
+      source: { ref: "acct_smart_sol", chain: "solana:mainnet-beta", asset: "solana:mainnet-beta/SOL", address: "11111111111111111111111111111111" },
+      destination: { chain: "solana:mainnet-beta", asset: "solana:mainnet-beta/SOL", recipient: SOL_RECIPIENT },
+      quote: {
+        sourceChain: "solana:mainnet-beta",
+        sourceAsset: "solana:mainnet-beta/SOL",
+        destinationChain: "solana:mainnet-beta",
+        destinationAsset: "solana:mainnet-beta/SOL",
+        feeAsset: "solana:mainnet-beta/SOL",
+        depositAddress: "11111111111111111111111111111112",
+      },
+      depositAddress: "11111111111111111111111111111112",
+      version: 2,
+    });
+    solView.fundingPlan = null;
+    const solApproved = { ...solView, status: "approved" };
+    const solPlan = makePlan(solApproved, {
+      depositAddress: "11111111111111111111111111111112",
+      sourceChain: "solana:mainnet-beta",
+      sourceAsset: "solana:mainnet-beta/SOL",
+      destinationChain: "solana:mainnet-beta",
+      destinationAsset: "solana:mainnet-beta/SOL",
+      feeAsset: "solana:mainnet-beta/SOL",
+      recipient: SOL_RECIPIENT,
+    });
+    const solPrepared = prepareSigning(solApproved, solPlan, [accounts[2]], [], { ...presence, nowMs: NOW });
+    assert.equal(solPrepared.ok, true);
+    assert.equal(solPrepared.mode, "smart_solana");
+    assert.equal(solPrepared.withdrawAsset, "SOL");
+    assert.equal(solPrepared.amount, solApproved.quote.sourceAmount);
+    assert.equal(solPrepared.to, "11111111111111111111111111111112");
+
+    const evmView = approvedView();
+    const evmPlan = makePlan(evmView);
+    const ext = prepareSigning(evmView, evmPlan, [accounts[1]], wallets, { ...presence, nowMs: NOW });
+    assert.equal(ext.ok, true);
+    assert.equal(ext.mode, "external_evm");
+    assert.equal(ext.reference, "56");
+    assert.equal(ext.contract, "0x55d398326f99059ff775485246999027b3197955");
+    assert.equal(ext.to, DEPOSIT);
+    assert.equal(ext.from, SOURCE);
+
+    const missing = signingSupport(evmView, [accounts[1]], wallets, { hasEvmProvider: false, hasSolanaProvider: true });
+    assert.equal(missing.ok, false);
+    assert.equal(missing.code, "missing_signer");
+
+    const unsupported = signingSupport(evmView, [accounts[0]], [], presence);
+    assert.equal(unsupported.ok, false);
+    assert.equal(unsupported.code, "unsupported_native_evm");
+  });
+});
+
+describe("error mapping and API client", () => {
+  const view = makeView();
+  it("maps every structured error code to distinct copy", () => {
+    const messages = new Set();
+    const cases = [
+      { code: "not_found", message: "Payment not found" },
+      { code: "conflict", reason: "stale_version", message: "Payment version is stale" },
+      { code: "capability_error", reason: "grant_unavailable", message: "Grant gone" },
+      { code: "throttled", message: "Too many" },
+      { code: "feature_disabled", message: "Off" },
+      { code: "validation", message: "Bad" },
+      { code: "network", message: "Offline" },
+    ];
+    for (const c of cases) {
+      const text = agentPaymentErrorMessage(c);
+      assert.ok(text.length > 10);
+      messages.add(text);
+    }
+    assert.equal(messages.size, cases.length);
+    assert.match(agentPaymentErrorMessage({ code: "not_found", message: "" }), /isn't available/i);
+    assert.match(agentPaymentErrorMessage({ code: "capability_error", reason: "grant_unavailable", message: "" }), /connection/i);
+    assert.equal(shouldRefetchPayment({ code: "throttled", message: "" }), false);
+    assert.equal(shouldRefetchPayment({ code: "network", message: "" }), false);
+    assert.equal(shouldRefetchPayment({ code: "conflict", reason: "expired", message: "" }), true);
+  });
+
+  it("calls the first-party session routes with encoded ids and raises structured errors", async () => {
+    const api = fakeTransport({
+      "GET /v1/agent/payments": { ok: true, data: { items: [view], nextCursor: "pay_abc123" } },
+      "GET /v1/agent/payments/pay_abc123": { ok: true, data: view },
+      "POST /v1/agent/payments/pay_abc123/reject": {
+        ok: false,
+        data: { error: { code: "feature_disabled", message: "Agent payments are disabled" } },
+      },
+    });
+    const page = await listAgentPayments(api);
+    assert.equal(page.items.length, 1);
+    assert.equal(page.nextCursor, "pay_abc123");
+    await listAgentPayments(api, "next/cursor");
+    assert.equal(api.calls[1].path, "/v1/agent/payments?cursor=next%2Fcursor");
+    await assert.rejects(
+      () => rejectAgentPayment(api, "pay_abc123", { expectedVersion: 3 }),
+      (e) => e instanceof AgentPaymentsApiError && e.code === "feature_disabled",
+    );
+    // Legacy statusCode bodies still map to codes.
+    const legacy = fakeTransport({
+      "GET /v1/agent/payments/pay_x": { ok: false, data: { statusCode: 404, message: "Not found" } },
+    });
+    await assert.rejects(
+      () => getAgentPayment(legacy, "pay_x"),
+      (e) => e instanceof AgentPaymentsApiError && e.code === "not_found",
+    );
+  });
+});
+
+describe("login split and HTML safety guards", () => {
+  const files = [];
+  function collect(dir) {
+    for (const name of readdirSync(dir)) {
+      const full = join(dir, name);
+      if (statSync(full).isDirectory()) collect(full);
+      else if (/\.(ts|tsx)$/.test(name)) files.push(full);
+    }
+  }
+  collect(new URL("../src/feat/agent", import.meta.url).pathname);
+  collect(new URL("../src/pages/agent", import.meta.url).pathname);
+  files.push(new URL("../src/shared/app/agentPaymentResume.ts", import.meta.url).pathname);
+
+  it("introduces no hosted/popup login or raw HTML injection", () => {
+    const banned = ["window" + ".open", "popup" + "BaseUrl", "openLogin" + "Popup", "HOSTED_" + "LOGIN_URL", "PROD_" + "BASE_URL"];
+    for (const file of files) {
+      const text = readFileSync(file, "utf8");
+      for (const token of banned) assert.equal(text.includes(token), false, `${file} contains ${token}`);
+      assert.equal(text.includes("dangerouslySet" + "InnerHTML"), false, file);
+      assert.equal(/href=\{[^}]*approvalUrl/.test(text), false, `${file} must not link agent-supplied approvalUrl`);
+    }
+  });
+
+  it("uses shared UI primitives (BottomSheet/UIButton/Card) rather than new dialog surfaces", () => {
+    const source = readFileSync(new URL("../src/pages/agent/AgentPaymentReview.tsx", import.meta.url), "utf8");
+    assert.match(source, /from "\.\.\/\.\.\/shared\/components\/ui\/BottomSheet"/);
+    assert.match(source, /from "\.\.\/\.\.\/shared\/components\/ui\/UIButton"/);
+    assert.equal(source.includes('role="dialog"'), false);
+    assert.equal(source.includes("window." + "confirm("), false);
+    const inbox = readFileSync(new URL("../src/pages/agent/AgentPayments.tsx", import.meta.url), "utf8");
+    assert.match(inbox, /from "\.\.\/\.\.\/shared\/components\/ui\/ListRow"/);
+    assert.equal(/rounded-full/.test(source + inbox), false);
+  });
+});

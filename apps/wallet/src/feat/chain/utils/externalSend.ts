@@ -83,8 +83,12 @@ export async function sendWithPhantom(input: {
     .catch((e: unknown) => {
       throw new Error(message(e, "Phantom refused the connection."));
     });
-  if (connected && connected !== input.from) {
-    throw new Error(`Phantom is on ${connected.slice(0, 4)}… — switch it to the linked account.`);
+  if (!connected || connected !== input.from) {
+    throw new Error(
+      connected
+        ? `Phantom is on ${connected.slice(0, 4)}… — switch it to the linked account.`
+        : "Phantom returned no account — reconnect the linked account.",
+    );
   }
   const { transaction } = await buildExternalTransfer({
     rpcUrl: input.rpcUrl,
@@ -310,11 +314,26 @@ export async function sendWithMetaMask(input: {
   if (!provider) {
     throw new Error(input.providerCode === "phantom" ? "Phantom EVM isn't available in this browser." : "MetaMask isn't installed in this browser.");
   }
+  const accounts = await provider.request({ method: "eth_requestAccounts" }).catch((e: unknown) => {
+    throw new Error(message(e, "Wallet refused the connection."));
+  });
+  const active = Array.isArray(accounts) ? String(accounts[0] ?? "") : "";
+  if (!active || active.toLowerCase() !== input.from.toLowerCase()) {
+    throw new Error(
+      active
+        ? `Wallet is on ${active.slice(0, 6)}… — switch it to the linked account.`
+        : "Wallet returned no account — reconnect the linked account.",
+    );
+  }
   await provider
     .request({ method: "wallet_switchEthereumChain", params: [{ chainId: chainHex(input.reference) }] })
     .catch(() => {
       throw new Error("Switch MetaMask to this token's chain, then try again.");
     });
+  const switched = await provider.request({ method: "eth_chainId" }).catch(() => null);
+  if (typeof switched === "string" && Number(switched) !== Number(input.reference)) {
+    throw new Error(`Wallet is on chain ${Number(switched)} — switch it to the linked account's chain.`);
+  }
   const hash = await provider
     .request({
       method: "eth_sendTransaction",

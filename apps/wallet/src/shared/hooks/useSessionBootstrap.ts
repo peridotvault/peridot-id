@@ -38,7 +38,9 @@ export type Screen =
   | "etfs"
   | "fiat-detail"
   | "fiat-transfer"
-  | "fiat-ledger-detail";
+  | "fiat-ledger-detail"
+  | "agent-payments"
+  | "agent-payment";
 
 // Session lifecycle: bootstrap, post-auth routing, account-switch reload.
 // Shell-wide (not feature-scoped), so it lives in shared/hooks.
