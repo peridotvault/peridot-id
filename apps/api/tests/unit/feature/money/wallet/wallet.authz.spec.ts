@@ -11,6 +11,7 @@ import { ChainRegistryService } from "../../../../../src/integrations/chain/chai
 import { PrismaService } from "../../../../../src/shared/db/prisma.service";
 import { SecurityEventService } from "../../../../../src/shared/security/security-event.service";
 import { SponsoredWithdrawService } from "../../../../../src/modules/money/services/wallet/sponsored-withdraw.service";
+import { AgentPaymentDispatchGate } from "../../../../../src/modules/money/services/agent-payments/agent-payment-dispatch.gate";
 import { RotateService } from "../../../../../src/modules/money/services/wallet/rotate.service";
 import { WalletController } from "../../../../../src/modules/money/api/wallet/wallet.controller";
 import { WalletService } from "../../../../../src/modules/money/services/wallet/wallet.service";
@@ -120,6 +121,7 @@ describe("Wallet authorization & abuse cases (routes)", () => {
         { provide: RebalancePreferenceService, useValue: {} },
         { provide: RelayerIdempotencyService, useValue: mockIdempotency() },
         { provide: CircuitBreakerService, useValue: mockBreaker() },
+        { provide: AgentPaymentDispatchGate, useValue: {} },
         { provide: RevocationMonitor, useValue: mockRevocations() },
         JwtStrategy,
         {

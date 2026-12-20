@@ -1,7 +1,8 @@
 -- Agent Payments (PRD §3/§5/§6): durable payment intents, execution attempts
 -- and append-only audit events. Additive only; separate from withdrawal
--- `intents` and fiat `fiat_payments`. Amounts are integer base units (BIGINT);
--- every timestamp is TIMESTAMPTZ(3). No private keys or bearer tokens.
+-- `intents` and fiat `fiat_payments`. Amounts are integer base units stored as
+-- NUMERIC(78,0) (int64 cannot hold ordinary 18-decimal token amounts); every
+-- timestamp is TIMESTAMPTZ(3). No private keys or bearer tokens.
 
 -- CreateEnum
 CREATE TYPE "AgentPaymentStatus" AS ENUM ('preparing', 'pending_approval', 'approved', 'rejected', 'expired', 'cancelled', 'submitting', 'submitted', 'settling', 'completed', 'refunded', 'reconciliation_required', 'failed');
@@ -24,7 +25,7 @@ CREATE TABLE "agent_payment_intents" (
     "sourceAddress" TEXT NOT NULL,
     "sourceChain" TEXT NOT NULL,
     "sourceAsset" TEXT NOT NULL,
-    "amount" BIGINT NOT NULL,
+    "amount" NUMERIC(78,0) NOT NULL,
     "amountMode" TEXT NOT NULL,
     "destinationChain" TEXT NOT NULL,
     "destinationAsset" TEXT NOT NULL,
@@ -40,11 +41,11 @@ CREATE TABLE "agent_payment_intents" (
     "depositAddress" TEXT,
     "refundAddress" TEXT,
     "feeAsset" TEXT,
-    "feeAmount" BIGINT,
-    "maxFeeAmount" BIGINT,
-    "sourceAmount" BIGINT,
-    "destinationAmount" BIGINT,
-    "destinationMinAmount" BIGINT,
+    "feeAmount" NUMERIC(78,0),
+    "maxFeeAmount" NUMERIC(78,0),
+    "sourceAmount" NUMERIC(78,0),
+    "destinationAmount" NUMERIC(78,0),
+    "destinationMinAmount" NUMERIC(78,0),
     "approvalDigest" TEXT,
     "fundingPlan" JSONB,
     "dispatchClaimId" TEXT,
@@ -63,7 +64,13 @@ CREATE TABLE "agent_payment_intents" (
     "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMPTZ(3) NOT NULL,
 
-    CONSTRAINT "agent_payment_intents_pkey" PRIMARY KEY ("id")
+    CONSTRAINT "agent_payment_intents_pkey" PRIMARY KEY ("id"),
+    CONSTRAINT "agent_payment_intents_amount_nonnegative" CHECK ("amount" >= 0),
+    CONSTRAINT "agent_payment_intents_feeAmount_nonnegative" CHECK ("feeAmount" IS NULL OR "feeAmount" >= 0),
+    CONSTRAINT "agent_payment_intents_maxFeeAmount_nonnegative" CHECK ("maxFeeAmount" IS NULL OR "maxFeeAmount" >= 0),
+    CONSTRAINT "agent_payment_intents_sourceAmount_nonnegative" CHECK ("sourceAmount" IS NULL OR "sourceAmount" >= 0),
+    CONSTRAINT "agent_payment_intents_destinationAmount_nonnegative" CHECK ("destinationAmount" IS NULL OR "destinationAmount" >= 0),
+    CONSTRAINT "agent_payment_intents_destinationMinAmount_nonnegative" CHECK ("destinationMinAmount" IS NULL OR "destinationMinAmount" >= 0)
 );
 
 -- CreateTable

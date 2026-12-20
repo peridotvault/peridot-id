@@ -82,10 +82,15 @@ export interface AgentPaymentTerms {
   requestedExpirySeconds: number;
 }
 
+/** Safety margin subtracted from the payment deadline for chain authorizations (seconds). */
+export const AGENT_PAYMENT_CHAIN_EXPIRY_MARGIN_SECONDS = 30;
+
 /** Provider quote snapshot frozen into the intent (quote never moves funds). */
 export interface AgentPaymentQuoteView {
   provider: string;
   providerVersion: string;
+  /** True when the provider only simulates funding (never signs/broadcasts real funds). */
+  simulated: boolean;
   providerQuoteId: string;
   providerRef: string;
   quoteVersion: string;
@@ -112,6 +117,8 @@ export interface AgentPaymentFundingPlan {
   digest: string;
   provider: string;
   providerVersion: string;
+  /** True when the provider only simulates funding; the wallet must refuse to sign. */
+  simulated: boolean;
   sourceChain: string;
   sourceAsset: string;
   sourceAmount: string;
@@ -183,6 +190,8 @@ export interface AgentPaymentView extends AgentPaymentSummary {
   failedAt: string | null;
   signedOperationRef: string | null;
   chainTxHash: string | null;
+  /** Set once dispatch is claimed (at most once); blocks fresh signing/rejection. */
+  dispatchClaimId: string | null;
   reconciliationRequired: boolean;
 }
 
@@ -257,6 +266,17 @@ export interface SubmitAgentPaymentRequest {
 
 export type AgentPaymentSubmitResponse = AgentPaymentView;
 
+/** `POST /v1/agent/payments/:id/dispatch` — claim dispatch before an external wallet signs. */
+export interface ClaimAgentPaymentDispatchRequest {
+  expectedVersion: number;
+  expectedDigest: string;
+}
+
+export interface ClaimAgentPaymentDispatchResponse {
+  payment: AgentPaymentView;
+  attempt: AgentPaymentAttemptView;
+}
+
 /** `GET /v1/agent/payments` query/page. */
 export interface AgentPaymentListQuery {
   cursor?: string;
@@ -297,6 +317,8 @@ export interface AgentPaymentCaller {
   pid: string;
   clientId: string;
   grantId: string;
+  /** Token-carried scopes; when present they are intersected with the live grant scopes. */
+  scopes?: string[];
 }
 
 export interface AgentPaymentRequestInput {

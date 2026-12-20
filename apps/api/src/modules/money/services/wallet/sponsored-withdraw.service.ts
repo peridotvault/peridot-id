@@ -21,6 +21,11 @@ import { ConfigService } from "@nestjs/config";
 import { ChainAccount } from "@prisma/client";
 import { createHash } from "node:crypto";
 import type { Keypair, PasskeyAssertion, PublicKey, SolanaAdapter } from "@peridotvault/pid-solana";
+import type { AgentPaymentFundingPlan } from "@peridotvault/pid-types";
+import {
+  AgentPaymentDispatchGate,
+  toNestAgentPaymentError,
+} from "../agent-payments/agent-payment-dispatch.gate";
 import { coseToCompressedSecp256r1 } from "../../../../shared/cose";
 import { requireActiveAuthority } from "../../../../shared/activation";
 import { ACCOUNT_TYPE_SMART, SOLANA_NAMESPACE, SolanaSelection, solanaReferenceFor } from "../../../../shared/chains";
@@ -145,6 +150,15 @@ export interface SponsoredWithdrawResult {
 /** Maximum authorization lifetime (seconds) — bounds cross-cluster replay. */
 const MAX_TTL_SECS = 600;
 
+interface AgentWithdrawContext {
+  intentId: string;
+  version: number;
+  plan: AgentPaymentFundingPlan;
+  deadlineMs: number;
+  claimId?: string;
+  claimedVersion?: number;
+}
+
 @Injectable()
 export class SponsoredWithdrawService {
   private readonly logger = new Logger(SponsoredWithdrawService.name);
@@ -156,6 +170,7 @@ export class SponsoredWithdrawService {
     private readonly chains: ChainRegistryService,
     private readonly idempotency: RelayerIdempotencyService,
     private readonly breaker: CircuitBreakerService,
+    private readonly agentPayments: AgentPaymentDispatchGate,
     @Optional() private readonly fees?: FeePolicyService,
   ) {}
 
@@ -561,6 +576,7 @@ export class SponsoredWithdrawService {
     pid: string,
     adapter: SolanaAdapter,
     accountAddress: string,
+    chainAccountId: string,
     dto: {
       asset: string;
       to: string;
@@ -573,8 +589,11 @@ export class SponsoredWithdrawService {
       maxTotalFeeLamports: string;
       assertion: { id: string; signature: string; authenticatorData: string; clientDataJSON: string };
       activation?: FirstActionAuth;
+      agentPaymentIntentId?: string;
+      agentPaymentVersion?: number;
     },
     selection?: SolanaSelection,
+    agent: AgentWithdrawContext | null = null,
   ): Promise<SponsoredWithdrawResult> {
     if (!dto.activation) {
       // Fail-closed re-quote — the client must sign the activation leg too.
@@ -633,6 +652,7 @@ export class SponsoredWithdrawService {
       );
     }
     const chainTime = await adapter.chainTime();
+    if (agent) this.assertAgentExpiryBound(agent, chainTime, [dto.expiry, first.expiry]);
     for (const exp of [dto.expiry, first.expiry]) {
       if (exp <= chainTime) {
         return this.reject(pid, "withdraw", dto.nonce, "expired", new BadRequestException("Authorization expired — please try again"));
@@ -739,6 +759,8 @@ export class SponsoredWithdrawService {
       throw new ConflictException("Total fee exceeds your authorized activation maximum — re-quote and try again");
     }
 
+    // H2: claim dispatch before any broadcast.
+    if (agent) await this.claimAgentWithdraw(pid, chainAccountId, selection, agent);
     const slotHash = this.intentHash("withdraw", dto.assertion.signature, [
       dto.asset,
       dto.to,
@@ -813,6 +835,7 @@ export class SponsoredWithdrawService {
         .then((sig) => ({ signature: sig, result: null }));
     };
 
+    await this.recheckAgentWithdraw(pid, agent);
     let out: { signature: string | null };
     try {
       out = await this.idempotency.broadcastWithResolveThenAct({
@@ -829,6 +852,7 @@ export class SponsoredWithdrawService {
       mode = "svm-fallback-2step";
       await this.security.log(pid, "withdraw.first_action_fallback", { reason: "tx-too-large", mode });
       const relayer = this.relayer();
+      await this.recheckAgentWithdraw(pid, agent);
       await adapter.activateV4(pid, authorityCompressed, version, networkFee, activateLeg.maxTotalFeeLamports, first.expiry, relayer, undefined, activateAssertion);
       const fallbackSpend = async (): Promise<{ signature: string; result: null }> => {
         if (dto.asset === "SOL") {
@@ -852,6 +876,7 @@ export class SponsoredWithdrawService {
       };
       // Retry-safe: if the process dies between the two steps, the account is
       // ACTIVE and the same nonce retries through the normal withdraw path.
+      await this.recheckAgentWithdraw(pid, agent);
       out = await this.idempotency.broadcastWithResolveThenAct({
         pid,
         nonce: dto.nonce,
@@ -873,6 +898,7 @@ export class SponsoredWithdrawService {
         "The withdrawal landed but its receipt is unreadable — support has been alerted, please check your balance before retrying",
       );
     }
+    await this.markAgentWithdrawBroadcast(pid, agent, signature);
 
     const confirmation = await adapter.waitForConfirmation(signature, 8, 1000);
     if (confirmation === "failed") {
@@ -912,6 +938,176 @@ export class SponsoredWithdrawService {
     };
   }
 
+  /**
+   * Agent-payment binding for a Solana smart-account withdrawal: shared live
+   * pre-dispatch check + frozen plan match. Claim/recheck/mark happen around
+   * the broadcast below.
+   */
+  private async precheckAgentWithdraw(
+    pid: string,
+    chainAccountId: string,
+    selection: SolanaSelection | undefined,
+    dto: {
+      asset: string;
+      to: string;
+      depositAddress?: string;
+      amount: string;
+      agentPaymentIntentId?: string;
+      agentPaymentVersion?: number;
+    },
+  ): Promise<AgentWithdrawContext | null> {
+    if (!dto.agentPaymentIntentId) return null;
+    if (!Number.isInteger(dto.agentPaymentVersion) || (dto.agentPaymentVersion as number) < 1) {
+      throw new BadRequestException("Payment version is required for bound funding");
+    }
+    const solChain = await this.chains.solanaChain(selection).catch(() => undefined);
+    let checked: { intent: { id: string }; plan: AgentPaymentFundingPlan; deadlineMs: number };
+    try {
+      checked = await this.agentPayments.precheck({
+        pid,
+        intentId: dto.agentPaymentIntentId,
+        version: dto.agentPaymentVersion,
+        sourceAccountId: chainAccountId,
+        ...(solChain ? { chain: `solana:${solChain.reference}` } : {}),
+      });
+    } catch (err) {
+      throw toNestAgentPaymentError(err);
+    }
+    const plan = checked.plan;
+    if (!plan.sourceChain.startsWith("solana:")) {
+      throw new UnprocessableEntityException({
+        code: "capability_error",
+        reason: "funding_plan_mismatch",
+        message: "Payment source chain does not match this Solana withdrawal",
+      });
+    }
+    if (!/^\d+$/.test(dto.amount)) {
+      throw new BadRequestException("Amount must be lamports (positive integer)");
+    }
+    if (!/^\d+$/.test(plan.sourceAmount) || BigInt(plan.sourceAmount) <= 0n) {
+      throw new UnprocessableEntityException({
+        code: "capability_error",
+        reason: "funding_plan_mismatch",
+        message: "Payment source amount is invalid",
+      });
+    }
+    if (BigInt(dto.amount) !== BigInt(plan.sourceAmount)) {
+      throw new UnprocessableEntityException({
+        code: "capability_error",
+        reason: "funding_plan_mismatch",
+        message: "Withdrawal amount does not match the approved payment plan",
+      });
+    }
+    const part = plan.sourceAsset.slice(plan.sourceAsset.indexOf("/") + 1).toLowerCase();
+    const assetMatches =
+      dto.asset === "SOL"
+        ? /^(sol|native)$/.test(part) || part === "slip44:501"
+        : part === dto.asset.toLowerCase() || part.endsWith(`:${dto.asset.toLowerCase()}`);
+    if (!assetMatches) {
+      throw new UnprocessableEntityException({
+        code: "capability_error",
+        reason: "funding_plan_mismatch",
+        message: "Withdrawal asset does not match the approved payment plan",
+      });
+    }
+    if (dto.asset === "SOL") {
+      if (dto.to !== plan.depositAddress) {
+        throw new UnprocessableEntityException({
+          code: "capability_error",
+          reason: "funding_plan_mismatch",
+          message: "Withdrawal destination does not match the approved deposit address",
+        });
+      }
+    } else if (!dto.depositAddress || dto.depositAddress !== plan.depositAddress) {
+      throw new UnprocessableEntityException({
+        code: "capability_error",
+        reason: "funding_plan_mismatch",
+        message: "Provider deposit address does not match the approved payment plan",
+      });
+    }
+    return {
+      intentId: checked.intent.id,
+      version: dto.agentPaymentVersion as number,
+      plan,
+      deadlineMs: checked.deadlineMs,
+    };
+  }
+
+  private assertAgentExpiryBound(agent: AgentWithdrawContext, chainTime: number, expiries: number[]): void {
+    const bound = this.agentPayments.chainExpiryBound(agent.deadlineMs);
+    if (bound <= chainTime) {
+      throw new ConflictException({
+        code: "conflict",
+        reason: "fresh_review_required",
+        message: "Payment deadline is too close to sign safely — review and approve again",
+      });
+    }
+    for (const exp of expiries) {
+      if (exp > bound) {
+        throw new ConflictException({
+          code: "conflict",
+          reason: "deadline_exceeds_payment",
+          message: "Authorization deadline exceeds the payment deadline — re-quote and sign again",
+        });
+      }
+    }
+  }
+
+  private async claimAgentWithdraw(
+    pid: string,
+    chainAccountId: string,
+    selection: SolanaSelection | undefined,
+    agent: AgentWithdrawContext,
+  ): Promise<void> {
+    if (agent.claimId) return;
+    const solChain = await this.chains.solanaChain(selection).catch(() => undefined);
+    let claimed;
+    try {
+      claimed = await this.agentPayments.claim({
+        pid,
+        intentId: agent.intentId,
+        expectedVersion: agent.version,
+        expectedDigest: agent.plan.digest,
+        sourceAccountId: chainAccountId,
+        ...(solChain ? { chain: `solana:${solChain.reference}` } : {}),
+      });
+    } catch (err) {
+      throw toNestAgentPaymentError(err);
+    }
+    agent.claimId = claimed.claimId;
+    agent.claimedVersion = claimed.intent.version;
+  }
+
+  private async recheckAgentWithdraw(pid: string, agent: AgentWithdrawContext | null): Promise<void> {
+    if (!agent?.claimId) return;
+    try {
+      await this.agentPayments.recheck({ pid, intentId: agent.intentId, claimId: agent.claimId });
+    } catch (err) {
+      throw toNestAgentPaymentError(err);
+    }
+  }
+
+  private async markAgentWithdrawBroadcast(
+    pid: string,
+    agent: AgentWithdrawContext | null,
+    signature: string,
+  ): Promise<void> {
+    if (!agent?.claimId || !agent.claimedVersion) return;
+    await this.agentPayments
+      .markBroadcast({
+        pid,
+        intentId: agent.intentId,
+        claimId: agent.claimId,
+        expectedVersion: agent.claimedVersion,
+        chainTxHash: signature,
+        signedOperationRef: `solana:${signature}`,
+        now: new Date(),
+      })
+      .catch((err) =>
+        this.logger.warn(`agent payment broadcast attach failed for ${signature}: ${(err as Error).message}`),
+      );
+  }
+
   async withdraw(
     pid: string,
     dto: {
@@ -939,14 +1135,17 @@ export class SponsoredWithdrawService {
        * "must be activated" rejection — AC-5).
        */
       activation?: FirstActionAuth;
+      agentPaymentIntentId?: string;
+      agentPaymentVersion?: number;
     },
     selection?: SolanaSelection,
   ): Promise<SponsoredWithdrawResult> {
     const adapter = await this.adapter(selection);
     const { chain } = await this.resolveSmart(pid);
+    const agent = await this.precheckAgentWithdraw(pid, chain.id, selection, dto);
     await this.assertDepositTarget(adapter, dto);
     if (!(await this.isActivated(adapter, chain.address))) {
-      return this.withdrawFirstAction(pid, adapter, chain.address, dto, selection);
+      return this.withdrawFirstAction(pid, adapter, chain.address, chain.id, dto, selection, agent);
     }
 
     // H3: fail-closed while the per-chain spend-rate breaker is open.
@@ -979,6 +1178,7 @@ export class SponsoredWithdrawService {
       );
     }
     const chainTime = await adapter.chainTime();
+    if (agent) this.assertAgentExpiryBound(agent, chainTime, [dto.expiry]);
     if (dto.expiry <= chainTime) {
       return this.reject(pid, "withdraw", dto.nonce, "expired", new BadRequestException("Authorization expired — please try again"));
     }
@@ -1097,6 +1297,8 @@ export class SponsoredWithdrawService {
     // H2: claim the (pid, nonce, chain) slot. Same-signed-intent retries return
     // the recorded signature with no new broadcast; different bytes under the
     // same nonce throw (conflicting submissions are forbidden).
+    // H2: claim dispatch before any broadcast.
+    if (agent) await this.claimAgentWithdraw(pid, chain.id, selection, agent);
     const slotHash = this.intentHash("withdraw", dto.assertion.signature, [
       dto.asset,
       dto.to,
@@ -1135,6 +1337,7 @@ export class SponsoredWithdrawService {
       // Proven non-landing → fall through to the single allowed broadcast.
     }
 
+    await this.recheckAgentWithdraw(pid, agent);
     // ANT-800: ACTIVE path is V4-only (H1). V3 broadcast is closed: the
     // passkey-signed authorization carries `maxTotalFee` and the V4 program
     // enforces `total ≤ maxTotalFee` (FeeExceedsMax). Fee recipients stay
@@ -1219,6 +1422,7 @@ export class SponsoredWithdrawService {
         "The withdrawal landed but its receipt is unreadable — support has been alerted, please check your balance before retrying",
       );
     }
+    await this.markAgentWithdrawBroadcast(pid, agent, signature);
 
     const confirmation = await adapter.waitForConfirmation(signature, 8, 1000);
     if (confirmation === "failed") {

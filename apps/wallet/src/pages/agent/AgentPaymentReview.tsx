@@ -31,11 +31,17 @@ import { getNetworkMode } from "../../shared/data/networkMode";
 import { getCachedChains, refreshRegistryChains } from "../../shared/data/selectedChains";
 import { FeePanel } from "../../feat/chain/components/FeePanel";
 import { useQuoteCountdown } from "../../feat/chain/hooks/useQuoteCountdown";
-import { couldSignWith, sendWithMetaMask, sendWithPhantom } from "../../feat/chain/utils/externalSend";
+import {
+  couldSignWith,
+  preparePhantomTransfer,
+  sendPreparedWithPhantom,
+  sendWithMetaMask,
+} from "../../feat/chain/utils/externalSend";
 import { PaymentStatusChip } from "../../feat/agent/components/PaymentStatusChip";
 import {
   agentPaymentErrorMessage,
   buildApproveRequest,
+  buildDispatchRequest,
   buildRejectRequest,
   canApprove,
   canReject,
@@ -57,7 +63,9 @@ import {
   type AssetMetadata,
 } from "../../feat/agent/utils/agentPaymentsModel";
 import {
+  AgentPaymentsApiError,
   approveAgentPayment,
+  claimAgentPaymentDispatch,
   getAgentPayment,
   getAgentPaymentReceipt,
   rejectAgentPayment,
@@ -297,6 +305,20 @@ export function AgentPaymentReview({
     }
   };
 
+  /** Claim dispatch exactly once before prompting an external wallet. */
+  const claimExternalDispatch = async (view: AgentPaymentView): Promise<AgentPaymentView | null> => {
+    const req = buildDispatchRequest(view, Date.now());
+    if (!req) {
+      setActionError("This payment can't be dispatched — refresh and review it again. Nothing was signed.");
+      await load({ silent: true });
+      return null;
+    }
+    const claimed = await claimAgentPaymentDispatch(peridot, view.id, req);
+    if (!mountedRef.current) return null;
+    setPayment((prev) => (prev ? { ...prev, ...claimed.payment } : prev));
+    return claimed.payment;
+  };
+
   const runSigning = async (view: AgentPaymentView, plan: AgentPaymentSigningPlan) => {
     const prepared = prepareSigning(view, plan, accounts, wallets, {
       hasEvmProvider: typeof window !== "undefined" && couldSignWith("evm"),
@@ -320,6 +342,9 @@ export function AgentPaymentReview({
             asset: prepared.withdrawAsset,
             to: prepared.to,
             ...(prepared.withdrawAsset === "SOL" ? {} : { depositAddress: prepared.to }),
+            agentPaymentIntentId: view.id,
+            agentPaymentVersion: view.version,
+            agentPaymentExpiresAt: plan.expiresAt,
           },
           {
             onQuote: (quote) =>
@@ -353,6 +378,7 @@ export function AgentPaymentReview({
             data: prepared.data,
             agentPaymentIntentId: view.id,
             agentPaymentVersion: view.version,
+            agentPaymentExpiresAt: plan.expiresAt,
           },
           {
             onQuote: (quote) =>
@@ -375,6 +401,8 @@ export function AgentPaymentReview({
           txHash: result.txHash,
         });
       } else if (prepared.mode === "external_evm") {
+        const claimed = await claimExternalDispatch(view);
+        if (!claimed) return;
         setSigningPhase("external");
         const txHash = await sendWithMetaMask({
           reference: prepared.reference,
@@ -385,7 +413,7 @@ export function AgentPaymentReview({
           providerCode: prepared.providerCode,
         });
         setSigningPhase("submitting");
-        await attachSubmission(view, { chain: "evm", chainReference: prepared.reference, txHash });
+        await attachSubmission(claimed, { chain: "evm", chainReference: prepared.reference, txHash });
       } else {
         let chains = getCachedChains();
         if (!chains) chains = await refreshRegistryChains(API_BASE_URL).catch(() => []);
@@ -396,21 +424,32 @@ export function AgentPaymentReview({
           setActionError("No Solana RPC is configured for this source chain — nothing was sent.");
           return;
         }
-        setSigningPhase("external");
-        const signature = await sendWithPhantom({
+        // RPC preflight (verified SPL deposit target) before claiming dispatch;
+        // the extension prompt itself happens only after the claim succeeds.
+        const preparedTx = await preparePhantomTransfer({
           rpcUrl: chainRow.rpcUrls,
           from: prepared.from,
           to: prepared.to,
           amount: prepared.amount,
+          depositAddress: prepared.to,
           ...(prepared.mint ? { mint: prepared.mint } : {}),
         });
+        const claimed = await claimExternalDispatch(view);
+        if (!claimed) return;
+        setSigningPhase("external");
+        const signature = await sendPreparedWithPhantom(preparedTx);
         setSigningPhase("submitting");
-        await attachSubmission(view, { chain: "solana", txHash: signature });
+        await attachSubmission(claimed, { chain: "solana", txHash: signature });
       }
     } catch (e) {
       if (!mountedRef.current) return;
       setFeeQuote(null);
       setSigningPhase("idle");
+      if (e instanceof AgentPaymentsApiError) {
+        setActionError(agentPaymentErrorMessage(toAgentPaymentFailure(e)));
+        await load({ silent: true });
+        return;
+      }
       const result = signatureResultFromError(e);
       if (result.outcome === "cancelled" || result.outcome === "rejected") {
         setNotice(result.message);
@@ -659,9 +698,11 @@ export function AgentPaymentReview({
               {statusLabel(payment.status)}
             </span>
             <p className="font-sans text-xs text-muted-foreground">
-              {payment.status === "submitted" || payment.status === "submitting"
+              {payment.chainTxHash
                 ? "The funding transfer was broadcast and is waiting for network confirmation. A broadcast transfer can't be cancelled or recalled."
-                : "The provider is processing this payment. Pending settlement is not a receipt."}
+                : payment.status === "submitting"
+                  ? "PeridotID claimed dispatch for this payment and is verifying its outcome. It can't be signed or rejected again — PeridotID is reconciling it; don't sign another transfer."
+                  : "The provider is processing this payment. Pending settlement is not a receipt."}
             </p>
           </SectionHead>
         </Section>

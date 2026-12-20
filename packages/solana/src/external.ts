@@ -8,6 +8,7 @@ import {
   createTransferInstruction,
   getAssociatedTokenAddress,
 } from "@solana/spl-token";
+import { resolveTokenDepositTarget } from "./tokenDeposit.js";
 
 /** Opaque handle: callers forward `transaction` to the provider untouched. */
 export interface PreparedExternalTransfer {
@@ -41,27 +42,58 @@ async function workingConnection(endpoint: string | string[]): Promise<Connectio
   throw lastError ?? new Error("Solana RPC is unavailable");
 }
 
-export async function buildExternalTransfer(input: {
+export interface ExternalTransferConnection {
+  getLatestBlockhash(): Promise<{ blockhash: string }>;
+  getAccountInfo(pubkey: PublicKey): Promise<{ owner: PublicKey; data: Uint8Array } | null>;
+}
+
+export interface ExternalTransferInput {
   rpcUrl: string | string[];
   from: string;
   to: string;
   amount: bigint;
   mint?: string;
-}): Promise<PreparedExternalTransfer> {
+  /**
+   * Agent-payment provider deposit address. When set, SPL funding uses the
+   * verified deposit-target resolver (fail-closed) and sends directly to the
+   * resolved token account with NO account-creation instruction.
+   */
+  depositAddress?: string;
+}
+
+export async function buildExternalTransfer(input: ExternalTransferInput): Promise<PreparedExternalTransfer> {
   const connection = await workingConnection(input.rpcUrl);
+  return buildExternalTransferWithConnection(connection, input);
+}
+
+/** Same as `buildExternalTransfer` with an injectable connection (tests). */
+export async function buildExternalTransferWithConnection(
+  connection: ExternalTransferConnection,
+  input: Omit<ExternalTransferInput, "rpcUrl">,
+): Promise<PreparedExternalTransfer> {
   const { blockhash } = await connection.getLatestBlockhash();
   const from = new PublicKey(input.from);
   const to = new PublicKey(input.to);
+  if (input.depositAddress && !input.mint && input.depositAddress !== input.to) {
+    throw new Error("Destination does not match the provider deposit address — nothing was signed");
+  }
   const transaction = new Transaction({ feePayer: from, recentBlockhash: blockhash });
   if (!input.mint) {
     transaction.add(SystemProgram.transfer({ fromPubkey: from, toPubkey: to, lamports: input.amount }));
   } else {
     const mint = new PublicKey(input.mint);
     const source = await getAssociatedTokenAddress(mint, from);
-    const destination = await getAssociatedTokenAddress(mint, to);
-    // Idempotent: an existing destination account is left alone.
-    transaction.add(createAssociatedTokenAccountIdempotentInstruction(from, destination, to, mint));
-    transaction.add(createTransferInstruction(source, destination, from, input.amount));
+    if (input.depositAddress) {
+      // Verified deposit target: existing token account or existing canonical
+      // ATA only; never derive from the owner or create an account.
+      const resolved = await resolveTokenDepositTarget(connection, mint, new PublicKey(input.depositAddress));
+      transaction.add(createTransferInstruction(source, resolved.tokenAccount, from, input.amount));
+    } else {
+      const destination = await getAssociatedTokenAddress(mint, to);
+      // Idempotent: an existing destination account is left alone.
+      transaction.add(createAssociatedTokenAccountIdempotentInstruction(from, destination, to, mint));
+      transaction.add(createTransferInstruction(source, destination, from, input.amount));
+    }
   }
   return { transaction };
 }

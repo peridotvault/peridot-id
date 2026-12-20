@@ -65,8 +65,7 @@ function base58(signature: string | Uint8Array): string {
   return Array.from(signature, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** Phantom: same account as the linked wallet, then sign + send the transfer. */
-export async function sendWithPhantom(input: {
+export interface PhantomTransferInput {
   rpcUrl: string | string[];
   from: string;
   to: string;
@@ -74,6 +73,32 @@ export async function sendWithPhantom(input: {
   amount: string;
   /** SPL mint; omitted = native SOL. */
   mint?: string;
+  /** Agent-payment provider deposit address (verified target resolution; no account creation). */
+  depositAddress?: string;
+}
+
+/**
+ * Build (and, for agent funding, verify-resolve the SPL deposit target) the
+ * Phantom transfer WITHOUT prompting the extension. RPC-only preflight.
+ */
+export async function preparePhantomTransfer(
+  input: PhantomTransferInput,
+): Promise<{ transaction: object; from: string }> {
+  const { transaction } = await buildExternalTransfer({
+    rpcUrl: input.rpcUrl,
+    from: input.from,
+    to: input.to,
+    amount: BigInt(input.amount),
+    mint: input.mint,
+    ...(input.depositAddress ? { depositAddress: input.depositAddress } : {}),
+  });
+  return { transaction, from: input.from };
+}
+
+/** Prompt Phantom (verifying the same linked account) and broadcast a prepared transfer. */
+export async function sendPreparedWithPhantom(input: {
+  transaction: object;
+  from: string;
 }): Promise<string> {
   const provider = solanaProvider();
   if (!provider) throw new Error("Phantom isn't installed in this browser.");
@@ -90,19 +115,17 @@ export async function sendWithPhantom(input: {
         : "Phantom returned no account — reconnect the linked account.",
     );
   }
-  const { transaction } = await buildExternalTransfer({
-    rpcUrl: input.rpcUrl,
-    from: input.from,
-    to: input.to,
-    amount: BigInt(input.amount),
-    mint: input.mint,
-  });
   const { signature } = await provider
-    .signAndSendTransaction(transaction)
+    .signAndSendTransaction(input.transaction)
     .catch((e: unknown) => {
       throw new Error(message(e, "Phantom refused the transfer."));
     });
   return base58(signature);
+}
+
+/** Phantom: same account as the linked wallet, then sign + send the transfer. */
+export async function sendWithPhantom(input: PhantomTransferInput): Promise<string> {
+  return sendPreparedWithPhantom(await preparePhantomTransfer(input));
 }
 
 /** Phantom: sign + send a server-quoted swap transaction from the linked account. */

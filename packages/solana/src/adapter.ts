@@ -48,6 +48,8 @@ import {
 } from "./instructions.js";
 import type { NftItem, ParsedTx, SolanaRpc, TokenBalance } from "./rpc.js";
 import { getNftsOf } from "./rpc.js";
+import { resolveTokenDepositTarget, TokenDepositTargetError } from "./tokenDeposit.js";
+export { TokenDepositTargetError };
 import type { PasskeyAssertion, PasskeySigner } from "@peridotvault/pid-core";
 
 export interface TransactionStatus {
@@ -67,15 +69,6 @@ const DEFAULT_EXPIRY_TTL_SECONDS = 300;
 export const SMART_ACCOUNT_STATE_LEN = 112;
 /** Solana legacy packet ceiling: composite txs above this fall back to 2 steps. */
 export const TX_SIZE_LIMIT_BYTES = 1232;
-
-/** A provider deposit address has no verified SPL token account for the mint. */
-export class TokenDepositTargetError extends Error {
-  readonly code = "deposit_target_unresolved";
-  constructor(message: string) {
-    super(message);
-    this.name = "TokenDepositTargetError";
-  }
-}
 
 /**
  * Smart-account operations. The fee payer is a client-held Ed25519 keypair (fee-payer model);
@@ -1044,41 +1037,13 @@ export class SolanaAdapter {
 
   /**
    * Resolve the SPL token account that receives a provider deposit for `mint`
-   * from `depositAddress`. Explicit and fail-closed — never guesses a
-   * provider's token-account convention and never creates an account for it:
-   *  - `depositAddress` itself is an initialized token account for `mint` → use it;
-   *  - otherwise its canonical ATA exists on-chain for `mint` → use that ATA;
-   *  - anything else (wrong mint, missing account, non-token) throws
-   *    `TokenDepositTargetError` so the caller can surface a capability error.
+   * from `depositAddress`. Shared fail-closed resolver (see tokenDeposit.ts).
    */
   async resolveTokenDepositTarget(
     mint: PublicKey,
     depositAddress: PublicKey,
   ): Promise<{ tokenAccount: PublicKey; kind: "token_account" | "wallet_ata" }> {
-    const tokenProgramIds = new Set([TOKEN_PROGRAM_ID.toBase58(), TOKEN_2022_PROGRAM_ID.toBase58()]);
-    const isTokenAccountForMint = (info: { owner: PublicKey; data: Uint8Array } | null): boolean => {
-      if (!info || !tokenProgramIds.has(info.owner.toBase58())) return false;
-      if (info.data.length < 72) return false;
-      return new PublicKey(info.data.subarray(0, 32)).equals(mint);
-    };
-    const direct = await this.rpc.getAccountInfo(depositAddress);
-    if (isTokenAccountForMint(direct)) {
-      return { tokenAccount: depositAddress, kind: "token_account" };
-    }
-    if (direct && tokenProgramIds.has(direct.owner.toBase58())) {
-      throw new TokenDepositTargetError(
-        "The provider deposit address is a token account for a different mint — nothing was signed or sent.",
-      );
-    }
-    const ata = await getAssociatedTokenAddress(mint, depositAddress, true);
-    const ataInfo = await this.rpc.getAccountInfo(ata);
-    if (isTokenAccountForMint(ataInfo)) {
-      const owner = new PublicKey(ataInfo!.data.subarray(32, 64));
-      if (owner.equals(depositAddress)) return { tokenAccount: ata, kind: "wallet_ata" };
-    }
-    throw new TokenDepositTargetError(
-      "The provider deposit address has no verified token account for this mint — nothing was signed or sent.",
-    );
+    return resolveTokenDepositTarget(this.rpc, mint, depositAddress);
   }
 
   /** Rotate the smart-account authority to a new passkey public key (V3 payload). */

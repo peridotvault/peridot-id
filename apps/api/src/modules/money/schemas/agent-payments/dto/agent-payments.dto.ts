@@ -23,6 +23,16 @@ export class ApproveAgentPaymentDto {
   expectedDigest!: string;
 }
 
+export class DispatchAgentPaymentDto {
+  @IsInt()
+  @Min(1)
+  expectedVersion!: number;
+
+  @IsString()
+  @Matches(DIGEST_RE, { message: "expectedDigest is invalid" })
+  expectedDigest!: string;
+}
+
 export class RejectAgentPaymentDto {
   @IsInt()
   @Min(1)

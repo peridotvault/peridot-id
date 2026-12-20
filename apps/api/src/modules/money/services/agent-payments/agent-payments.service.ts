@@ -6,6 +6,7 @@ import {
 } from "@prisma/client";
 import type {
   AgentPaymentCaller,
+  ClaimAgentPaymentDispatchResponse,
   AgentPaymentDetailView,
   AgentPaymentFundingPlan,
   AgentPaymentPage,
@@ -59,15 +60,20 @@ import {
   parseUnits,
   providerQuoteFromView,
   quoteViewFromProvider,
+  AGENT_PAYMENTS_MOCK_EXECUTION_KEY,
   type NormalizedRequest,
 } from "./agent-payments.helpers";
 import {
+  mapAttempt,
   mapDetailView,
   mapRequestResult,
   mapSummary,
   mapView,
   type PaymentLinks,
 } from "./agent-payments.mapper";
+import { AgentPaymentGateError, baseUnitsString } from "../../../../shared/agent-payment-dispatch";
+import { AgentPaymentDispatchGate } from "./agent-payment-dispatch.gate";
+import type { AgentPaymentAttemptRow } from "../../repositories/agent-payments/agent-payments.repository";
 
 const OPEN_STATUSES: PrismaAgentPaymentStatus[] = [
   "preparing",
@@ -108,6 +114,7 @@ export class AgentPaymentsService implements AgentPaymentsPort {
     @Inject(PAYMENT_PROVIDER) private readonly provider: PaymentProvider,
     private readonly config: ConfigService,
     private readonly security: SecurityEventService,
+    private readonly gate: AgentPaymentDispatchGate,
   ) {}
 
   // ---- MCP seam (identity → shared contract) -----------------------------
@@ -124,6 +131,8 @@ export class AgentPaymentsService implements AgentPaymentsPort {
       throw this.validationError(err);
     }
     await this.assertIdentityActiveForAgent(caller.pid);
+    // L1: live grant + required scope are enforced before any replay answer.
+    const grant = await this.loadGrantOrThrow(caller, "payments:request");
     const idempotencyScope = {
       pid: caller.pid,
       clientId: caller.clientId,
@@ -132,19 +141,19 @@ export class AgentPaymentsService implements AgentPaymentsPort {
       idempotencyKey: terms.idempotencyKey,
     };
     const existing = await this.repo.findByIdempotency(idempotencyScope);
-    if (existing) return this.replayOrResume(existing, terms);
+    if (existing) return this.replayOrResume(existing, terms, grant);
 
-    const grant = await this.loadGrantOrThrow(caller, "payments:request");
     const source = await this.loadRequestSource(caller.pid, terms, grant);
     const caps = await this.provider.capabilities();
+    this.assertProviderExecutable(caps.simulated === true);
     this.assertProviderSupports(caps, terms);
-    await this.assertOpenLimit(caller.pid, caller.clientId);
 
     const now = new Date();
+    await this.sweepExpired({ pid: caller.pid, clientId: caller.clientId }, now);
     const requestedExpiry = new Date(now.getTime() + terms.expiresInSeconds * 1000);
-    let intent: AgentPaymentIntentRow;
+    let intent: AgentPaymentIntentRow | null;
     try {
-      intent = await this.repo.createIntentWithEvent(
+      intent = await this.repo.createIntentWithQuota(
         {
           pid: caller.pid,
           clientId: caller.clientId,
@@ -161,7 +170,7 @@ export class AgentPaymentsService implements AgentPaymentsPort {
           sourceAddress: source.address,
           sourceChain: terms.sourceChain,
           sourceAsset: terms.sourceAsset,
-          amount: BigInt(terms.amount),
+          amount: terms.amount,
           amountMode: terms.amountMode,
           destinationChain: terms.destinationChain,
           destinationAsset: terms.destinationAsset,
@@ -187,13 +196,27 @@ export class AgentPaymentsService implements AgentPaymentsPort {
             privacyMode: terms.privacyMode,
           },
         },
+        {
+          pid: caller.pid,
+          clientId: caller.clientId,
+          statuses: OPEN_STATUSES,
+          maxOpen: AGENT_PAYMENT_MAX_OPEN_PER_CLIENT,
+          now,
+        },
       );
     } catch (err) {
       if (isP2002(err)) {
         const raced = await this.repo.findByIdempotency(idempotencyScope);
-        if (raced) return this.replayOrResume(raced, terms);
+        if (raced) return this.replayOrResume(raced, terms, grant);
       }
       throw err;
+    }
+    if (!intent) {
+      throw new AgentPaymentError(
+        "throttled",
+        "Too many pending payment requests; retry after the current ones settle or expire",
+        "pending_limit",
+      );
     }
     await this.security.log(caller.pid, "agent_payment.requested", {
       intentId: intent.id,
@@ -217,6 +240,7 @@ export class AgentPaymentsService implements AgentPaymentsPort {
     limit?: number,
   ): Promise<AgentPaymentPage> {
     await this.assertAgentRead(caller);
+    await this.sweepExpired({ pid: caller.pid, clientId: caller.clientId, grantId: caller.grantId });
     const page = await this.repo.listAgentIntents(
       caller.pid,
       caller.clientId,
@@ -238,6 +262,7 @@ export class AgentPaymentsService implements AgentPaymentsPort {
   // ---- first-party user REST --------------------------------------------
 
   async listUserPayments(pid: string, cursor?: string, limit?: number): Promise<AgentPaymentPage> {
+    await this.sweepExpired({ pid });
     const page = await this.repo.listUserIntents(
       pid,
       this.validateCursor(cursor),
@@ -296,6 +321,7 @@ export class AgentPaymentsService implements AgentPaymentsPort {
     if (this.digestForIntent(intent, quote) !== intent.approvalDigest) {
       throw new AgentPaymentError("conflict", "Payment terms changed; review again", "digest_mismatch");
     }
+    this.assertProviderExecutable(quote.simulated === true);
 
     const authIssue = await this.authorizationIssue(intent);
     if (authIssue) {
@@ -370,6 +396,7 @@ export class AgentPaymentsService implements AgentPaymentsPort {
       digest: intent.approvalDigest,
       provider: intent.provider,
       providerVersion: intent.providerVersion,
+      simulated: quote.simulated === true,
       sourceChain: quote.sourceChain,
       sourceAsset: quote.sourceAsset,
       sourceAmount: quote.sourceAmount,
@@ -432,6 +459,13 @@ export class AgentPaymentsService implements AgentPaymentsPort {
     const intent = await this.repo.findUserIntent(pid, id);
     if (!intent) throw this.notFound();
     const now = new Date();
+    if (intent.dispatchClaimId) {
+      throw new AgentPaymentError(
+        "conflict",
+        "Payment was already dispatched and can no longer be rejected",
+        "already_dispatched",
+      );
+    }
     if (intent.status === "pending_approval" || intent.status === "approved") {
       const deadline =
         intent.status === "approved" && intent.executionExpiresAt
@@ -467,6 +501,11 @@ export class AgentPaymentsService implements AgentPaymentsPort {
     throw new AgentPaymentError("conflict", "Payment cannot be rejected in its current state", `status_${intent.status}`);
   }
 
+  /**
+   * Attach a signed operation reference + chain tx hash to an EXISTING dispatch
+   * claim (external-wallet path). Never creates the first attempt/claim and
+   * never cancels post-broadcast: already-broadcast payments keep reconciling.
+   */
   async submitExecution(
     pid: string,
     id: string,
@@ -478,7 +517,6 @@ export class AgentPaymentsService implements AgentPaymentsPort {
     if (!CHAIN_TX_HASH_RE.test(input.chainTxHash ?? "")) {
       throw new AgentPaymentError("validation", "chainTxHash is invalid", "validation");
     }
-    this.assertEnabled();
     const intent = await this.repo.findUserIntent(pid, id);
     if (!intent) throw this.notFound();
     if (
@@ -486,26 +524,29 @@ export class AgentPaymentsService implements AgentPaymentsPort {
         intent.status,
       )
     ) {
-      if (intent.chainTxHash === input.chainTxHash && intent.signedOperationRef === input.signedOperationRef) {
-        const current = await this.syncIntent(intent);
-        return mapView(current, this.links());
+      if (intent.chainTxHash && intent.signedOperationRef) {
+        if (intent.chainTxHash === input.chainTxHash && intent.signedOperationRef === input.signedOperationRef) {
+          const current = await this.syncIntent(intent);
+          return mapView(current, this.links());
+        }
+        throw new AgentPaymentError("conflict", "Payment was already dispatched", "already_dispatched");
       }
-      throw new AgentPaymentError("conflict", "Payment was already dispatched", "already_dispatched");
+      if (intent.status !== "submitting") {
+        throw new AgentPaymentError("conflict", "Payment was already dispatched", "already_dispatched");
+      }
     }
     if (TERMINAL_REVIEW_STATUSES.includes(intent.status)) {
       throw new AgentPaymentError("conflict", "Payment is no longer executable", `status_${intent.status}`);
     }
-    if (intent.status !== "approved") {
-      throw new AgentPaymentError("conflict", "Payment is not approved", `status_${intent.status}`);
+    if (!intent.dispatchClaimId) {
+      throw new AgentPaymentError(
+        "conflict",
+        "Payment dispatch must be claimed before a submission can be attached",
+        "dispatch_not_claimed",
+      );
     }
-    const now = new Date();
-    const deadline =
-      intent.executionExpiresAt && intent.executionExpiresAt < intent.expiresAt
-        ? intent.executionExpiresAt
-        : intent.expiresAt;
-    if (intent.expiresAt.getTime() <= now.getTime() || deadline.getTime() <= now.getTime()) {
-      await this.expireIntent(intent, "approved");
-      throw new AgentPaymentError("conflict", "Payment request has expired", "expired");
+    if (intent.status !== "submitting") {
+      throw new AgentPaymentError("conflict", "Payment is not awaiting submission", `status_${intent.status}`);
     }
     if (intent.version !== input.expectedVersion) {
       throw new AgentPaymentError("conflict", "Payment version is stale", "stale_version");
@@ -514,59 +555,92 @@ export class AgentPaymentsService implements AgentPaymentsPort {
       throw new AgentPaymentError("conflict", "Payment has no bound funding plan", "missing_funding_plan");
     }
     const fundingPlan = intent.fundingPlan as unknown as AgentPaymentFundingPlan;
-    if (fundingPlan.digest !== intent.approvalDigest) {
+    if (fundingPlan.digest !== intent.approvalDigest || fundingPlan.intentId !== intent.id) {
       throw new AgentPaymentError("conflict", "Payment funding plan is no longer bound", "digest_mismatch");
     }
-    const authIssue = await this.authorizationIssue(intent);
-    if (authIssue) {
-      await this.cancelIntent(intent, "approved", authIssue);
+    if (!this.submissionMatchesPlan(fundingPlan, input)) {
       throw new AgentPaymentError(
         "capability_error",
-        "Payment grant or source is no longer available",
-        authIssue,
+        "Submission does not match the approved funding plan",
+        "funding_plan_mismatch",
       );
     }
-    const dispatchClaimId = randomUUID();
-    const claimed = await this.repo.claimDispatch({
+    const now = new Date();
+    const completed = await this.repo.completeDispatchClaim({
       id: intent.id,
       pid: intent.pid,
-      expectedVersion: intent.version,
-      dispatchClaimId,
+      dispatchClaimId: intent.dispatchClaimId,
+      expectedVersion: input.expectedVersion,
       signedOperationRef: input.signedOperationRef,
       chainTxHash: input.chainTxHash,
       now,
     });
-    if (!claimed) {
+    if (!completed) {
       const latest = await this.repo.findById(intent.id);
       if (!latest) throw this.notFound();
-      if (latest.status === "approved") {
-        const latestDeadline =
-          latest.executionExpiresAt && latest.executionExpiresAt < latest.expiresAt
-            ? latest.executionExpiresAt
-            : latest.expiresAt;
-        if (latestDeadline.getTime() <= now.getTime()) {
-          await this.expireIntent(latest, "approved");
-          throw new AgentPaymentError("conflict", "Payment request has expired", "expired");
-        }
-      }
-      if (latest.status === "expired") {
-        throw new AgentPaymentError("conflict", "Payment request has expired", "expired");
+      if (
+        latest.chainTxHash === input.chainTxHash &&
+        latest.signedOperationRef === input.signedOperationRef
+      ) {
+        return mapView(await this.syncIntent(latest), this.links());
       }
       if (latest.version !== intent.version) {
         throw new AgentPaymentError("conflict", "Payment version is stale", "stale_version");
       }
-      if (latest.dispatchClaimId) {
-        throw new AgentPaymentError("conflict", "Payment was already dispatched", "already_dispatched");
-      }
-      throw new AgentPaymentError("conflict", "Payment is not approved", `status_${latest.status}`);
+      throw new AgentPaymentError("conflict", "Payment was already dispatched", "already_dispatched");
     }
-    await this.security.log(pid, "agent_payment.dispatch_claimed", {
+    await this.security.log(pid, "agent_payment.submitted", {
       intentId: intent.id,
-      dispatchClaimId,
+      dispatchClaimId: intent.dispatchClaimId,
       chainTxHash: input.chainTxHash,
     });
-    const synced = await this.syncIntent(claimed.intent);
+    const synced = await this.syncIntent(completed.intent);
     return mapView(synced, this.links());
+  }
+
+  /**
+   * First-party dispatch claim before an external wallet prompts for its own
+   * signature (`POST /v1/agent/payments/:id/dispatch`). Atomically validates
+   * live state and claims exactly once, returning the claimed attempt + view.
+   */
+  async claimInjectedDispatch(
+    pid: string,
+    id: string,
+    input: { expectedVersion: number; expectedDigest: string },
+  ): Promise<ClaimAgentPaymentDispatchResponse> {
+    if (!Number.isInteger(input.expectedVersion) || input.expectedVersion < 1) {
+      throw new AgentPaymentError("validation", "expectedVersion is invalid", "validation");
+    }
+    if (!APPROVAL_DIGEST_RE.test(input.expectedDigest ?? "")) {
+      throw new AgentPaymentError("validation", "expectedDigest is invalid", "validation");
+    }
+    const preloaded = await this.repo.findUserIntent(pid, id);
+    if (!preloaded) throw this.notFound();
+    try {
+      const claimed = await this.gate.claim({
+        pid,
+        intentId: id,
+        expectedVersion: input.expectedVersion,
+        expectedDigest: input.expectedDigest,
+      });
+      await this.security.log(pid, "agent_payment.dispatch_claimed", {
+        intentId: id,
+        dispatchClaimId: claimed.claimId,
+      });
+      return {
+        payment: mapView(claimed.intent, this.links()),
+        attempt: mapAttempt(claimed.attempt),
+      };
+    } catch (err) {
+      if (err instanceof AgentPaymentGateError) {
+        if (err.reason === "expired" && preloaded.status === "approved") {
+          await this.expireIntent(preloaded, "approved");
+        }
+        if (err.code === "not_found") throw this.notFound();
+        throw new AgentPaymentError(err.code, err.message, err.reason);
+      }
+      throw err;
+    }
   }
 
   async getUserReceipt(pid: string, id: string): Promise<AgentPaymentReceipt> {
@@ -581,6 +655,7 @@ export class AgentPaymentsService implements AgentPaymentsPort {
   private async replayOrResume(
     intent: AgentPaymentIntentRow,
     terms: NormalizedRequest,
+    grant: AgentPaymentGrantRow,
   ): Promise<AgentPaymentRequestResult> {
     if (intent.requestHash !== terms.requestHash) {
       throw new AgentPaymentError(
@@ -607,10 +682,9 @@ export class AgentPaymentsService implements AgentPaymentsPort {
       if (latest) return mapRequestResult(latest, this.links());
       throw this.notFound();
     }
-    const caller = { pid: intent.pid, clientId: intent.clientId, grantId: intent.grantId };
-    const grant = await this.loadGrantOrThrow(caller, "payments:request");
     const source = await this.loadRequestSource(intent.pid, terms, grant);
     const caps = await this.provider.capabilities();
+    this.assertProviderExecutable(caps.simulated === true);
     this.assertProviderSupports(caps, terms);
     return this.quoteIntent(intent, terms, intent.expiresAt, source);
   }
@@ -633,6 +707,8 @@ export class AgentPaymentsService implements AgentPaymentsPort {
       privacyMode: terms.privacyMode,
       refundAddress: source.address,
     };
+    const caps = await this.provider.capabilities();
+    this.assertProviderExecutable(caps.simulated === true);
     let quote;
     try {
       quote = await this.provider.quote(quoteRequest);
@@ -678,7 +754,7 @@ export class AgentPaymentsService implements AgentPaymentsPort {
       });
       throw new AgentPaymentError("capability_error", "Payment quote is already expired", "quote_expired");
     }
-    const quoteView = quoteViewFromProvider(quote, this.provider.name, this.provider.version);
+    const quoteView = quoteViewFromProvider(quote, this.provider.name, this.provider.version, caps.simulated === true);
     const digest = this.digestFrom(intent, quoteView, expiresAt.toISOString());
     const updated = await this.repo.transitionIntent({
       id: intent.id,
@@ -696,11 +772,11 @@ export class AgentPaymentsService implements AgentPaymentsPort {
         depositAddress: quote.depositAddress,
         refundAddress: quote.refundAddress,
         feeAsset: quote.feeAsset,
-        feeAmount: BigInt(quote.feeAmount),
-        maxFeeAmount: BigInt(quote.maxFeeAmount),
-        sourceAmount: BigInt(quote.sourceAmount),
-        destinationAmount: BigInt(quote.destinationAmount),
-        destinationMinAmount: BigInt(quote.destinationMinAmount),
+        feeAmount: quote.feeAmount,
+        maxFeeAmount: quote.maxFeeAmount,
+        sourceAmount: quote.sourceAmount,
+        destinationAmount: quote.destinationAmount,
+        destinationMinAmount: quote.destinationMinAmount,
         approvalDigest: digest,
         quoteExpiresAt: quote.expiresAt,
         expiresAt,
@@ -813,7 +889,7 @@ export class AgentPaymentsService implements AgentPaymentsPort {
       recipient: intent.recipient,
       purpose: intent.purpose,
       amountMode: intent.amountMode,
-      amount: intent.amount.toString(),
+      amount: baseUnitsString(intent.amount),
       sourceAmount: quote.sourceAmount,
       destinationAmount: quote.destinationAmount,
       destinationMinAmount: quote.destinationMinAmount,
@@ -848,6 +924,7 @@ export class AgentPaymentsService implements AgentPaymentsPort {
   ): Promise<AgentPaymentGrantRow> {
     const grant = await this.repo.findGrant(caller.grantId);
     if (
+      (caller.scopes !== undefined && !caller.scopes.includes(requiredScope)) ||
       !grant ||
       grant.status !== "active" ||
       grant.pid !== caller.pid ||
@@ -868,6 +945,7 @@ export class AgentPaymentsService implements AgentPaymentsPort {
     const status = await this.repo.findIdentityStatus(caller.pid);
     const grant = await this.repo.findGrant(caller.grantId);
     if (
+      (caller.scopes !== undefined && !caller.scopes.includes("payments:read")) ||
       status !== "active" ||
       !grant ||
       grant.status !== "active" ||
@@ -933,15 +1011,61 @@ export class AgentPaymentsService implements AgentPaymentsPort {
     }
   }
 
-  private async assertOpenLimit(pid: string, clientId: string): Promise<void> {
-    const open = await this.repo.countOpenIntents(pid, clientId, OPEN_STATUSES);
-    if (open >= AGENT_PAYMENT_MAX_OPEN_PER_CLIENT) {
+  /**
+   * Expire elapsed review/preparing reservations so they stop blocking the
+   * pending cap. Never touches uncertain funded attempts.
+   */
+  private async sweepExpired(
+    scope: { pid: string; clientId?: string; grantId?: string },
+    now = new Date(),
+  ): Promise<void> {
+    const rows = await this.repo.findElapsedOpenIntents({
+      ...scope,
+      now,
+      limit: 100,
+    });
+    for (const row of rows) {
+      if (row.status === "preparing") {
+        await this.repo.transitionIntent({
+          id: row.id,
+          pid: row.pid,
+          from: ["preparing"],
+          expectedVersion: row.version,
+          data: {
+            status: "failed",
+            failedAt: now,
+            outcome: json({ state: "failed", reason: "expired_before_quote" }),
+          },
+          event: { type: "failed", actor: "system", data: { reason: "expired_before_quote" } },
+        });
+      } else if (row.status === "pending_approval" || row.status === "approved") {
+        await this.expireIntent(row, row.status);
+      }
+    }
+  }
+
+  private assertProviderExecutable(simulated: boolean): void {
+    if (simulated && !this.mockExecutionEnabled()) {
       throw new AgentPaymentError(
-        "throttled",
-        "Too many pending payment requests; retry after the current ones settle or expire",
-        "pending_limit",
+        "capability_error",
+        "Simulated payment providers cannot fund real transfers",
+        "simulated_provider",
       );
     }
+  }
+
+  private submissionMatchesPlan(
+    plan: AgentPaymentFundingPlan,
+    input: { signedOperationRef: string; chainTxHash: string },
+  ): boolean {
+    if (plan.sourceChain.startsWith("eip155:")) {
+      const reference = plan.sourceChain.slice("eip155:".length);
+      return input.signedOperationRef === `evm:${reference}:${input.chainTxHash}`;
+    }
+    if (plan.sourceChain.startsWith("solana:")) {
+      return input.signedOperationRef === `solana:${input.chainTxHash}`;
+    }
+    return false;
   }
 
   /** Live recheck before approval/dispatch: identity, grant scope/source selection, source ownership. */
@@ -1015,6 +1139,18 @@ export class AgentPaymentsService implements AgentPaymentsPort {
   private async syncIntent(initial: AgentPaymentIntentRow): Promise<AgentPaymentIntentRow> {
     let intent = initial;
     const now = new Date();
+    if (intent.status === "preparing" && intent.expiresAt.getTime() <= now.getTime()) {
+      const failed = await this.repo.transitionIntent({
+        id: intent.id,
+        pid: intent.pid,
+        from: ["preparing"],
+        expectedVersion: intent.version,
+        data: { status: "failed", failedAt: now, outcome: json({ state: "failed", reason: "expired_before_quote" }) },
+        event: { type: "failed", actor: "system", data: { reason: "expired_before_quote" } },
+      });
+      const latest = failed ?? (await this.repo.findById(intent.id));
+      if (latest) intent = latest;
+    }
     if (intent.status === "pending_approval" || intent.status === "approved") {
       const deadline =
         intent.status === "approved" && intent.executionExpiresAt
@@ -1116,13 +1252,26 @@ export class AgentPaymentsService implements AgentPaymentsPort {
     let reconciliationStatus: PaymentProviderStatus | null = null;
 
     if (status.state === "completed") {
-      let delivered: bigint;
+      // M2: completed requires a corroborated delivered amount that actually
+      // satisfies the frozen minimum recipient amount (exact base units).
+      let delivered: bigint | null = null;
       try {
-        delivered = parseUnits(status.deliveredAmount ?? "", "deliveredAmount");
+        if (status.deliveredAmount != null) {
+          delivered = parseUnits(status.deliveredAmount, "deliveredAmount");
+        }
       } catch {
-        return intent;
+        delivered = null;
       }
-      if (delivered <= 0n) return intent;
+      const minimumRaw = this.settlementMinimum(intent);
+      const meetsMinimum =
+        delivered !== null &&
+        delivered > 0n &&
+        minimumRaw !== null &&
+        /^\d+$/.test(minimumRaw) &&
+        delivered >= BigInt(minimumRaw);
+      if (!meetsMinimum) {
+        return this.reconciliationFromStatus(intent, status, "settlement_amount_mismatch");
+      }
       if (!["submitted", "settling", "reconciliation_required"].includes(intent.status)) return intent;
       next = "completed";
       extra = {
@@ -1131,14 +1280,20 @@ export class AgentPaymentsService implements AgentPaymentsPort {
       };
       eventType = "settled";
     } else if (status.state === "refunded") {
-      const refundedRaw = status.refundedAmount ?? (intent.sourceAmount ?? 0n).toString();
-      let refunded: bigint;
-      try {
-        refunded = parseUnits(refundedRaw, "refundedAmount");
-      } catch {
-        return intent;
+      // M2: refunds need an explicit corroborated amount; never substitute the
+      // source amount. Partial refunds stay distinguishable via their amount.
+      if (status.refundedAmount == null) {
+        return this.reconciliationFromStatus(intent, status, "refund_amount_missing");
       }
-      if (refunded <= 0n) return intent;
+      let refunded: bigint | null = null;
+      try {
+        refunded = parseUnits(status.refundedAmount, "refundedAmount");
+      } catch {
+        refunded = null;
+      }
+      if (refunded === null || refunded <= 0n) {
+        return this.reconciliationFromStatus(intent, status, "refund_amount_invalid");
+      }
       if (!["submitted", "settling", "reconciliation_required"].includes(intent.status)) return intent;
       next = "refunded";
       extra = {
@@ -1218,6 +1373,79 @@ export class AgentPaymentsService implements AgentPaymentsPort {
     await this.security.log(intent.pid, `agent_payment.${next}`, {
       intentId: intent.id,
       providerState: status.state,
+    });
+    return updated;
+  }
+
+  /** Frozen minimum recipient delivery (base units) for settlement validation. */
+  private settlementMinimum(intent: AgentPaymentIntentRow): string | null {
+    if (intent.destinationMinAmount != null) {
+      try {
+        return baseUnitsString(intent.destinationMinAmount);
+      } catch {
+        return null;
+      }
+    }
+    const plan = intent.fundingPlan as unknown as AgentPaymentFundingPlan | null;
+    if (plan && typeof plan.destinationMinAmount === "string" && /^\d+$/.test(plan.destinationMinAmount)) {
+      return plan.destinationMinAmount;
+    }
+    return null;
+  }
+
+  /** Under-delivered or unspecified-amount settlement stays unresolved with an incident. */
+  private async reconciliationFromStatus(
+    intent: AgentPaymentIntentRow,
+    status: PaymentProviderStatus,
+    reason: string,
+  ): Promise<AgentPaymentIntentRow> {
+    if (intent.status === "reconciliation_required") return intent;
+    if (!["submitted", "settling"].includes(intent.status)) return intent;
+    const now = new Date();
+    const snapshot = this.outcomeSnapshot(intent, status);
+    const updated = await this.repo.transitionIntent({
+      id: intent.id,
+      pid: intent.pid,
+      from: ["submitted", "settling"],
+      expectedVersion: intent.version,
+      data: { status: "reconciliation_required", outcome: json(snapshot) },
+      event: {
+        type: "reconciliation_required",
+        actor: "provider",
+        data: {
+          providerState: status.state,
+          reason,
+          corroborated: true,
+          observedAt: status.observedAt.toISOString(),
+        },
+      },
+    });
+    if (!updated) {
+      const latest = await this.repo.findById(intent.id);
+      return latest ?? intent;
+    }
+    await this.repo.updateLatestDispatchAttempt(intent.id, "reconciliation_required");
+    await this.repo.recordReconciliationAttempt({
+      intentId: intent.id,
+      kind: "reconciliation",
+      status: "reconciliation_required",
+      chainTxHash: status.chainTxHash ?? intent.chainTxHash ?? null,
+      providerRef: intent.providerRef,
+      data: json({ ...snapshot, reason }),
+      event: {
+        type: "reconciliation_recorded",
+        actor: "provider",
+        data: {
+          providerState: status.state,
+          reason,
+          observedAt: status.observedAt.toISOString(),
+        },
+      },
+    });
+    await this.security.log(intent.pid, "agent_payment.reconciliation_required", {
+      intentId: intent.id,
+      providerState: status.state,
+      reason,
     });
     return updated;
   }
@@ -1306,10 +1534,18 @@ export class AgentPaymentsService implements AgentPaymentsPort {
     }
     const deliveredAmount = typeof outcome.deliveredAmount === "string" ? outcome.deliveredAmount : null;
     const refundedAmount = typeof outcome.refundedAmount === "string" ? outcome.refundedAmount : null;
-    if (intent.status === "completed" && !deliveredAmount) {
-      throw new AgentPaymentError("conflict", "Receipt is not available yet", "receipt_pending");
+    if (intent.status === "completed") {
+      const minimumRaw = this.settlementMinimum(intent);
+      if (
+        !deliveredAmount ||
+        !/^\d+$/.test(deliveredAmount) ||
+        minimumRaw === null ||
+        BigInt(deliveredAmount) < BigInt(minimumRaw)
+      ) {
+        throw new AgentPaymentError("conflict", "Receipt is not available yet", "receipt_pending");
+      }
     }
-    if (intent.status === "refunded" && !refundedAmount) {
+    if (intent.status === "refunded" && (!refundedAmount || !/^\d+$/.test(refundedAmount) || BigInt(refundedAmount) <= 0n)) {
       throw new AgentPaymentError("conflict", "Receipt is not available yet", "receipt_pending");
     }
     return {
@@ -1321,15 +1557,15 @@ export class AgentPaymentsService implements AgentPaymentsPort {
       sourceChain: intent.sourceChain,
       sourceAsset: intent.sourceAsset,
       sourceAddress: intent.sourceAddress,
-      sourceAmount: (intent.sourceAmount ?? intent.amount).toString(),
+      sourceAmount: baseUnitsString(intent.sourceAmount ?? intent.amount),
       destinationChain: intent.destinationChain,
       destinationAsset: intent.destinationAsset,
       recipient: intent.recipient,
       deliveredAmount,
       refundedAmount,
       feeAsset: intent.feeAsset ?? intent.sourceAsset,
-      feeAmount: (intent.feeAmount ?? 0n).toString(),
-      maxFeeAmount: (intent.maxFeeAmount ?? 0n).toString(),
+      feeAmount: intent.feeAmount != null ? baseUnitsString(intent.feeAmount) : "0",
+      maxFeeAmount: intent.maxFeeAmount != null ? baseUnitsString(intent.maxFeeAmount) : "0",
       depositAddress: intent.depositAddress ?? "",
       refundAddress: intent.refundAddress ?? "",
       txRefs: Array.isArray(outcome.txRefs)
@@ -1344,7 +1580,11 @@ export class AgentPaymentsService implements AgentPaymentsPort {
   // ---- internals: misc ---------------------------------------------------
 
   private enabled(): boolean {
-    return this.config.get<string>(AGENT_PAYMENTS_ENABLED_KEY, "true") === "true";
+    return this.config.get<string>(AGENT_PAYMENTS_ENABLED_KEY, "false") === "true";
+  }
+
+  private mockExecutionEnabled(): boolean {
+    return this.config.get<string>(AGENT_PAYMENTS_MOCK_EXECUTION_KEY, "false") === "true";
   }
 
   private assertEnabled(): void {

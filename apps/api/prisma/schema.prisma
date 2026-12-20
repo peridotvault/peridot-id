@@ -1833,8 +1833,9 @@ model RebalancePreference {
 // Agent Payments (PRD §3/§5/§6) — separate from withdrawal Intent and fiat
 // FiatPayment. A request by an authenticated MCP client to move funds turns
 // into a bounded intent, reviewed and approved by the owning user; agents
-// never receive signing authority. Amounts are integer base units (BigInt),
-// never floats. No private keys, recovery phrases or OAuth tokens are stored.
+// never receive signing authority. Amounts are integer base-unit decimal
+// strings in NUMERIC(78,0) (18-decimal token amounts exceed int64), never
+// floats. No private keys, recovery phrases or OAuth tokens are stored.
 // ---------------------------------------------------------------------------
 
 enum AgentPaymentStatus {
@@ -1874,7 +1875,7 @@ model AgentPaymentIntent {
   sourceAddress        String
   sourceChain          String
   sourceAsset          String
-  amount               BigInt
+  amount               Decimal            @db.Decimal(78, 0)
   amountMode           String
   destinationChain     String
   destinationAsset     String
@@ -1890,11 +1891,11 @@ model AgentPaymentIntent {
   depositAddress       String?
   refundAddress        String?
   feeAsset             String?
-  feeAmount            BigInt?
-  maxFeeAmount         BigInt?
-  sourceAmount         BigInt?
-  destinationAmount    BigInt?
-  destinationMinAmount BigInt?
+  feeAmount            Decimal?           @db.Decimal(78, 0)
+  maxFeeAmount         Decimal?           @db.Decimal(78, 0)
+  sourceAmount         Decimal?           @db.Decimal(78, 0)
+  destinationAmount    Decimal?           @db.Decimal(78, 0)
+  destinationMinAmount Decimal?           @db.Decimal(78, 0)
   approvalDigest       String?
   fundingPlan          Json?
   // At-most-once dispatch claim: unique per intent (and globally unique key).

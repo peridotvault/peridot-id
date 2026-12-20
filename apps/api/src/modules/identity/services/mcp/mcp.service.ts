@@ -153,7 +153,7 @@ export class McpService {
   }
 
   private caller(auth: McpAuth) {
-    return { pid: auth.pid, clientId: auth.clientId, grantId: auth.grantId };
+    return { pid: auth.pid, clientId: auth.clientId, grantId: auth.grantId, scopes: auth.scopes };
   }
 
   private requestPayment(auth: McpAuth, args: Record<string, string>) {

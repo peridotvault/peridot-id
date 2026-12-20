@@ -15,8 +15,13 @@ export const AGENT_PAYMENT_LIST_DEFAULT = 20;
 export const AGENT_PAYMENT_LIST_MAX = 50;
 /** Pending-review cap per PID + client: abuse throttle, not a balance check. */
 export const AGENT_PAYMENT_MAX_OPEN_PER_CLIENT = 25;
-/** Env kill switch: blocks new requests + dispatch; reads/reconciliation stay up. */
+/** Env kill switch: blocks new requests + dispatch; reads/reconciliation stay up. Default OFF. */
 export const AGENT_PAYMENTS_ENABLED_KEY = "PID_AGENT_PAYMENTS_ENABLED";
+/**
+ * Explicit local/test harness opt-in for the simulated mock provider. Default
+ * OFF: simulated providers must never authorize real funds.
+ */
+export const AGENT_PAYMENTS_MOCK_EXECUTION_KEY = "PID_AGENT_PAYMENTS_MOCK_EXECUTION";
 
 const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]{8,128}$/;
 const SOURCE_REF_RE = /^[A-Za-z0-9._:-]{1,64}$/;
@@ -227,10 +232,12 @@ export function quoteViewFromProvider(
   quote: PaymentProviderQuote,
   provider: string,
   providerVersion: string,
+  simulated: boolean,
 ): AgentPaymentQuoteView {
   return {
     provider,
     providerVersion,
+    simulated,
     providerQuoteId: quote.quoteId,
     providerRef: quote.providerRef,
     quoteVersion: quote.quoteVersion,

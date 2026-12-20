@@ -14,6 +14,7 @@ import {
 import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
 import type {
   AgentPaymentDetailView,
+  ClaimAgentPaymentDispatchResponse,
   AgentPaymentErrorCode,
   AgentPaymentPage,
   AgentPaymentReceipt,
@@ -27,6 +28,7 @@ import { FirstPartySessionGuard } from "../../../../shared/first-party-session.g
 import { JwtAuthGuard } from "../../../../shared/jwt-auth.guard";
 import {
   ApproveAgentPaymentDto,
+  DispatchAgentPaymentDto,
   ListAgentPaymentsQueryDto,
   RejectAgentPaymentDto,
   SubmitAgentPaymentDto,
@@ -107,6 +109,25 @@ export class AgentPaymentsController {
   ): Promise<ApproveAgentPaymentResponse> {
     try {
       return await this.payments.approvePayment(user.pid, id, {
+        expectedVersion: dto.expectedVersion,
+        expectedDigest: dto.expectedDigest,
+      });
+    } catch (err) {
+      mapError(err);
+    }
+  }
+
+  @Post(":id/dispatch")
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @UseGuards(JwtAuthGuard, FirstPartySessionGuard, CsrfOriginGuard)
+  async dispatch(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("id", ParseUUIDPipe) id: string,
+    @Body() dto: DispatchAgentPaymentDto,
+  ): Promise<ClaimAgentPaymentDispatchResponse> {
+    try {
+      return await this.payments.claimInjectedDispatch(user.pid, id, {
         expectedVersion: dto.expectedVersion,
         expectedDigest: dto.expectedDigest,
       });

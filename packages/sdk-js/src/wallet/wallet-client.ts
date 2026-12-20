@@ -4,6 +4,7 @@ import { PublicKey } from "@peridotvault/pid-core";
 import { buildExecuteV4Payload, fromHex, keccak256, toHex } from "@peridotvault/pid-core/dist/evm";
 import { b64url, b64urlToBytes, buildActivatePayload, buildActivatePayloadV2, buildActivatePayloadV3, buildActivatePayloadV4, buildExecuteBatchPayloadV4, buildExecutePayloadV4, executeBatchCallHash, buildUpdateAuthorityPayloadV2, buildUpdateAuthorityPayloadV3, buildWithdrawPayload, buildWithdrawPayloadV2, buildWithdrawSolPayloadV4, buildWithdrawTokenPayload, buildWithdrawTokenPayloadV2, buildWithdrawTokenPayloadV4, executeCallHash, pidToSeed32, SolanaAdapter, SolanaRpc } from "@peridotvault/pid-solana";
 import type { NftItem, ParsedTx, PasskeySigner, TokenBalance, TokenInfo, TransactionStatus } from "@peridotvault/pid-solana";
+import { AGENT_PAYMENT_CHAIN_EXPIRY_MARGIN_SECONDS } from "@peridotvault/pid-types";
 import type { ApiError, Authority, Chain, ChainAccount, LinkedWallet, RegistryToken, WalletTransaction } from "@peridotvault/pid-types";
 import { FeePayerManager, type SecretStore } from "@peridotvault/pid-core";
 import { LocalHistoryStore, type HistoryStore, type HistorySyncState } from "@peridotvault/pid-core";
@@ -44,6 +45,11 @@ export interface WithdrawInput {
    * both the resolved account and the deposit address to the API for binding.
    */
   depositAddress?: string;
+  /** Agent-payment intent binding (intent id + reviewed version). */
+  agentPaymentIntentId?: string;
+  agentPaymentVersion?: number;
+  /** Effective payment deadline (ISO) — chain expiry is clamped below it. */
+  agentPaymentExpiresAt?: string;
 }
 
 export interface EvmExecuteInput {
@@ -53,6 +59,31 @@ export interface EvmExecuteInput {
   data: string;
   agentPaymentIntentId?: string;
   agentPaymentVersion?: number;
+  /** Effective payment deadline (ISO) — chain deadline is clamped below it. */
+  agentPaymentExpiresAt?: string;
+}
+
+/** Chain authorization expiry: min(chainTime + 300s, payment deadline − safety margin). */
+function boundChainExpiry(
+  chainTime: number,
+  agentBound: boolean,
+  agentPaymentExpiresAt: string | undefined,
+): number {
+  const now = Math.floor(chainTime);
+  const base = now + 300;
+  if (!agentBound) return base;
+  if (!agentPaymentExpiresAt) {
+    throw new Error("Agent payment deadline is required — review the payment again before signing");
+  }
+  const deadlineSec = Math.floor(Date.parse(agentPaymentExpiresAt) / 1000);
+  if (!Number.isFinite(deadlineSec)) {
+    throw new Error("Agent payment deadline is invalid — review the payment again before signing");
+  }
+  const bound = deadlineSec - AGENT_PAYMENT_CHAIN_EXPIRY_MARGIN_SECONDS;
+  if (bound <= now) {
+    throw new Error("Payment deadline is too close to sign safely — nothing was signed; review the payment again");
+  }
+  return Math.min(base, bound);
 }
 
 export interface EvmExecuteResult {
@@ -579,6 +610,14 @@ export class PeridotWallet {
    */
   async withdraw(input: WithdrawInput, opts?: { expectedPid?: string; onQuote?: FeeApprovalHandler }): Promise<SponsoredSubmitResult> {
     if (!this.passkeySigner) return this.viaPopup("withdraw", input, opts);
+    if (input.agentPaymentIntentId) {
+      if (!Number.isInteger(input.agentPaymentVersion) || (input.agentPaymentVersion as number) < 1) {
+        throw new Error("Agent payment version is required — review the payment again before signing");
+      }
+      if (!input.agentPaymentExpiresAt) {
+        throw new Error("Agent payment deadline is required — review the payment again before signing");
+      }
+    }
     const pid = await this.pid();
     const amount = BigInt(input.amount);
     const accountId = pidToSeed32(pid);
@@ -608,7 +647,11 @@ export class PeridotWallet {
       n: bigint,
       quote: NormalizedFeeQuote,
     ): Promise<SponsoredSubmitResult> => {
-      const expiry = Math.floor(quote.chainTime) + 300;
+      const expiry = boundChainExpiry(
+        quote.chainTime,
+        Boolean(input.agentPaymentIntentId),
+        input.agentPaymentExpiresAt,
+      );
       const maxTotalFee = BigInt(quote.maxTotalFee);
       const p =
         input.asset === "SOL"
@@ -636,6 +679,12 @@ export class PeridotWallet {
         asset: input.asset,
         to: requestTo,
         ...(input.depositAddress ? { depositAddress: input.depositAddress } : {}),
+        ...(input.agentPaymentIntentId
+          ? {
+              agentPaymentIntentId: input.agentPaymentIntentId,
+              agentPaymentVersion: input.agentPaymentVersion,
+            }
+          : {}),
         amount: input.amount,
         nonce: n.toString(),
         expiry,
@@ -719,6 +768,14 @@ export class PeridotWallet {
     if (!/^0x[0-9a-fA-F]{40}$/.test(input.to)) throw new Error("Invalid EVM execute target");
     if (!/^\d+$/.test(input.value)) throw new Error("Invalid EVM execute value");
     if (!/^0x[0-9a-fA-F]*$/.test(input.data)) throw new Error("Invalid EVM execute calldata");
+    if (input.agentPaymentIntentId) {
+      if (!Number.isInteger(input.agentPaymentVersion) || (input.agentPaymentVersion as number) < 1) {
+        throw new Error("Agent payment version is required — review the payment again before signing");
+      }
+      if (!input.agentPaymentExpiresAt) {
+        throw new Error("Agent payment deadline is required — review the payment again before signing");
+      }
+    }
     const base = `/v1/account/evm/${encodeURIComponent(input.chainReference)}/execute`;
     const binding = {
       ...(input.agentPaymentIntentId
@@ -747,7 +804,11 @@ export class PeridotWallet {
     };
 
     const attempt = async (quote: { raw: EvmExecuteQuoteView; normalized: NormalizedFeeQuote }): Promise<EvmExecuteResult> => {
-      const deadline = Math.floor(quote.normalized.chainTime) + 300;
+      const deadline = boundChainExpiry(
+        quote.normalized.chainTime,
+        Boolean(input.agentPaymentIntentId),
+        input.agentPaymentExpiresAt,
+      );
       const payload = buildExecuteV4Payload({
         chainId: BigInt(input.chainReference),
         account: quote.raw.smartAccountAddress,

@@ -91,7 +91,7 @@ describe("MCP agent payment tools", () => {
       AUTH,
     );
     expect(toolError(out)).toBe(false);
-    expect(payments.requestPayment).toHaveBeenCalledWith(CALLER, {
+    expect(payments.requestPayment).toHaveBeenCalledWith({ ...CALLER, scopes: AUTH.scopes }, {
       idempotencyKey: REQUEST_ARGS.idempotencyKey,
       sourceRef: REQUEST_ARGS.sourceRef,
       sourceChain: REQUEST_ARGS.sourceChain,
@@ -131,7 +131,10 @@ describe("MCP agent payment tools", () => {
       { ...AUTH, scopes: ["payments:read"] },
     );
     expect(toolError(allowedRead)).toBe(false);
-    expect(payments.getPayment).toHaveBeenCalledWith(CALLER, "00000000-0000-4000-8000-000000000000");
+    expect(payments.getPayment).toHaveBeenCalledWith(
+      { ...CALLER, scopes: ["payments:read"] },
+      "00000000-0000-4000-8000-000000000000",
+    );
   });
 
   it("validates bounded tool arguments before calling the seam", async () => {
@@ -164,7 +167,7 @@ describe("MCP agent payment tools", () => {
       AUTH,
     );
     expect(payments.listPayments).toHaveBeenCalledWith(
-      CALLER,
+      { ...CALLER, scopes: AUTH.scopes },
       "00000000-0000-4000-8000-000000000000",
       10,
     );
@@ -175,7 +178,10 @@ describe("MCP agent payment tools", () => {
       }),
       AUTH,
     );
-    expect(payments.getPaymentReceipt).toHaveBeenCalledWith(CALLER, "00000000-0000-4000-8000-000000000000");
+    expect(payments.getPaymentReceipt).toHaveBeenCalledWith(
+      { ...CALLER, scopes: AUTH.scopes },
+      "00000000-0000-4000-8000-000000000000",
+    );
     expect(toolError(receipt)).toBe(false);
   });
 

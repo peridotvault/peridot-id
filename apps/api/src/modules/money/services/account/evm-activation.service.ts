@@ -21,9 +21,13 @@ import {
 import { ConfigService } from "@nestjs/config";
 import type { ChainAccountStatus } from "@prisma/client";
 import { createHash, randomUUID } from "node:crypto";
-import type { AgentPaymentFundingPlan } from "@peridotvault/pid-types";
+import { AGENT_PAYMENT_CHAIN_EXPIRY_MARGIN_SECONDS, type AgentPaymentFundingPlan } from "@peridotvault/pid-types";
 import { EvmAdapter, EvmRpc, buildErc20Transfer, buildViewCalldata, fromAscii, keccak256, toHex } from "@peridotvault/pid-evm";
 import { ChainRegistryService, type RegistryChain } from "../../../../integrations/chain/chain-registry.service";
+import {
+  AgentPaymentDispatchGate,
+  toNestAgentPaymentError,
+} from "../agent-payments/agent-payment-dispatch.gate";
 import { classifyActivation, requireActiveAuthority } from "../../../../shared/activation";
 import { ACCOUNT_TYPE_SMART, EIP155_NAMESPACE } from "../../../../shared/chains";
 import {
@@ -206,6 +210,7 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
     private readonly chains: ChainRegistryService,
     private readonly idempotency: RelayerIdempotencyService,
     private readonly breaker: CircuitBreakerService,
+    private readonly agentPayments: AgentPaymentDispatchGate,
     @Optional() private readonly fees?: FeePolicyService,
   ) {}
 
@@ -862,6 +867,7 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
     await this.requireActiveExecuteAccount(user.pid, chainReference, row.address);
     await this.requireEvmRelayer(chainReference);
     await this.assertAgentPaymentBinding(user.pid, chainReference, row.address, dto);
+    await this.precheckAgentPayment(user.pid, chainReference, row.id, dto);
 
     const rpc = await this.rpcFor(chainReference);
     const version = 2;
@@ -927,14 +933,66 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
     this.validateExecuteCall(dto);
     await this.requireActiveExecuteAccount(user.pid, chainReference, row.address);
     await this.requireEvmRelayer(chainReference);
-    await this.assertAgentPaymentBinding(user.pid, chainReference, row.address, dto);
-    const out = await this.relayExecute(user, chainReference, row.address, dto, dto.firstActionId ?? randomUUID());
+    const binding = await this.assertAgentPaymentBinding(user.pid, chainReference, row.address, dto);
+    const out = await this.relayExecute(
+      user,
+      chainReference,
+      row.address,
+      dto,
+      dto.firstActionId ?? randomUUID(),
+      binding
+        ? {
+            pid: user.pid,
+            intentId: dto.agentPaymentIntentId as string,
+            expectedVersion: dto.agentPaymentVersion as number,
+            expectedDigest: binding.approvalDigest,
+            sourceAccountId: row.id,
+            chain: `eip155:${chainReference}`,
+          }
+        : undefined,
+    );
+    if (out.agentClaim) {
+      await this.agentPayments
+        .markBroadcast({
+          pid: user.pid,
+          intentId: out.agentClaim.intentId,
+          claimId: out.agentClaim.claimId,
+          expectedVersion: out.agentClaim.version,
+          chainTxHash: out.hash,
+          signedOperationRef: `evm:${chainReference}:${out.hash}`,
+          now: new Date(),
+        })
+        .catch((err) =>
+          this.logger.warn(`agent payment broadcast attach failed for ${out.hash}: ${(err as Error).message}`),
+        );
+    }
     return {
       txHash: out.hash,
       status: "confirmed",
       networkFeeWei: out.networkFee.toString(),
       protocolFeeWei: out.protocolFee.toString(),
     };
+  }
+
+  /** Shared live pre-dispatch check (kill switch, grant/source, provider simulation, deadlines). */
+  private async precheckAgentPayment(
+    pid: string,
+    chainReference: string,
+    sourceAccountId: string,
+    dto: { agentPaymentIntentId?: string; agentPaymentVersion?: number },
+  ): Promise<void> {
+    if (!dto.agentPaymentIntentId) return;
+    try {
+      await this.agentPayments.precheck({
+        pid,
+        intentId: dto.agentPaymentIntentId,
+        version: dto.agentPaymentVersion,
+        sourceAccountId,
+        chain: `eip155:${chainReference}`,
+      });
+    } catch (err) {
+      throw toNestAgentPaymentError(err);
+    }
   }
 
   private validateExecuteCall(dto: { to: string; value: string; data: string }): void {
@@ -1018,9 +1076,16 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
     pid: string,
     chainReference: string,
     accountAddress: string,
-    dto: { to: string; value: string; data: string; agentPaymentIntentId?: string; agentPaymentVersion?: number },
-  ): Promise<void> {
-    if (!dto.agentPaymentIntentId) return;
+    dto: {
+      to: string;
+      value: string;
+      data: string;
+      deadline?: number;
+      agentPaymentIntentId?: string;
+      agentPaymentVersion?: number;
+    },
+  ): Promise<{ approvalDigest: string; deadlineMs: number } | null> {
+    if (!dto.agentPaymentIntentId) return null;
     if (!Number.isInteger(dto.agentPaymentVersion) || (dto.agentPaymentVersion as number) < 1) {
       throw new UnprocessableEntityException("Payment version is required for bound funding");
     }
@@ -1028,6 +1093,13 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
       where: { id: dto.agentPaymentIntentId, pid },
     });
     if (!intent) throw new NotFoundException("Payment request not found");
+    if (intent.dispatchClaimId) {
+      throw new ConflictException({
+        code: "conflict",
+        reason: "already_dispatched",
+        message: "Payment was already dispatched — check its status",
+      });
+    }
     if (intent.status !== "approved") {
       throw new ConflictException({
         code: "conflict",
@@ -1092,6 +1164,36 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
         "Funding operation does not match the approved payment plan — nothing was signed or sent.",
       );
     }
+    // M3: chain authorization must end before the reviewed payment deadline.
+    const planExpiry = Date.parse(plan.expiresAt);
+    const deadlines = [
+      intent.expiresAt.getTime(),
+      ...(Number.isFinite(planExpiry) ? [planExpiry] : []),
+      ...(intent.executionExpiresAt ? [intent.executionExpiresAt.getTime()] : []),
+      ...(intent.quoteExpiresAt ? [intent.quoteExpiresAt.getTime()] : []),
+    ];
+    const deadlineMs = Math.min(...deadlines);
+    if (!Number.isFinite(deadlineMs)) {
+      throw new ConflictException({ code: "conflict", reason: "missing_funding_plan", message: "Payment has no valid deadline" });
+    }
+    const rpc = await this.rpcFor(chainReference);
+    const chainNow = await rpc.blockTimestamp().catch(() => Math.floor(Date.now() / 1000));
+    const maxDeadlineSec = Math.floor(deadlineMs / 1000) - AGENT_PAYMENT_CHAIN_EXPIRY_MARGIN_SECONDS;
+    if (maxDeadlineSec <= chainNow) {
+      throw new ConflictException({
+        code: "conflict",
+        reason: "fresh_review_required",
+        message: "Payment deadline is too close to sign safely — review and approve again",
+      });
+    }
+    if (dto.deadline !== undefined && dto.deadline > maxDeadlineSec) {
+      throw new ConflictException({
+        code: "conflict",
+        reason: "deadline_exceeds_payment",
+        message: "Authorization deadline exceeds the payment deadline — re-quote and sign again",
+      });
+    }
+    return { approvalDigest: intent.approvalDigest, deadlineMs };
   }
 
   /**
@@ -1116,7 +1218,20 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
       assertion: { id: string; r: string; s: string; authenticatorData: string; clientDataJSON: string };
     },
     firstActionId: string,
-  ): Promise<{ hash: string; networkFee: bigint; protocolFee: bigint }> {
+    agentBinding?: {
+      pid: string;
+      intentId: string;
+      expectedVersion: number;
+      expectedDigest: string;
+      sourceAccountId: string;
+      chain: string;
+    },
+  ): Promise<{
+    hash: string;
+    networkFee: bigint;
+    protocolFee: bigint;
+    agentClaim?: { intentId: string; claimId: string; version: number };
+  }> {
     const chain = await this.chainOrThrow(chainReference);
     const feeChain = evmReferenceToFeeChain(chain.reference);
     const adapter = await this.adapterFor(chainReference);
@@ -1222,12 +1337,44 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
       r,
       s,
     });
+    let agentClaim: { intentId: string; claimId: string; version: number } | undefined;
+    if (agentBinding) {
+      // H2: atomically claim dispatch right before broadcast (after fee checks).
+      let claimed;
+      try {
+        claimed = await this.agentPayments.claim({
+          pid: agentBinding.pid,
+          intentId: agentBinding.intentId,
+          expectedVersion: agentBinding.expectedVersion,
+          expectedDigest: agentBinding.expectedDigest,
+          sourceAccountId: agentBinding.sourceAccountId,
+          chain: agentBinding.chain,
+        });
+      } catch (err) {
+        throw toNestAgentPaymentError(err);
+      }
+      agentClaim = {
+        intentId: agentBinding.intentId,
+        claimId: claimed.claimId,
+        version: claimed.intent.version,
+      };
+      // H3: re-check live revocation/narrowing/kill switch immediately before broadcast.
+      try {
+        await this.agentPayments.recheck({
+          pid: agentBinding.pid,
+          intentId: agentBinding.intentId,
+          claimId: claimed.claimId,
+        });
+      } catch (err) {
+        throw toNestAgentPaymentError(err);
+      }
+    }
     const exec = await this.broadcastExecute(chainReference, user.pid, accountAddress, dto, secret, execData);
     if (exec.resolved) {
       if (!exec.signature) {
         throw new ServiceUnavailableException("Execute outcome is unclear — check the wallet status before retrying");
       }
-      return { hash: exec.signature, networkFee, protocolFee };
+      return { hash: exec.signature, networkFee, protocolFee, ...(agentClaim ? { agentClaim } : {}) };
     }
     const receipt = exec.receipt;
     await this.prisma.transaction
@@ -1261,7 +1408,7 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
     await this.reconcileExecute(user.pid, chainReference, receipt, networkFee, protocolFee, version, firstActionId).catch(
       (err) => this.logger.warn(`evm execute reconcile failed for ${receipt.hash}: ${(err as Error).message}`),
     );
-    return { hash: receipt.hash, networkFee, protocolFee };
+    return { hash: receipt.hash, networkFee, protocolFee, ...(agentClaim ? { agentClaim } : {}) };
   }
 
   /**

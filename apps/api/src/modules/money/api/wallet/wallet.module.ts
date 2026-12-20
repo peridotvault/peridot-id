@@ -3,6 +3,7 @@ import { Module } from "@nestjs/common";
 import { ChainModule } from "../../../../integrations/chain/chain.module";
 import { FeeModule } from "../fee/fee.module";
 import { RelayerModule } from "../relayer/relayer.module";
+import { AgentPaymentDispatchModule } from "../../services/agent-payments/agent-payment-dispatch.module";
 import { WalletController } from "./wallet.controller";
 import { RotateService } from "../../services/wallet/rotate.service";
 import { SponsoredWithdrawService } from "../../services/wallet/sponsored-withdraw.service";
@@ -14,7 +15,7 @@ import { JupiterProvider } from "../../../../integrations/market/jupiter-provide
 import { RebalancePreferenceService } from "../../services/wallet/rebalance-preference.service";
 
 @Module({
-  imports: [SharedModule, ChainModule, FeeModule, RelayerModule],
+  imports: [SharedModule, ChainModule, FeeModule, RelayerModule, AgentPaymentDispatchModule],
   controllers: [WalletController],
   providers: [WalletService, SponsoredWithdrawService, RotateService, SwapService, EvmSwapService, KyberSwapProvider, JupiterProvider, RebalancePreferenceService],
 })

@@ -3,6 +3,27 @@ import { keccak256, fromAscii, toHex, EvmAdapter, buildErc20Transfer } from "@pe
 import { EvmActivationService, deployGasEstimateFor, DEPLOY_GAS_ESTIMATE_DEFAULT, ACTIVATION_IN_PROGRESS } from "../../../../../src/modules/money/services/account/evm-activation.service";
 import { mockSecurity, mockIdempotency, mockBreaker, COSE_HEX } from "../../../../fixtures/factories";
 import { coseToRawXy } from "../../../../../src/shared/cose";
+import { AgentPaymentGateError } from "../../../../../src/shared/agent-payment-dispatch";
+
+function makeGate() {
+  return {
+    precheck: jest.fn(async () => ({
+      intent: { id: "pay-intent-1" },
+      plan: {},
+      deadlineMs: Date.now() + 60_000,
+    })),
+    claim: jest.fn(async (input: { expectedVersion: number }) => ({
+      intent: { id: "pay-intent-1", version: input.expectedVersion + 1 },
+      attempt: {},
+      claimId: "claim-1",
+      plan: {},
+      deadlineMs: Date.now() + 60_000,
+    })),
+    recheck: jest.fn(async () => ({ intent: {}, plan: {}, deadlineMs: Date.now() + 60_000 })),
+    markBroadcast: jest.fn(async () => ({ intent: {}, attempt: null })),
+    chainExpiryBound: (deadlineMs: number) => Math.floor(deadlineMs / 1000) - 30,
+  };
+}
 
 const IDENTITY_ID = "pid_01HASH";
 const FACTORY = "0x4e59b44847b379578588920cA78FbF26c0B4956C";
@@ -12,6 +33,7 @@ const IMPL = "0x0000000000000000000000000000000000000001";
 let code = "0x";
 let balance = "0x0";
 let gasPrice = "0x3b9aca00"; // 1 gwei
+let blockTimestamp = "0x3b9aca00";
 // eth_call overrides by calldata; default = exact authority match.
 let viewOverrides: Record<string, string> = {};
 
@@ -39,7 +61,7 @@ function mockFetch() {
         : method === "eth_getBalance"
           ? balance
           : method === "eth_getBlockByNumber"
-            ? { timestamp: "0x3b9aca00" }
+            ? { timestamp: blockTimestamp }
             : method === "eth_call"
               ? (viewOverrides[params?.[0]?.data ?? ""] ?? defaultView(params?.[0]?.data ?? ""))
               : gasPrice;
@@ -134,14 +156,16 @@ function setup(relayerSecret?: string, fees?: unknown) {
     relayerSecretFor: jest.fn(async () => relayerSecret ?? null),
     invalidate: jest.fn(),
   };
-  const service = new EvmActivationService(prisma as never, config as never, security as never, chains as never, mockIdempotency() as never, mockBreaker() as never, fees as never);
-  return { service, prisma, config, security };
+  const gate = makeGate();
+  const service = new EvmActivationService(prisma as never, config as never, security as never, chains as never, mockIdempotency() as never, mockBreaker() as never, gate as never, fees as never);
+  return { service, prisma, config, security, gate };
 }
 
 beforeEach(() => {
   code = "0x";
   balance = "0x0";
   gasPrice = "0x3b9aca00";
+  blockTimestamp = "0x3b9aca00";
   viewOverrides = {};
   mockFetch();
 });
@@ -253,7 +277,7 @@ describe("EvmActivationService", () => {
           : method === "eth_getBalance"
             ? balance
             : method === "eth_getBlockByNumber"
-              ? { timestamp: "0x3b9aca00" }
+              ? { timestamp: blockTimestamp }
               : method === "eth_call"
                 ? defaultView(params?.[0]?.data ?? "")
                 : gasPrice;
@@ -299,7 +323,7 @@ describe("EvmActivationService", () => {
           : method === "eth_getBalance"
             ? balance
             : method === "eth_getBlockByNumber"
-              ? { timestamp: "0x3b9aca00" }
+              ? { timestamp: blockTimestamp }
               : method === "eth_call"
                 ? defaultView(params?.[0]?.data ?? "")
                 : gasPrice;
@@ -408,7 +432,7 @@ describe("EvmActivationService", () => {
           : method === "eth_getBalance"
             ? balance
             : method === "eth_getBlockByNumber"
-              ? { timestamp: "0x3b9aca00" }
+              ? { timestamp: blockTimestamp }
               : method === "eth_call"
                 ? defaultView(params?.[0]?.data ?? "")
                 : method === "eth_getTransactionByHash"
@@ -504,7 +528,7 @@ describe("EvmActivationService", () => {
           : method === "eth_getBalance"
             ? balance
             : method === "eth_getBlockByNumber"
-              ? { timestamp: "0x3b9aca00" }
+              ? { timestamp: blockTimestamp }
               : method === "eth_call"
                 ? defaultView(params?.[0]?.data ?? "")
                 : gasPrice;
@@ -704,7 +728,7 @@ describe("EVM lazy first-action (WS2 — WS1 §3.1/§5/§7)", () => {
           : method === "eth_getBalance"
             ? balance
             : method === "eth_getBlockByNumber"
-              ? { timestamp: "0x3b9aca00" }
+              ? { timestamp: blockTimestamp }
               : method === "eth_call"
                 ? defaultView(params?.[0]?.data ?? "")
                 : gasPrice;
@@ -1150,5 +1174,75 @@ describe("EVM post-activation execute + agent-payment plan binding", () => {
     expect(first.txHash).toBe("0xonce");
     expect(second.txHash).toBe("0xonce");
     expect((service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx).toHaveBeenCalledTimes(1);
+  });
+
+  it("invokes the shared pre-dispatch gate on quote/submit and refuses before broadcast when it rejects", async () => {
+    code = "0x6080604052";
+    balance = "0x" + (10n ** 18n).toString(16);
+    const { service, prisma, gate } = setup("0x" + "11".repeat(32));
+    (prisma.agentPaymentIntent.findFirst as jest.Mock).mockResolvedValue(intent());
+    mockExecuteLeg(service as never, "0xbound");
+    const call = erc20Call();
+    await service.quoteExecute({ pid: IDENTITY_ID }, "97", { ...call, ...binding(intent()) });
+    expect(gate.precheck).toHaveBeenCalledWith(
+      expect.objectContaining({ pid: IDENTITY_ID, intentId: INTENT_ID, version: 4, chain: CHAIN }),
+    );
+    gate.precheck.mockRejectedValueOnce(new AgentPaymentGateError("capability_error", "grant_unavailable", "Payment grant is no longer active or sufficient"));
+    const refusedQuote = await service
+      .quoteExecute({ pid: IDENTITY_ID }, "97", { ...call, ...binding(intent()) })
+      .catch((e: unknown) => e);
+    expect(refusedQuote).toBeInstanceOf(UnprocessableEntityException);
+
+    gate.claim.mockRejectedValueOnce(new AgentPaymentGateError("conflict", "already_dispatched", "Payment was already dispatched"));
+    const replay = await service
+      .execute({ pid: IDENTITY_ID }, "97", executeDto(call, binding(intent())))
+      .catch((e: unknown) => e);
+    expect(replay).toBeInstanceOf(ConflictException);
+    expect((replay as ConflictException).getResponse()).toMatchObject({ reason: "already_dispatched" });
+    expect((service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx).not.toHaveBeenCalled();
+
+    gate.claim.mockResolvedValue({
+      intent: { id: INTENT_ID, version: 5 },
+      attempt: {},
+      claimId: "claim-2",
+      plan: {},
+      deadlineMs: Date.now() + 60_000,
+    });
+    gate.recheck.mockRejectedValueOnce(new AgentPaymentGateError("feature_disabled", "kill_switch", "Agent payments are disabled"));
+    const revoked = await service
+      .execute({ pid: IDENTITY_ID }, "97", executeDto(call, binding(intent())))
+      .catch((e: unknown) => e);
+    expect(revoked).toBeInstanceOf(ServiceUnavailableException);
+    expect((service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx).not.toHaveBeenCalled();
+  });
+
+  it("clamps EVM chain authorizations to the reviewed payment deadline", async () => {
+    code = "0x6080604052";
+    balance = "0x" + (10n ** 18n).toString(16);
+    const { service, prisma } = setup("0x" + "11".repeat(32));
+    mockExecuteLeg(service as never, "0xclamped");
+    const call = erc20Call();
+    // Align the mocked chain clock with wall time for the payment deadline.
+    const nowSec = Math.floor(Date.now() / 1000);
+    blockTimestamp = "0x" + nowSec.toString(16);
+    // Deadline 10s away leaves no safety margin.
+    const nearPlan = plan({ expiresAt: new Date((nowSec + 10) * 1000).toISOString() });
+    const near = intent({ fundingPlan: nearPlan, expiresAt: new Date((nowSec + 10) * 1000), executionExpiresAt: new Date((nowSec + 10) * 1000) });
+    (prisma.agentPaymentIntent.findFirst as jest.Mock).mockResolvedValue(near);
+    const nearErr = await service
+      .execute({ pid: IDENTITY_ID }, "97", executeDto(call, { ...binding(near), deadline: nowSec + 300 }))
+      .catch((e: unknown) => e);
+    expect(nearErr).toBeInstanceOf(ConflictException);
+    expect((nearErr as ConflictException).getResponse()).toMatchObject({ reason: "fresh_review_required" });
+    // Deadline beyond the payment deadline - margin is rejected.
+    const boundPlan = plan({ expiresAt: new Date((nowSec + 200) * 1000).toISOString() });
+    const bound = intent({ fundingPlan: boundPlan, expiresAt: new Date((nowSec + 200) * 1000), executionExpiresAt: new Date((nowSec + 200) * 1000) });
+    (prisma.agentPaymentIntent.findFirst as jest.Mock).mockResolvedValue(bound);
+    const tooLong = await service
+      .execute({ pid: IDENTITY_ID }, "97", executeDto(call, { ...binding(bound), deadline: nowSec + 300 }))
+      .catch((e: unknown) => e);
+    expect(tooLong).toBeInstanceOf(ConflictException);
+    expect((tooLong as ConflictException).getResponse()).toMatchObject({ reason: "deadline_exceeds_payment" });
+    expect((service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx).not.toHaveBeenCalled();
   });
 });

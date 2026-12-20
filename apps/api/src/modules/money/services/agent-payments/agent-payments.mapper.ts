@@ -16,6 +16,7 @@ import type {
   AgentPaymentEventRow,
   AgentPaymentIntentRow,
 } from "../../repositories/agent-payments/agent-payments.repository";
+import { baseUnitsString } from "../../../../shared/agent-payment-dispatch";
 
 export interface PaymentLinks {
   approvalUrl: (id: string) => string;
@@ -25,15 +26,27 @@ function iso(value: Date | null): string | null {
   return value ? value.toISOString() : null;
 }
 
+function unitsOr(value: unknown, fallback: string): string {
+  if (value === null || value === undefined) return fallback;
+  try {
+    return baseUnitsString(value);
+  } catch {
+    return fallback;
+  }
+}
+
 function fallbackQuote(intent: AgentPaymentIntentRow): AgentPaymentQuoteView {
-  const sourceAmount = (intent.sourceAmount ?? intent.amount).toString();
-  const destinationAmount = (intent.destinationAmount ?? intent.amount).toString();
-  const destinationMinAmount = (intent.destinationMinAmount ?? intent.amount).toString();
-  const feeAmount = (intent.feeAmount ?? 0n).toString();
-  const maxFeeAmount = (intent.maxFeeAmount ?? 0n).toString();
+  const amount = unitsOr(intent.amount, "0");
+  const sourceAmount = unitsOr(intent.sourceAmount, amount);
+  const destinationAmount = unitsOr(intent.destinationAmount, amount);
+  const destinationMinAmount = unitsOr(intent.destinationMinAmount, amount);
+  const feeAmount = unitsOr(intent.feeAmount, "0");
+  const maxFeeAmount = unitsOr(intent.maxFeeAmount, "0");
   return {
     provider: intent.provider,
     providerVersion: intent.providerVersion,
+    // Unknown legacy rows fail closed for wallet signing.
+    simulated: true,
     providerQuoteId: intent.providerQuoteId ?? "",
     providerRef: intent.providerRef ?? "",
     quoteVersion: intent.providerQuoteVersion ?? "",
@@ -122,6 +135,7 @@ export function mapView(intent: AgentPaymentIntentRow, links: PaymentLinks): Age
     failedAt: iso(intent.failedAt),
     signedOperationRef: intent.signedOperationRef,
     chainTxHash: intent.chainTxHash,
+    dispatchClaimId: intent.dispatchClaimId ?? null,
     reconciliationRequired: intent.status === ("reconciliation_required" as AgentPaymentStatus),
   };
 }

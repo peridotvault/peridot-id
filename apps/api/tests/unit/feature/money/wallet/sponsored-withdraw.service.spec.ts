@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, ServiceUnavailableException, UnprocessableEntityException } from "@nestjs/common";
 import { SponsoredWithdrawService } from "../../../../../src/modules/money/services/wallet/sponsored-withdraw.service";
 import { SOLANA_DEVNET_REFERENCE, SOLANA_TESTNET_REFERENCE } from "../../../../../src/shared/chains";
+import { AgentPaymentGateError } from "../../../../../src/shared/agent-payment-dispatch";
 import { mockSecurity, mockIdempotency, mockBreaker, solanaRelayerConfig, minimalChainsStub, COSE_HEX } from "../../../../fixtures/factories";
 
 
@@ -72,6 +73,52 @@ jest.mock("@peridotvault/pid-solana", () => ({
   b64urlToBytes: jest.fn((s: string) => Uint8Array.from(Buffer.from(s, "base64url"))),
 }));
 
+function makeGate() {
+  return {
+    precheck: jest.fn(async () => ({
+      intent: { id: "payment-intent-1" },
+      plan: agentPlan(),
+      deadlineMs: Date.now() + 60_000,
+    })),
+    claim: jest.fn(async (input: { expectedVersion: number }) => ({
+      intent: { id: "payment-intent-1", version: input.expectedVersion + 1 },
+      attempt: {},
+      claimId: "claim-1",
+      plan: agentPlan(),
+      deadlineMs: Date.now() + 60_000,
+    })),
+    recheck: jest.fn(async () => ({ intent: {}, plan: agentPlan(), deadlineMs: Date.now() + 60_000 })),
+    markBroadcast: jest.fn(async () => ({ intent: {}, attempt: null })),
+    chainExpiryBound: (deadlineMs: number) => Math.floor(deadlineMs / 1000) - 30,
+  };
+}
+
+function agentPlan(overrides: Record<string, unknown> = {}) {
+  return {
+    intentId: "payment-intent-1",
+    digest: "a".repeat(64),
+    provider: "mock",
+    providerVersion: "1.0.0",
+    simulated: false,
+    sourceChain: "solana:devnet",
+    sourceAsset: "solana:devnet/SOL",
+    sourceAmount: "5000000",
+    destinationChain: "solana:devnet",
+    destinationAsset: "solana:devnet/SOL",
+    destinationAmount: "4990000",
+    destinationMinAmount: "4900000",
+    feeAsset: "solana:devnet/SOL",
+    feeAmount: "10000",
+    maxFeeAmount: "22000",
+    depositAddress: DEST,
+    refundAddress: SMART_ADDR,
+    recipient: DEST,
+    privacyMode: "basic",
+    expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    ...overrides,
+  };
+}
+
 function setup(fees?: unknown) {
   const config = solanaRelayerConfig();
   const security = mockSecurity();
@@ -92,8 +139,9 @@ function setup(fees?: unknown) {
   chains.solanaProgramId.mockResolvedValue("PidProgram1111111111111111111111111111111");
   const idempotency = mockIdempotency();
   const breaker = mockBreaker();
-  const service = new SponsoredWithdrawService(prisma as never, config as never, security as never, chains as never, idempotency as never, breaker as never, fees as never);
-  return { service, security, idempotency, prisma };
+  const gate = makeGate();
+  const service = new SponsoredWithdrawService(prisma as never, config as never, security as never, chains as never, idempotency as never, breaker as never, gate as never, fees as never);
+  return { service, security, idempotency, prisma, gate, config };
 }
 
 const assertion = {
@@ -854,5 +902,170 @@ describe("SponsoredWithdrawService — DB fee legs ignored (ANT-743 pure percent
     expect(out.signature).toBe("sig-sponsor-sol");
     expect(out.protocolFeeLamports).toBe("2500");
     expect(out.feePolicyWarning).toMatch(/v1.*v2/);
+  });
+
+
+});
+
+describe("SponsoredWithdrawService — agent payment funding binding", () => {
+  const agentDto = { ...base, agentPaymentIntentId: "payment-intent-1", agentPaymentVersion: 3 };
+
+  it("claims dispatch before broadcast, rechecks immediately before broadcast and records the signature", async () => {
+    const { service, gate } = setup();
+    const res = await service.withdraw(IDENTITY_ID, agentDto);
+    expect(res.signature).toBe("sig-sponsor-sol");
+    expect(gate.precheck).toHaveBeenCalledWith(
+      expect.objectContaining({ pid: IDENTITY_ID, intentId: "payment-intent-1", version: 3, sourceAccountId: "chain-1" }),
+    );
+    expect(gate.claim).toHaveBeenCalledWith(
+      expect.objectContaining({ pid: IDENTITY_ID, intentId: "payment-intent-1", expectedVersion: 3 }),
+    );
+    expect(gate.recheck).toHaveBeenCalledWith(
+      expect.objectContaining({ pid: IDENTITY_ID, intentId: "payment-intent-1", claimId: "claim-1" }),
+    );
+    expect(gate.markBroadcast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        intentId: "payment-intent-1",
+        claimId: "claim-1",
+        chainTxHash: "sig-sponsor-sol",
+        signedOperationRef: "solana:sig-sponsor-sol",
+      }),
+    );
+    expect(gate.claim.mock.invocationCallOrder[0]).toBeLessThan(
+      adapterMock.sponsoredWithdrawSolV4.mock.invocationCallOrder[0],
+    );
+    expect(gate.recheck.mock.invocationCallOrder[0]).toBeLessThan(
+      adapterMock.sponsoredWithdrawSolV4.mock.invocationCallOrder[0],
+    );
+  });
+
+  it("refuses live revocation / kill switch / simulated provider before any broadcast", async () => {
+    for (const error of [
+      new AgentPaymentGateError("feature_disabled", "kill_switch", "Agent payments are disabled"),
+      new AgentPaymentGateError("capability_error", "grant_unavailable", "Payment grant is no longer active or sufficient"),
+      new AgentPaymentGateError("capability_error", "simulated_provider", "Simulated payment providers cannot fund real transfers"),
+      new AgentPaymentGateError("capability_error", "source_unavailable", "Payment source is no longer active"),
+      new AgentPaymentGateError("capability_error", "identity_inactive", "Identity is not active"),
+    ]) {
+      const { service, gate } = setup();
+      jest.clearAllMocks();
+      gate.precheck.mockRejectedValueOnce(error);
+      await expect(service.withdraw(IDENTITY_ID, agentDto)).rejects.toThrow(
+        error.code === "feature_disabled" ? ServiceUnavailableException : UnprocessableEntityException,
+      );
+      expect(gate.claim).not.toHaveBeenCalled();
+      expect(adapterMock.sponsoredWithdrawSolV4).not.toHaveBeenCalled();
+      expect(adapterMock.sponsoredActivatePlusWithdrawSolV4).not.toHaveBeenCalled();
+    }
+  });
+
+  it("does not broadcast when the claim fails or the pre-broadcast recheck fails", async () => {
+    const { service, gate } = setup();
+    gate.claim.mockRejectedValueOnce(new AgentPaymentGateError("conflict", "already_dispatched", "Payment was already dispatched"));
+    const replay = await service.withdraw(IDENTITY_ID, agentDto).catch((e: unknown) => e);
+    expect(replay).toBeInstanceOf(ConflictException);
+    expect((replay as ConflictException).getResponse()).toMatchObject({ reason: "already_dispatched" });
+    expect(adapterMock.sponsoredWithdrawSolV4).not.toHaveBeenCalled();
+
+    const second = setup();
+    second.gate.recheck.mockRejectedValueOnce(new AgentPaymentGateError("capability_error", "grant_unavailable", "Payment grant is no longer active or sufficient"));
+    const revoked = await second.service.withdraw(IDENTITY_ID, agentDto).catch((e: unknown) => e);
+    expect(revoked).toBeInstanceOf(UnprocessableEntityException);
+    expect(adapterMock.sponsoredWithdrawSolV4).not.toHaveBeenCalled();
+  });
+
+  it("rejects a stale nonce before claiming or broadcasting", async () => {
+    const { service, gate } = setup();
+    adapterMock.getNonce.mockResolvedValueOnce(9n);
+    await expect(service.withdraw(IDENTITY_ID, agentDto)).rejects.toThrow(ConflictException);
+    expect(gate.claim).not.toHaveBeenCalled();
+    expect(adapterMock.sponsoredWithdrawSolV4).not.toHaveBeenCalled();
+  });
+
+  it("binds the frozen plan (amount, asset, deposit target) and rejects mismatches before claim/broadcast", async () => {
+    const amount = setup();
+    amount.gate.precheck.mockResolvedValueOnce({
+      intent: { id: "payment-intent-1" },
+      plan: agentPlan({ sourceAmount: "6000000" }),
+      deadlineMs: Date.now() + 60_000,
+    });
+    await expect(amount.service.withdraw(IDENTITY_ID, agentDto)).rejects.toThrow(UnprocessableEntityException);
+
+    const asset = setup();
+    asset.gate.precheck.mockResolvedValueOnce({
+      intent: { id: "payment-intent-1" },
+      plan: agentPlan({ sourceAsset: "solana:devnet/spl:USDCmint11111111111111111111111111111111" }),
+      deadlineMs: Date.now() + 60_000,
+    });
+    await expect(asset.service.withdraw(IDENTITY_ID, agentDto)).rejects.toThrow(UnprocessableEntityException);
+
+    const dest = setup();
+    dest.gate.precheck.mockResolvedValueOnce({
+      intent: { id: "payment-intent-1" },
+      plan: agentPlan({ depositAddress: "DeSt2222222222222222222222222222222222222" }),
+      deadlineMs: Date.now() + 60_000,
+    });
+    await expect(dest.service.withdraw(IDENTITY_ID, agentDto)).rejects.toThrow(UnprocessableEntityException);
+    expect(dest.gate.claim).not.toHaveBeenCalled();
+    expect(adapterMock.sponsoredWithdrawSolV4).not.toHaveBeenCalled();
+  });
+
+  it("clamps the Solana chain authorization expiry to the payment deadline", async () => {
+    // chainTime mock is 1_000_000. Deadline 10s away leaves no margin.
+    const near = setup();
+    near.gate.precheck.mockResolvedValueOnce({
+      intent: { id: "payment-intent-1" },
+      plan: agentPlan(),
+      deadlineMs: (1_000_000 + 10) * 1000,
+    });
+    const nearErr = await near.service.withdraw(IDENTITY_ID, agentDto).catch((e: unknown) => e);
+    expect(nearErr).toBeInstanceOf(ConflictException);
+    expect((nearErr as ConflictException).getResponse()).toMatchObject({ reason: "fresh_review_required" });
+
+    // Signed expiry beyond deadline - margin is rejected.
+    const bound = setup();
+    bound.gate.precheck.mockResolvedValueOnce({
+      intent: { id: "payment-intent-1" },
+      plan: agentPlan(),
+      deadlineMs: (1_000_000 + 200) * 1000,
+    });
+    const tooLong = await bound.service.withdraw(IDENTITY_ID, agentDto).catch((e: unknown) => e);
+    expect(tooLong).toBeInstanceOf(ConflictException);
+    expect((tooLong as ConflictException).getResponse()).toMatchObject({ reason: "deadline_exceeds_payment" });
+    expect(bound.gate.claim).not.toHaveBeenCalled();
+    expect(adapterMock.sponsoredWithdrawSolV4).not.toHaveBeenCalled();
+  });
+
+  it("claims before the first-action composite broadcast too", async () => {
+    adapterMock.isActivated.mockResolvedValue(false);
+    adapterMock.getNonce.mockResolvedValue(0n);
+    const { service, gate } = setup();
+    const firstAction = {
+      ...base,
+      nonce: "0",
+      quotedNetworkFeeLamports: "908000",
+      maxTotalFeeLamports: "1362000",
+      agentPaymentIntentId: "payment-intent-1",
+      agentPaymentVersion: 3,
+      activation: {
+        expiry: 1_000_300,
+        feePolicyVersion: 2,
+        quotedActivationLamports: "908000",
+        maxTotalFeeLamports: "1362000",
+        assertion: assertion as never,
+      },
+    };
+    const res = await service.withdraw(IDENTITY_ID, firstAction);
+    expect(res.signature).toBe("sig-first-action");
+    expect(gate.claim).toHaveBeenCalledWith(expect.objectContaining({ expectedVersion: 3 }));
+    expect(gate.recheck).toHaveBeenCalled();
+    expect(gate.markBroadcast).toHaveBeenCalledWith(
+      expect.objectContaining({ chainTxHash: "sig-first-action", signedOperationRef: "solana:sig-first-action" }),
+    );
+    expect(gate.claim.mock.invocationCallOrder[0]).toBeLessThan(
+      adapterMock.sponsoredActivatePlusWithdrawSolV4.mock.invocationCallOrder[0],
+    );
+    adapterMock.isActivated.mockResolvedValue(true);
+    adapterMock.getNonce.mockResolvedValue(7n);
   });
 });

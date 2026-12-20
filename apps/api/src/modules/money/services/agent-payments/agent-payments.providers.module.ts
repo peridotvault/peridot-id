@@ -1,16 +1,14 @@
 import { Module } from "@nestjs/common";
-import { PaymentsIntegrationModule } from "../../../../integrations/payments/payments-integration.module";
-import { SharedModule } from "../../../../shared/shared.module";
-import { AgentPaymentsRepository } from "../../repositories/agent-payments/agent-payments.repository";
+import { AgentPaymentDispatchModule } from "./agent-payment-dispatch.module";
 import { AgentPaymentsService } from "./agent-payments.service";
 
 /**
- * Service-layer DI module: registers the repository and service so the api
- * layer never imports repositories directly (architecture boundary).
+ * Service-layer DI module: registers the coordinator service so the api layer
+ * never imports repositories directly (architecture boundary).
  */
 @Module({
-  imports: [SharedModule, PaymentsIntegrationModule],
-  providers: [AgentPaymentsService, AgentPaymentsRepository],
+  imports: [AgentPaymentDispatchModule],
+  providers: [AgentPaymentsService],
   exports: [AgentPaymentsService],
 })
 export class AgentPaymentsProvidersModule {}

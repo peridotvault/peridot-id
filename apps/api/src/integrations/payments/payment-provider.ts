@@ -20,6 +20,8 @@ export type PaymentProviderState =
 export interface PaymentProviderCapabilities {
   name: string;
   version: string;
+  /** True when the adapter only simulates funding and must never authorize real value. */
+  simulated: boolean;
   /** Supported CAIP-2 chains. */
   chains: string[];
   /** Supported canonical `<chain>/<asset>` identifiers. */
@@ -113,6 +115,7 @@ export interface PaymentProviderStatus {
 export interface PaymentProvider {
   readonly name: string;
   readonly version: string;
+  /** Provider never signs/broadcasts real transfers (see `simulated` capabilities). */
   capabilities(): Promise<PaymentProviderCapabilities> | PaymentProviderCapabilities;
   /** Read-only price/route quote. Never moves funds. */
   quote(request: PaymentQuoteRequest): Promise<PaymentProviderQuote>;

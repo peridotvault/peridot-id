@@ -106,6 +106,9 @@ export class WalletController {
         maxTotalFeeLamports: dto.maxTotalFeeLamports,
         assertion: dto.assertion as never,
         activation: dto.activation as never,
+        ...(dto.agentPaymentIntentId
+          ? { agentPaymentIntentId: dto.agentPaymentIntentId, agentPaymentVersion: dto.agentPaymentVersion }
+          : {}),
       },
       await this.selection(chainRefHeader, chainRefQuery),
     );

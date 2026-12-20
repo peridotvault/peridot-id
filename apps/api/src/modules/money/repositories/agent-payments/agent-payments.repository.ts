@@ -7,6 +7,15 @@ import {
   Prisma,
 } from "@prisma/client";
 import { PrismaService } from "../../../../shared/db/prisma.service";
+import {
+  AgentPaymentGateError,
+  baseUnitsString,
+  evaluateAgentPaymentDispatch,
+  type DispatchGrantSnapshot,
+  type DispatchIntentSnapshot,
+  type DispatchPolicyInput,
+  type DispatchSourceSnapshot,
+} from "../../../../shared/agent-payment-dispatch";
 
 export type AgentPaymentIntentRow = AgentPaymentIntent;
 export type AgentPaymentAttemptRow = AgentPaymentAttempt;
@@ -61,9 +70,45 @@ export interface ClaimDispatchArgs {
   pid: string;
   expectedVersion: number;
   dispatchClaimId: string;
+  now: Date;
+  expectedDigest?: string;
+  expectedSourceAccountId?: string;
+  expectedChain?: string;
+  killSwitchEnabled: boolean;
+  mockExecutionEnabled: boolean;
+  providerSimulated: boolean;
+  providerCaps: { chains: string[]; assets: string[] } | null;
+}
+
+export interface CompleteDispatchClaimArgs {
+  id: string;
+  pid: string;
+  dispatchClaimId: string;
+  expectedVersion: number;
   signedOperationRef: string;
   chainTxHash: string;
   now: Date;
+}
+
+export interface DispatchContext {
+  intent: AgentPaymentIntentRow;
+  policy: Omit<DispatchPolicyInput, "expected" | "now">;
+}
+
+export interface CreateIntentQuotaArgs {
+  pid: string;
+  clientId: string;
+  statuses: AgentPaymentStatus[];
+  maxOpen: number;
+  now: Date;
+}
+
+export interface ElapsedOpenScope {
+  pid: string;
+  clientId?: string;
+  grantId?: string;
+  now: Date;
+  limit?: number;
 }
 
 export interface RecordReconciliationArgs {
@@ -173,12 +218,146 @@ export class AgentPaymentsRepository {
     });
   }
 
-  /** Atomic approved → submitting claim + attempt + event. Only one caller can win. */
-  async claimDispatch(args: ClaimDispatchArgs): Promise<{
+  /** Live rows needed by the shared pre-dispatch policy (no writes). */
+  async loadDispatchContext(intentId: string, pid?: string): Promise<DispatchContext | null> {
+    const intent = await this.db.agentPaymentIntent.findFirst({
+      where: { id: intentId, ...(pid ? { pid } : {}) },
+    });
+    if (!intent) return null;
+    const [identity, grant, source] = await Promise.all([
+      this.db.identity.findUnique({ where: { pid: intent.pid }, select: { status: true } }),
+      this.db.mcpOAuthGrant.findUnique({
+        where: { id: intent.grantId },
+        select: { id: true, pid: true, clientId: true, resource: true, scopes: true, accountIds: true, status: true },
+      }),
+      this.db.chainAccount.findFirst({
+        where: { id: intent.sourceAccountId, pid: intent.pid },
+        select: {
+          id: true,
+          pid: true,
+          status: true,
+          address: true,
+          accountType: true,
+          chain: { select: { namespace: true, reference: true, isActive: true } },
+        },
+      }),
+    ]);
+    const intentSnapshot: DispatchIntentSnapshot = {
+      id: intent.id,
+      pid: intent.pid,
+      clientId: intent.clientId,
+      grantId: intent.grantId,
+      resource: intent.resource,
+      status: intent.status,
+      version: intent.version,
+      approvalDigest: intent.approvalDigest,
+      fundingPlan: intent.fundingPlan,
+      sourceAccountId: intent.sourceAccountId,
+      sourceAddress: intent.sourceAddress,
+      sourceChain: intent.sourceChain,
+      sourceAsset: intent.sourceAsset,
+      destinationChain: intent.destinationChain,
+      destinationAsset: intent.destinationAsset,
+      provider: intent.provider,
+      providerVersion: intent.providerVersion,
+      quoteExpiresAt: intent.quoteExpiresAt,
+      expiresAt: intent.expiresAt,
+      executionExpiresAt: intent.executionExpiresAt,
+      dispatchClaimId: intent.dispatchClaimId,
+      depositAddress: intent.depositAddress,
+    };
+    return {
+      intent,
+      policy: {
+        intent: intentSnapshot,
+        identityStatus: identity?.status ?? null,
+        grant: (grant as DispatchGrantSnapshot | null) ?? null,
+        source: (source as DispatchSourceSnapshot | null) ?? null,
+        killSwitchEnabled: false,
+        mockExecutionEnabled: false,
+        providerSimulated: false,
+        providerCaps: null,
+      },
+    };
+  }
+
+  /**
+   * Atomic approved → submitting dispatch claim + attempt + event, with the
+   * shared live pre-dispatch policy evaluated inside the same transaction.
+   */
+  async claimDispatchWithPolicy(args: ClaimDispatchArgs): Promise<{
     intent: AgentPaymentIntentRow;
     attempt: AgentPaymentAttemptRow;
-  } | null> {
+  }> {
     return this.db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM agent_payment_intents WHERE id = ${args.id} AND pid = ${args.pid} FOR UPDATE`;
+      const intent = await tx.agentPaymentIntent.findFirst({ where: { id: args.id, pid: args.pid } });
+      if (!intent) {
+        throw new AgentPaymentGateError("not_found", "payment_not_found", "Payment not found");
+      }
+      const [identity, grant, source] = await Promise.all([
+        tx.identity.findUnique({ where: { pid: intent.pid }, select: { status: true } }),
+        tx.mcpOAuthGrant.findUnique({
+          where: { id: intent.grantId },
+          select: { id: true, pid: true, clientId: true, resource: true, scopes: true, accountIds: true, status: true },
+        }),
+        tx.chainAccount.findFirst({
+          where: { id: intent.sourceAccountId, pid: intent.pid },
+          select: {
+            id: true,
+            pid: true,
+            status: true,
+            address: true,
+            accountType: true,
+            chain: { select: { namespace: true, reference: true, isActive: true } },
+          },
+        }),
+      ]);
+      const evaluation = evaluateAgentPaymentDispatch({
+        intent: {
+          id: intent.id,
+          pid: intent.pid,
+          clientId: intent.clientId,
+          grantId: intent.grantId,
+          resource: intent.resource,
+          status: intent.status,
+          version: intent.version,
+          approvalDigest: intent.approvalDigest,
+          fundingPlan: intent.fundingPlan,
+          sourceAccountId: intent.sourceAccountId,
+          sourceAddress: intent.sourceAddress,
+          sourceChain: intent.sourceChain,
+          sourceAsset: intent.sourceAsset,
+          destinationChain: intent.destinationChain,
+          destinationAsset: intent.destinationAsset,
+          provider: intent.provider,
+          providerVersion: intent.providerVersion,
+          quoteExpiresAt: intent.quoteExpiresAt,
+          expiresAt: intent.expiresAt,
+          executionExpiresAt: intent.executionExpiresAt,
+          dispatchClaimId: intent.dispatchClaimId,
+          depositAddress: intent.depositAddress,
+        },
+        identityStatus: identity?.status ?? null,
+        grant: (grant as DispatchGrantSnapshot | null) ?? null,
+        source: (source as DispatchSourceSnapshot | null) ?? null,
+        now: args.now,
+        killSwitchEnabled: args.killSwitchEnabled,
+        mockExecutionEnabled: args.mockExecutionEnabled,
+        providerSimulated: args.providerSimulated,
+        providerCaps: args.providerCaps,
+        expected: {
+          mode: "claim",
+          version: args.expectedVersion,
+          digest: args.expectedDigest,
+          sourceAccountId: args.expectedSourceAccountId,
+          chain: args.expectedChain,
+        },
+      });
+      if (!evaluation.ok) {
+        const e = evaluation.error as AgentPaymentGateError;
+        throw e;
+      }
       const claimed = await tx.agentPaymentIntent.updateMany({
         where: {
           id: args.id,
@@ -193,13 +372,26 @@ export class AgentPaymentsRepository {
           status: "submitting",
           version: { increment: 1 },
           dispatchClaimId: args.dispatchClaimId,
-          signedOperationRef: args.signedOperationRef,
-          chainTxHash: args.chainTxHash,
           updatedAt: args.now,
         },
       });
-      if (claimed.count === 0) return null;
-      const intent = await tx.agentPaymentIntent.findUniqueOrThrow({ where: { id: args.id } });
+      if (claimed.count === 0) {
+        const latest = await tx.agentPaymentIntent.findUniqueOrThrow({ where: { id: args.id } });
+        if (latest.dispatchClaimId) {
+          throw new AgentPaymentGateError("conflict", "already_dispatched", "Payment was already dispatched");
+        }
+        if (latest.version !== args.expectedVersion) {
+          throw new AgentPaymentGateError("conflict", "stale_version", "Payment version is stale — refresh and review again");
+        }
+        if (
+          latest.expiresAt.getTime() <= args.now.getTime() ||
+          (latest.executionExpiresAt && latest.executionExpiresAt.getTime() <= args.now.getTime())
+        ) {
+          throw new AgentPaymentGateError("conflict", "expired", "Payment request has expired");
+        }
+        throw new AgentPaymentGateError("conflict", `status_${latest.status}`, "Payment is not approved for funding");
+      }
+      const updated = await tx.agentPaymentIntent.findUniqueOrThrow({ where: { id: args.id } });
       const last = await tx.agentPaymentAttempt.findFirst({
         where: { intentId: args.id },
         orderBy: { attemptNo: "desc" },
@@ -211,20 +403,18 @@ export class AgentPaymentsRepository {
           attemptNo: (last?.attemptNo ?? 0) + 1,
           kind: "dispatch",
           dispatchClaimId: args.dispatchClaimId,
-          status: "submitted",
-          chainTxHash: args.chainTxHash,
-          signedOperationRef: args.signedOperationRef,
-          providerRef: intent.providerRef,
+          status: "claimed",
+          providerRef: updated.providerRef,
           data: {
-            sourceChain: intent.sourceChain,
-            sourceAsset: intent.sourceAsset,
-            sourceAddress: intent.sourceAddress,
-            destinationChain: intent.destinationChain,
-            destinationAsset: intent.destinationAsset,
-            recipient: intent.recipient,
-            sourceAmount: intent.sourceAmount?.toString() ?? null,
-            approvalDigest: intent.approvalDigest,
-            fundingPlan: intent.fundingPlan ?? Prisma.JsonNull,
+            sourceChain: updated.sourceChain,
+            sourceAsset: updated.sourceAsset,
+            sourceAddress: updated.sourceAddress,
+            destinationChain: updated.destinationChain,
+            destinationAsset: updated.destinationAsset,
+            recipient: updated.recipient,
+            sourceAmount: updated.sourceAmount != null ? baseUnitsString(updated.sourceAmount) : null,
+            approvalDigest: updated.approvalDigest,
+            fundingPlan: updated.fundingPlan ?? Prisma.JsonNull,
           } as Prisma.InputJsonValue,
         },
       });
@@ -235,9 +425,62 @@ export class AgentPaymentsRepository {
           type: "dispatch_claimed",
           actor: "user",
           data: {
-            chainTxHash: args.chainTxHash,
             dispatchClaimId: args.dispatchClaimId,
             attemptNo: attempt.attemptNo,
+          },
+        },
+      });
+      return { intent: updated, attempt };
+    });
+  }
+
+  /** Attach the broadcast reference to an existing claim and mark submitted. */
+  async completeDispatchClaim(args: CompleteDispatchClaimArgs): Promise<{
+    intent: AgentPaymentIntentRow;
+    attempt: AgentPaymentAttemptRow | null;
+  } | null> {
+    return this.db.$transaction(async (tx) => {
+      const updated = await tx.agentPaymentIntent.updateMany({
+        where: {
+          id: args.id,
+          pid: args.pid,
+          status: "submitting",
+          version: args.expectedVersion,
+          dispatchClaimId: args.dispatchClaimId,
+        },
+        data: {
+          status: "submitted",
+          version: { increment: 1 },
+          signedOperationRef: args.signedOperationRef,
+          chainTxHash: args.chainTxHash,
+          updatedAt: args.now,
+        },
+      });
+      if (updated.count === 0) return null;
+      const attempt = await tx.agentPaymentAttempt.findFirst({
+        where: { intentId: args.id, dispatchClaimId: args.dispatchClaimId },
+      });
+      if (attempt) {
+        await tx.agentPaymentAttempt.update({
+          where: { id: attempt.id },
+          data: {
+            status: "submitted",
+            signedOperationRef: args.signedOperationRef,
+            chainTxHash: args.chainTxHash,
+            updatedAt: args.now,
+          },
+        });
+      }
+      const intent = await tx.agentPaymentIntent.findUniqueOrThrow({ where: { id: args.id } });
+      await tx.agentPaymentEvent.create({
+        data: {
+          intentId: args.id,
+          ...(attempt ? { attemptId: attempt.id } : {}),
+          type: "submitted",
+          actor: "user",
+          data: {
+            chainTxHash: args.chainTxHash,
+            signedOperationRef: args.signedOperationRef,
           },
         },
       });
@@ -337,6 +580,59 @@ export class AgentPaymentsRepository {
 
   async countOpenIntents(pid: string, clientId: string, statuses: AgentPaymentStatus[]): Promise<number> {
     return this.db.agentPaymentIntent.count({ where: { pid, clientId, status: { in: statuses } } });
+  }
+
+  /** Atomically count unexpired open intents + create (serialized per PID + client). */
+  async createIntentWithQuota(
+    data: Prisma.AgentPaymentIntentUncheckedCreateInput,
+    event: CreateIntentEvent,
+    args: CreateIntentQuotaArgs,
+  ): Promise<AgentPaymentIntentRow | null> {
+    return this.db.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`${args.pid}:${args.clientId}`}, 0))`;
+      const or: Prisma.AgentPaymentIntentWhereInput[] = [];
+      for (const status of args.statuses) {
+        if (status === "submitting") or.push({ status });
+        else if (status === "approved") {
+          or.push({
+            status,
+            expiresAt: { gt: args.now },
+            OR: [{ executionExpiresAt: null }, { executionExpiresAt: { gt: args.now } }],
+          });
+        } else if (status === "preparing" || status === "pending_approval") {
+          or.push({ status, expiresAt: { gt: args.now } });
+        } else {
+          or.push({ status });
+        }
+      }
+      const open = await tx.agentPaymentIntent.count({
+        where: { pid: args.pid, clientId: args.clientId, OR: or },
+      });
+      if (open >= args.maxOpen) return null;
+      const intent = await tx.agentPaymentIntent.create({ data });
+      await tx.agentPaymentEvent.create({
+        data: { intentId: intent.id, type: event.type, actor: event.actor, data: event.data },
+      });
+      return intent;
+    });
+  }
+
+  /** Open rows whose review/preparing deadline elapsed (never funded attempts). */
+  async findElapsedOpenIntents(scope: ElapsedOpenScope): Promise<AgentPaymentIntentRow[]> {
+    return this.db.agentPaymentIntent.findMany({
+      where: {
+        pid: scope.pid,
+        ...(scope.clientId ? { clientId: scope.clientId } : {}),
+        ...(scope.grantId ? { grantId: scope.grantId } : {}),
+        status: { in: ["preparing", "pending_approval", "approved"] },
+        OR: [
+          { expiresAt: { lte: scope.now } },
+          { status: "approved", executionExpiresAt: { lte: scope.now } },
+        ],
+      },
+      orderBy: [{ expiresAt: "asc" }, { id: "asc" }],
+      take: scope.limit ?? 100,
+    });
   }
 
   async listUserIntents(

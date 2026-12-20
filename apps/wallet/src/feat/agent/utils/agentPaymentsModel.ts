@@ -9,6 +9,7 @@ import type {
   AgentPaymentSummary,
   AgentPaymentView,
   AgentPaymentReceipt,
+  ClaimAgentPaymentDispatchRequest,
   Chain,
   ChainAccount,
   LinkedWallet,
@@ -297,7 +298,22 @@ export function canApprove(view: AgentPaymentView, nowMs: number): boolean {
 }
 
 export function canReject(view: AgentPaymentView, nowMs: number): boolean {
-  return (view.status === "pending_approval" || view.status === "approved") && !isAgentPaymentExpired(view, nowMs);
+  return (
+    (view.status === "pending_approval" || view.status === "approved") &&
+    !view.dispatchClaimId &&
+    !isAgentPaymentExpired(view, nowMs)
+  );
+}
+
+/** Pre-dispatch claim request: only while approved, unclaimed and unexpired. */
+export function buildDispatchRequest(
+  view: AgentPaymentView,
+  nowMs: number,
+): ClaimAgentPaymentDispatchRequest | null {
+  if (view.status !== "approved" || view.dispatchClaimId) return null;
+  if (!view.approvalDigest || !/^[0-9a-f]{64}$/.test(view.approvalDigest)) return null;
+  if (isAgentPaymentExpired(view, nowMs)) return null;
+  return { expectedVersion: view.version, expectedDigest: view.approvalDigest };
 }
 
 export function isTrackingStatus(status: AgentPaymentStatus): boolean {
@@ -359,6 +375,11 @@ export function validateSigningPlan(
   if (typeof plan.version === "number" && plan.version !== view.version) return { ok: false, reason: "version_mismatch" };
   if (!view.approvalDigest || plan.digest !== view.approvalDigest) return { ok: false, reason: "digest_mismatch" };
   if (view.status !== "approved") return { ok: false, reason: "not_approved" };
+  // Simulated providers can never authorize real funds (no wallet-side override).
+  if (plan.simulated !== false || view.quote.simulated !== false) {
+    return { ok: false, reason: "simulated_provider" };
+  }
+  if (view.dispatchClaimId) return { ok: false, reason: "already_dispatched" };
   const q = view.quote;
   if (plan.sourceChain !== view.source.chain || plan.sourceChain !== q.sourceChain) return { ok: false, reason: "source_chain" };
   if (plan.sourceAsset !== view.source.asset || plan.sourceAsset !== q.sourceAsset) return { ok: false, reason: "source_asset" };
@@ -493,7 +514,13 @@ export type SigningSupport =
   | { ok: true; mode: "smart_solana" | "smart_evm" | "external_evm" | "external_solana"; source: SourceInfo; asset: ParsedAgentAsset }
   | {
       ok: false;
-      code: "unsupported_native_evm" | "unsupported_smart_token" | "missing_signer" | "unsupported_chain" | "invalid_asset";
+      code:
+        | "unsupported_native_evm"
+        | "unsupported_smart_token"
+        | "missing_signer"
+        | "unsupported_chain"
+        | "invalid_asset"
+        | "simulated_provider";
       message: string;
     };
 
@@ -504,6 +531,13 @@ export function signingSupport(
   wallets: LinkedWallet[] | null,
   opts: SigningCapabilityOptions,
 ): SigningSupport {
+  if (view.quote?.simulated !== false) {
+    return {
+      ok: false,
+      code: "simulated_provider",
+      message: "This payment uses a simulated provider and can't fund real transfers. Nothing was signed or sent.",
+    };
+  }
   const asset = parseAgentAsset(view.source.asset);
   const source = classifySource(view.source, accounts, wallets);
   if (!asset) return { ok: false, code: "invalid_asset", message: "This payment uses an asset id this wallet doesn't recognize." };
@@ -702,6 +736,12 @@ export function signatureResultFromError(error: unknown): Exclude<SignatureResul
   if (error instanceof FeeApprovalDeniedError || /fee approval denied|approval denied/i.test(msg)) {
     return { outcome: "cancelled", message: "Signature cancelled — nothing was signed and no payment was submitted." };
   }
+  if (code === "deposit_target_unresolved" || /no verified token account for this mint|token account for a different mint/i.test(msg)) {
+    return {
+      outcome: "failed",
+      message: "This token deposit address can't be verified for this mint — nothing was signed or sent.",
+    };
+  }
   if (code === 4001 || /user denied|user rejected|declined|rejected the request|cancelled in your wallet/i.test(msg)) {
     return { outcome: "rejected", message: "Request cancelled in your wallet — nothing was signed and no payment was submitted." };
   }
@@ -797,6 +837,9 @@ const CAPABILITY_COPY: Record<string, string> = {
   unsupported_privacy: "This privacy mode isn't supported for this payment. Nothing was signed or sent.",
   amount_out_of_bounds: "This amount is outside the provider's limits. Nothing was signed or sent.",
   provider_unavailable: "The payment provider is temporarily unavailable. Try again later.",
+  simulated_provider: "This payment uses a simulated provider and can't fund real transfers. Nothing was signed or sent.",
+  source_unavailable: "The payment source wallet isn't active or no longer matches. Nothing was signed or sent.",
+  already_dispatched: "This payment was already dispatched and is being tracked. Review its status before doing anything else.",
 };
 
 export function agentPaymentErrorMessage(failure: AgentPaymentFailure): string {
@@ -818,6 +861,12 @@ export function agentPaymentErrorMessage(failure: AgentPaymentFailure): string {
       if (failure.reason === "expired") return "This payment request expired. Nothing was signed or sent.";
       if (failure.reason === "already_dispatched") return "This payment was already submitted. Showing its current status.";
       if (failure.reason === "missing_funding_plan") return "This payment has no bound funding plan, so it can't be signed.";
+      if (failure.reason === "simulated_provider") {
+        return "This payment uses a simulated provider and can't fund real transfers. Nothing was signed or sent.";
+      }
+      if (failure.reason === "fresh_review_required" || failure.reason === "deadline_exceeds_payment") {
+        return "This payment is too close to its expiry to sign safely. Ask the assistant for a fresh request.";
+      }
       return "This payment is no longer awaiting your review. Showing its current status.";
     case "capability_error":
       return (

@@ -17,7 +17,7 @@ function token(overrides: Record<string, unknown> = {}, options: Record<string, 
   );
 }
 
-function setup(grant: unknown = { id: "grant-1", lastUsedAt: new Date() }) {
+function setup(grant: unknown = { id: "grant-1", lastUsedAt: new Date(), scopes: ["wallet:read"] }) {
   const prisma = {
     mcpOAuthGrant: {
       findFirst: jest.fn(async () => grant as any),
@@ -67,6 +67,13 @@ describe("McpAuthGuard", () => {
       scopes: ["wallet:read"],
       accountIds: [],
     });
+  });
+
+  it("intersects token-carried scopes with the live grant scopes", async () => {
+    const { guard } = setup({ id: "grant-1", lastUsedAt: new Date(), scopes: ["wallet:read"] });
+    const { ctx, req } = context(`Bearer ${token({ scope: "wallet:read payments:request" })}`);
+    await expect(guard.canActivate(ctx)).resolves.toBe(true);
+    expect(req.mcpAuth.scopes).toEqual(["wallet:read"]);
   });
 
   it("rejects a token minted for another audience", async () => {

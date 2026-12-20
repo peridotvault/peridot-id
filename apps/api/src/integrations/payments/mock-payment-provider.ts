@@ -89,6 +89,7 @@ export class MockPaymentProvider implements PaymentProvider {
     return {
       name: this.config.name,
       version: this.config.version,
+      simulated: true,
       chains: [...this.config.chains],
       assets: [...this.config.assets],
       privacyModes: [...this.config.privacyModes],
@@ -209,16 +210,11 @@ export class MockPaymentProvider implements PaymentProvider {
         observedAt: new Date(),
       };
     }
-    const quoteId = request.quoteId ?? (request.providerRef ? this.quotesByProviderRef.get(request.providerRef) : undefined);
-    const stored = quoteId ? this.quotes.get(quoteId) : undefined;
-    let deliveredAmount = outcome.deliveredAmount ?? null;
-    let refundedAmount = outcome.refundedAmount ?? null;
-    if (outcome.state === "completed" && deliveredAmount === null && stored) {
-      deliveredAmount = stored.destinationAmount.toString();
-    }
-    if (outcome.state === "refunded" && refundedAmount === null && stored) {
-      refundedAmount = stored.sourceAmount.toString();
-    }
+    // Settlement amounts come only from explicit recorded evidence — never
+    // synthesized from the quote (underpayment/unspecified refunds must stay
+    // distinguishable and auditable).
+    const deliveredAmount = outcome.deliveredAmount ?? null;
+    const refundedAmount = outcome.refundedAmount ?? null;
     const txRefs = outcome.txRefs ?? (request.chainTxHash ? [request.chainTxHash] : []);
     return {
       state: outcome.state,

@@ -100,6 +100,17 @@ export class SponsoredWithdrawDto {
   @IsString()
   metadata?: string;
 
+  /** Agent-payment intent binding (smart-account funding claim). */
+  @IsOptional()
+  @IsString()
+  @Matches(/^[A-Za-z0-9._:-]{1,64}$/, { message: "agentPaymentIntentId is invalid" })
+  agentPaymentIntentId?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  agentPaymentVersion?: number;
+
   @IsObject()
   @ValidateNested()
   @Type(() => AssertionDto)

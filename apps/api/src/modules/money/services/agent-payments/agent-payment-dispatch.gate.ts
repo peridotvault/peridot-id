@@ -1,0 +1,219 @@
+// Money-domain pre-dispatch gate shared by every agent-payment funding path
+// (EVM execute, Solana withdraw, injected-wallet dispatch). Loads live state,
+// runs the shared policy and performs the atomic dispatch claim / broadcast
+// recheck / broadcast attachment.
+import {
+  BadRequestException,
+  ConflictException,
+  HttpException,
+  Inject,
+  Injectable,
+  NotFoundException,
+  ServiceUnavailableException,
+  UnprocessableEntityException,
+} from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
+import { AGENT_PAYMENT_CHAIN_EXPIRY_MARGIN_SECONDS, type AgentPaymentFundingPlan } from "@peridotvault/pid-types";
+import { randomUUID } from "node:crypto";
+import {
+  PAYMENT_PROVIDER,
+  type PaymentProvider,
+} from "../../../../integrations/payments/payment-provider";
+import {
+  AgentPaymentGateError,
+  evaluateAgentPaymentDispatch,
+} from "../../../../shared/agent-payment-dispatch";
+import { AgentPaymentsRepository, type AgentPaymentAttemptRow, type AgentPaymentIntentRow } from "../../repositories/agent-payments/agent-payments.repository";
+import {
+  AGENT_PAYMENTS_ENABLED_KEY,
+  AGENT_PAYMENTS_MOCK_EXECUTION_KEY,
+} from "./agent-payments.helpers";
+
+export interface GatePrecheckInput {
+  pid: string;
+  intentId: string;
+  version?: number;
+  digest?: string;
+  sourceAccountId?: string;
+  chain?: string;
+}
+
+export interface GateClaimInput extends GatePrecheckInput {
+  expectedVersion: number;
+  expectedDigest: string;
+  now?: Date;
+}
+
+export interface GateClaimResult {
+  intent: AgentPaymentIntentRow;
+  attempt: AgentPaymentAttemptRow;
+  claimId: string;
+  plan: AgentPaymentFundingPlan;
+  deadlineMs: number;
+}
+
+function planDeadlineMs(intent: AgentPaymentIntentRow, plan: AgentPaymentFundingPlan): number {
+  const planExpiry = Date.parse(plan.expiresAt);
+  const times = [
+    intent.expiresAt.getTime(),
+    planExpiry,
+    ...(intent.executionExpiresAt ? [intent.executionExpiresAt.getTime()] : []),
+    ...(intent.quoteExpiresAt ? [intent.quoteExpiresAt.getTime()] : []),
+  ];
+  return Math.min(...times);
+}
+
+@Injectable()
+export class AgentPaymentDispatchGate {
+  constructor(
+    private readonly repo: AgentPaymentsRepository,
+    @Inject(PAYMENT_PROVIDER) private readonly provider: PaymentProvider,
+    private readonly config: ConfigService,
+  ) {}
+
+  private killSwitchEnabled(): boolean {
+    return this.config.get<string>(AGENT_PAYMENTS_ENABLED_KEY, "false") === "true";
+  }
+
+  private mockExecutionEnabled(): boolean {
+    return this.config.get<string>(AGENT_PAYMENTS_MOCK_EXECUTION_KEY, "false") === "true";
+  }
+
+  private async providerInfo(): Promise<{
+    simulated: boolean;
+    caps: { chains: string[]; assets: string[] };
+  }> {
+    const caps = await this.provider.capabilities();
+    return {
+      simulated: caps.simulated === true,
+      caps: { chains: [...caps.chains], assets: [...caps.assets] },
+    };
+  }
+
+  async precheck(input: GatePrecheckInput): Promise<{
+    intent: AgentPaymentIntentRow;
+    plan: AgentPaymentFundingPlan;
+    deadlineMs: number;
+  }> {
+    const ctx = await this.repo.loadDispatchContext(input.intentId, input.pid);
+    if (!ctx) throw new AgentPaymentGateError("not_found", "payment_not_found", "Payment not found");
+    const provider = await this.providerInfo();
+    const evaluation = evaluateAgentPaymentDispatch({
+      ...ctx.policy,
+      identityStatus: ctx.policy.identityStatus,
+      now: new Date(),
+      killSwitchEnabled: this.killSwitchEnabled(),
+      mockExecutionEnabled: this.mockExecutionEnabled(),
+      providerSimulated: provider.simulated,
+      providerCaps: provider.caps,
+      expected: {
+        mode: "precheck",
+        version: input.version,
+        digest: input.digest,
+        sourceAccountId: input.sourceAccountId,
+        chain: input.chain,
+      },
+    });
+    if (!evaluation.ok) throw evaluation.error;
+    return {
+      intent: ctx.intent,
+      plan: evaluation.plan as AgentPaymentFundingPlan,
+      deadlineMs: evaluation.deadlineMs as number,
+    };
+  }
+
+  async claim(input: GateClaimInput): Promise<GateClaimResult> {
+    const provider = await this.providerInfo();
+    const claimId = randomUUID();
+    const result = await this.repo.claimDispatchWithPolicy({
+      id: input.intentId,
+      pid: input.pid,
+      expectedVersion: input.expectedVersion,
+      dispatchClaimId: claimId,
+      now: input.now ?? new Date(),
+      expectedDigest: input.expectedDigest,
+      expectedSourceAccountId: input.sourceAccountId,
+      expectedChain: input.chain,
+      killSwitchEnabled: this.killSwitchEnabled(),
+      mockExecutionEnabled: this.mockExecutionEnabled(),
+      providerSimulated: provider.simulated,
+      providerCaps: provider.caps,
+    });
+    const plan = result.intent.fundingPlan as unknown as AgentPaymentFundingPlan;
+    return {
+      intent: result.intent,
+      attempt: result.attempt,
+      claimId,
+      plan,
+      deadlineMs: planDeadlineMs(result.intent, plan),
+    };
+  }
+
+  async recheck(input: {
+    pid: string;
+    intentId: string;
+    claimId: string;
+    now?: Date;
+  }): Promise<{ intent: AgentPaymentIntentRow; plan: AgentPaymentFundingPlan; deadlineMs: number }> {
+    const ctx = await this.repo.loadDispatchContext(input.intentId, input.pid);
+    if (!ctx) throw new AgentPaymentGateError("not_found", "payment_not_found", "Payment not found");
+    const provider = await this.providerInfo();
+    const evaluation = evaluateAgentPaymentDispatch({
+      ...ctx.policy,
+      now: input.now ?? new Date(),
+      killSwitchEnabled: this.killSwitchEnabled(),
+      mockExecutionEnabled: this.mockExecutionEnabled(),
+      providerSimulated: provider.simulated,
+      providerCaps: provider.caps,
+      expected: { mode: "recheck", claimId: input.claimId },
+    });
+    if (!evaluation.ok) throw evaluation.error;
+    return {
+      intent: ctx.intent,
+      plan: evaluation.plan as AgentPaymentFundingPlan,
+      deadlineMs: evaluation.deadlineMs as number,
+    };
+  }
+
+  async markBroadcast(input: {
+    pid: string;
+    intentId: string;
+    claimId: string;
+    expectedVersion: number;
+    chainTxHash: string;
+    signedOperationRef: string;
+    now?: Date;
+  }): Promise<{ intent: AgentPaymentIntentRow; attempt: AgentPaymentAttemptRow | null }> {
+    const result = await this.repo.completeDispatchClaim({
+      id: input.intentId,
+      pid: input.pid,
+      dispatchClaimId: input.claimId,
+      expectedVersion: input.expectedVersion,
+      signedOperationRef: input.signedOperationRef,
+      chainTxHash: input.chainTxHash,
+      now: input.now ?? new Date(),
+    });
+    if (!result) {
+      throw new AgentPaymentGateError("conflict", "already_dispatched", "Payment dispatch claim is no longer active");
+    }
+    return result;
+  }
+
+  /** Deadline-bounded chain authorization expiry (seconds), or explicit errors. */
+  chainExpiryBound(deadlineMs: number): number {
+    return Math.floor(deadlineMs / 1000) - AGENT_PAYMENT_CHAIN_EXPIRY_MARGIN_SECONDS;
+  }
+}
+
+export function toNestAgentPaymentError(err: unknown): never {
+  if (err instanceof AgentPaymentGateError) {
+    const body = { code: err.code, reason: err.reason, message: err.message };
+    if (err.code === "not_found") throw new NotFoundException(body);
+    if (err.code === "feature_disabled") throw new ServiceUnavailableException(body);
+    if (err.code === "capability_error") throw new UnprocessableEntityException(body);
+    if (err.code === "conflict") throw new ConflictException(body);
+    throw new BadRequestException(body);
+  }
+  if (err instanceof HttpException) throw err;
+  throw err;
+}

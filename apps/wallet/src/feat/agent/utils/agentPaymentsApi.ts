@@ -11,6 +11,8 @@ import type {
   AgentPaymentView,
   ApproveAgentPaymentRequest,
   ApproveAgentPaymentResponse,
+  ClaimAgentPaymentDispatchRequest,
+  ClaimAgentPaymentDispatchResponse,
   RejectAgentPaymentRequest,
   SubmitAgentPaymentRequest,
 } from "@peridotvault/pid-types";
@@ -143,6 +145,14 @@ export function rejectAgentPayment(
   request: RejectAgentPaymentRequest,
 ): Promise<AgentPaymentView> {
   return run<AgentPaymentView>(() => api.post(`${one(id)}/reject`, request));
+}
+
+export function claimAgentPaymentDispatch(
+  api: AgentPaymentsTransport,
+  id: string,
+  request: ClaimAgentPaymentDispatchRequest,
+): Promise<ClaimAgentPaymentDispatchResponse> {
+  return run<ClaimAgentPaymentDispatchResponse>(() => api.post(`${one(id)}/dispatch`, request));
 }
 
 export function submitAgentPayment(

@@ -73,7 +73,7 @@ export class McpAuthGuard implements CanActivate {
     const pid = typeof claims.sub === "string" ? claims.sub : "";
     const grantId = typeof claims.grantId === "string" ? claims.grantId : "";
     const clientId = typeof claims.clientId === "string" ? claims.clientId : "";
-    const scopes = typeof claims.scope === "string" ? claims.scope.split(" ").filter(isScope) : [];
+    const tokenScopes = typeof claims.scope === "string" ? claims.scope.split(" ").filter(isScope) : [];
     const accountIds = Array.isArray(claims.accounts)
       ? claims.accounts.filter((id): id is string => typeof id === "string")
       : [];
@@ -83,9 +83,12 @@ export class McpAuthGuard implements CanActivate {
 
     const grant = await this.prisma.mcpOAuthGrant.findFirst({
       where: { id: grantId, pid, clientId, status: "active", resource },
-      select: { id: true, lastUsedAt: true },
+      select: { id: true, lastUsedAt: true, scopes: true },
     });
     if (!grant) return this.reject(res, "invalid_token", "The grant is no longer active");
+    // Live narrowing: token-carried scopes never exceed the grant's current scopes.
+    const granted = Array.isArray(grant.scopes) ? grant.scopes : [];
+    const scopes = tokenScopes.filter((scope) => granted.includes(scope));
 
     const now = new Date();
     if (!grant.lastUsedAt || now.getTime() - grant.lastUsedAt.getTime() > TOUCH_MS) {

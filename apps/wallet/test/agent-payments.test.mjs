@@ -21,6 +21,7 @@ import {
 import {
   AgentPaymentsApiError,
   approveAgentPayment,
+  claimAgentPaymentDispatch,
   listAgentPayments,
   rejectAgentPayment,
   submitAgentPayment,
@@ -30,6 +31,7 @@ import {
 import {
   agentPaymentErrorMessage,
   buildApproveRequest,
+  buildDispatchRequest,
   buildRejectRequest,
   canApprove,
   canReject,
@@ -153,6 +155,7 @@ function makeView(overrides = {}) {
   const quote = {
     provider: "mock",
     providerVersion: "1.0.0",
+    simulated: false,
     providerQuoteId: "q-1",
     providerRef: "mockq_1",
     quoteVersion: "1",
@@ -214,6 +217,7 @@ function makeView(overrides = {}) {
     failedAt: null,
     signedOperationRef: null,
     chainTxHash: null,
+    dispatchClaimId: null,
     reconciliationRequired: false,
     attempts: [],
     events: [],
@@ -236,6 +240,7 @@ function makePlan(view, overrides = {}) {
     digest: view.approvalDigest,
     provider: q.provider,
     providerVersion: q.providerVersion,
+    simulated: false,
     sourceChain: q.sourceChain,
     sourceAsset: q.sourceAsset,
     sourceAmount: q.sourceAmount,
@@ -263,6 +268,7 @@ function approvedView(overrides = {}) {
     digest: base.approvalDigest,
     provider: base.quote.provider,
     providerVersion: base.quote.providerVersion,
+    simulated: false,
     sourceChain: base.quote.sourceChain,
     sourceAsset: base.quote.sourceAsset,
     sourceAmount: base.quote.sourceAmount,
@@ -968,5 +974,94 @@ describe("login split and HTML safety guards", () => {
     const inbox = readFileSync(new URL("../src/pages/agent/AgentPayments.tsx", import.meta.url), "utf8");
     assert.match(inbox, /from "\.\.\/\.\.\/shared\/components\/ui\/ListRow"/);
     assert.equal(/rounded-full/.test(source + inbox), false);
+  });
+});
+
+describe("hardening regressions: simulated plans, dispatch claims and verified SPL deposit", () => {
+  it("refuses to sign or expose a signing plan for simulated providers", () => {
+    const view = makeView({
+      status: "approved",
+      version: 4,
+      quote: { ...makeView().quote, simulated: true },
+    });
+    const plan = makePlan(view, { simulated: true });
+    assert.equal(validateSigningPlan(view, plan, NOW).reason, "simulated_provider");
+    assert.equal(signingPlanFor(view, NOW), null);
+    const prepared = prepareSigning(view, plan, [], [], {
+      hasEvmProvider: true,
+      hasSolanaProvider: true,
+      nowMs: NOW,
+    });
+    assert.equal(prepared.ok, false);
+    assert.equal(prepared.mode, undefined);
+    assert.match(prepared.message, /didn't match|nothing was signed/i);
+    // A real plan on a simulated view is also refused (no wallet-side override).
+    const real = makePlan({ ...view, quote: makeView().quote }, { simulated: false });
+    assert.equal(validateSigningPlan(view, real, NOW).reason, "simulated_provider");
+    assert.equal(
+      signingSupport(view, [], [], { hasEvmProvider: true, hasSolanaProvider: true }).code,
+      "simulated_provider",
+    );
+  });
+
+  it("uses the dispatch endpoint before external signing and blocks fresh signing/rejection once claimed", async () => {
+    const view = approvedView();
+    const req = buildDispatchRequest(view, NOW);
+    assert.deepEqual(req, { expectedVersion: view.version, expectedDigest: DIGEST });
+    const claimedPayment = { ...view, status: "submitting", version: view.version + 1, dispatchClaimId: "claim-1" };
+    const api = fakeTransport({
+      "POST /v1/agent/payments/pay_abc123/dispatch": {
+        ok: true,
+        data: { payment: claimedPayment, attempt: { id: "att-1", intentId: view.id, attemptNo: 1, kind: "dispatch", status: "claimed", chainTxHash: null, signedOperationRef: null, createdAt: view.createdAt } },
+      },
+    });
+    const claimed = await claimAgentPaymentDispatch(api, view.id, req);
+    assert.equal(claimed.payment.dispatchClaimId, "claim-1");
+    assert.deepEqual(
+      api.calls.map((c) => `${c.method} ${c.path}`),
+      ["POST /v1/agent/payments/pay_abc123/dispatch"],
+    );
+    assert.deepEqual(api.calls[0].body, req);
+
+    // Claimed-but-unresolved attempt: no fresh signing plan, no reject/dispatch.
+    assert.equal(signingPlanFor(claimedPayment, NOW), null);
+    assert.equal(canReject(claimedPayment, NOW), false);
+    assert.equal(buildRejectRequest(claimedPayment, NOW), null);
+    assert.equal(buildDispatchRequest(claimedPayment, NOW), null);
+    assert.equal(buildDispatchRequest({ ...view, dispatchClaimId: "claim-1" }, NOW), null);
+    const claimedError = toAgentPaymentFailure(
+      new AgentPaymentsApiError("conflict", "Payment was already dispatched", "already_dispatched"),
+    );
+    assert.equal(shouldRefetchPayment(claimedError), true);
+    assert.match(agentPaymentErrorMessage(claimedError), /already|tracked|status/i);
+  });
+
+  it("maps an unresolved verified SPL deposit target to an explicit failure before signing", () => {
+    const err = Object.assign(new Error("The provider deposit address has no verified token account for this mint — nothing was signed or sent."), {
+      code: "deposit_target_unresolved",
+    });
+    const result = signatureResultFromError(err);
+    assert.equal(result.outcome, "failed");
+    assert.match(result.message, /can't be verified/i);
+  });
+
+  it("wires the verified deposit target, intent binding and payment deadline into signing calls", () => {
+    const source = readFileSync(new URL("../src/pages/agent/AgentPaymentReview.tsx", import.meta.url), "utf8");
+    const send = readFileSync(new URL("../src/feat/chain/utils/externalSend.ts", import.meta.url), "utf8");
+    assert.match(source, /claimAgentPaymentDispatch/);
+    assert.match(source, /claimExternalDispatch\(view\)/);
+    assert.match(source, /preparePhantomTransfer\(\{[\s\S]*?depositAddress: prepared\.to/);
+    assert.match(source, /agentPaymentIntentId: view\.id/);
+    assert.match(source, /agentPaymentExpiresAt: plan\.expiresAt/);
+    assert.match(send, /depositAddress\?: string/);
+    assert.match(send, /buildExternalTransfer\(\{[\s\S]*?depositAddress/);
+    // External signing happens only after the dispatch claim call in each external branch.
+    const evmBranch = source.slice(source.indexOf('prepared.mode === "external_evm"'), source.indexOf("} else {", source.indexOf('prepared.mode === "external_evm"')));
+    assert.ok(evmBranch.indexOf("claimExternalDispatch(view)") >= 0);
+    assert.ok(evmBranch.indexOf("claimExternalDispatch(view)") < evmBranch.indexOf("sendWithMetaMask("));
+    const solBranch = source.slice(source.indexOf("const preparedTx = await preparePhantomTransfer"));
+    // Verified deposit preflight runs before the claim; the Phantom prompt after it.
+    assert.ok(solBranch.indexOf("claimExternalDispatch(view)") > solBranch.indexOf("preparePhantomTransfer("));
+    assert.ok(solBranch.indexOf("claimExternalDispatch(view)") < solBranch.indexOf("sendPreparedWithPhantom("));
   });
 });

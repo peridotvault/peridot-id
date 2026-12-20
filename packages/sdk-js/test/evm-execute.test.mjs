@@ -105,6 +105,7 @@ test("evmExecute quotes, gates on onQuote, signs the bound V4 payload and submit
         data: DATA,
         agentPaymentIntentId: "intent-1",
         agentPaymentVersion: 4,
+        agentPaymentExpiresAt: new Date((1_000_000_000 + 400) * 1000).toISOString(),
       },
       {
         onQuote: async (q) => {
@@ -214,10 +215,76 @@ test("mismatched quote chain and API errors fail closed before signing", async (
           data: DATA,
           agentPaymentIntentId: "intent-1",
           agentPaymentVersion: 4,
+          agentPaymentExpiresAt: new Date((1_000_000_000 + 400) * 1000).toISOString(),
         }),
       /does not match the approved payment plan/,
     );
   } finally {
     cap2.restore();
+  }
+});
+
+test("clamps the EVM chain deadline to the payment deadline minus the safety margin", async () => {
+  const { signer, challenges } = fakeSigner();
+  const cap = captureFetch((url) => {
+    if (url.endsWith("/execute/quote")) return { body: quote() };
+    return { body: { txHash: "0x" + "ab".repeat(32), status: "confirmed", networkFeeWei: "1", protocolFeeWei: "1" } };
+  });
+  try {
+    const peridot = Peridot({ baseUrl: "http://localhost:3301", passkeySigner: signer });
+    await peridot.wallet.evmExecute({
+      chainReference: "97",
+      to: TOKEN,
+      value: "0",
+      data: DATA,
+      agentPaymentIntentId: "intent-1",
+      agentPaymentVersion: 4,
+      agentPaymentExpiresAt: new Date((1_000_000_000 + 100) * 1000).toISOString(),
+    });
+    assert.equal(challenges.length, 1);
+    // Signed deadline = min(chainTime + 300, paymentDeadline - 30) = chainTime + 70.
+    const expected = buildExecuteV4Payload({
+      chainId: 97n,
+      account: ACCOUNT,
+      nonce: 7n,
+      target: TOKEN,
+      value: 0n,
+      dataHash: keccak256(fromHex(DATA)),
+      deadline: 1_000_000_070,
+      feePolicyVersion: 2,
+      maxTotalFee: 150_000_000_000_000n,
+    });
+    assert.deepEqual(Array.from(challenges[0]), Array.from(expected));
+    assert.equal(cap.calls[1].body.deadline, 1_000_000_070);
+  } finally {
+    cap.restore();
+  }
+});
+
+test("refuses to sign when the payment deadline leaves no safety margin", async () => {
+  const { signer, challenges } = fakeSigner();
+  const cap = captureFetch((url) => {
+    if (url.endsWith("/execute/quote")) return { body: quote() };
+    return { body: {} };
+  });
+  try {
+    const peridot = Peridot({ baseUrl: "http://localhost:3301", passkeySigner: signer });
+    await assert.rejects(
+      () =>
+        peridot.wallet.evmExecute({
+          chainReference: "97",
+          to: TOKEN,
+          value: "0",
+          data: DATA,
+          agentPaymentIntentId: "intent-1",
+          agentPaymentVersion: 4,
+          agentPaymentExpiresAt: new Date((1_000_000_000 + 10) * 1000).toISOString(),
+        }),
+      /deadline is too close/i,
+    );
+    assert.equal(challenges.length, 0);
+    assert.equal(cap.calls.some((c) => c.url.endsWith("/execute")), false);
+  } finally {
+    cap.restore();
   }
 });
