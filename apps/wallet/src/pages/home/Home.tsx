@@ -257,6 +257,9 @@ export function Home({
       onOpenCoin(hit, pendingCoinScreen);
       return;
     }
+    // Wait for the portfolio read to settle: a held coin must resolve from the
+    // wallet's own balances, not fall through to the explore metadata early.
+    if (!d.settled) return;
     if (attemptedSlug.current === pendingCoinSlug) return;
     attemptedSlug.current = pendingCoinSlug;
     exploreDetail(pendingCoinSlug)
@@ -265,7 +268,7 @@ export function Home({
         onOpenCoin(exploreCoinFromDetail(detail), pendingCoinScreen);
       })
       .catch(() => { onCoinOpened(); });
-  }, [coins, onCoinOpened, onOpenCoin, pendingCoinScreen, pendingCoinSlug]);
+  }, [coins, d.settled, onCoinOpened, onOpenCoin, pendingCoinScreen, pendingCoinSlug]);
   const totalValue = calcTotal({
     holdings,
     balanceIdr: d.balanceIdr,
