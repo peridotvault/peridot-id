@@ -4,13 +4,13 @@
 // data on switch. Balances are never merged client-side.
 //
 // Since the two networks are two API deployments (identity on mainnet, data
-// per network), the mode picks the API origin once per page load (config.ts)
-// and switching it RELOADS the app — no client, cache, or in-flight request
-// may straddle two networks.
+// per network), the mode picks the API origin (config.ts) once per page load
+// and switching RELOADS the page at the current URL — the page stays put while
+// no client, cache, or in-flight request can straddle two networks.
 //
 // Safety: default OFF (mainnet). Only VITE_NETWORK_MODE=testnet opts in.
 
-import { API_BASE_URL, BOOT_NETWORK_MODE, NETWORK_MODE_KEY, type NetworkMode } from "../app/config";
+import { BOOT_NETWORK_MODE, NETWORK_MODE_KEY, apiBaseUrl, type NetworkMode } from "../app/config.ts";
 
 export type { NetworkMode };
 
@@ -77,24 +77,30 @@ export function beginNetworkTransition(): void {
 }
 
 /**
- * Persist a mode change and open the transition window. Data hooks reload
- * on the notification and close the window via endNetworkTransition(); the
- * failsafe closes it unconditionally so signing can never stick blocked.
+ * Persist a mode change and reload AT THE CURRENT URL (the page route, tab
+ * overlay params and scroll page stay the same; only the data switches
+ * network). The API origin, cache namespace and client are rebuilt from the
+ * stored mode on boot, so nothing can straddle two networks.
  */
 export function setNetworkMode(mode: NetworkMode): void {
   if (mode === mem) return;
   mem = mode;
-  // Deliberately localStorage, not the Dexie prefs: `config.ts` reads this key
-  // synchronously at import to pick the API origin, before any async boot work.
+  // Deliberately localStorage, not the Dexie prefs: the boot/read paths read
+  // this key synchronously to pick network-scoped storage.
   try {
     window.localStorage.setItem(NETWORK_MODE_KEY, mode);
     // A manual switch overrides any dapp popup's tab-scoped network override.
     window.sessionStorage.removeItem("pid_popup_network_mode");
+    // Drop a `?env=` override still in the address bar so the reload boots
+    // the chosen mode instead of resurrecting the old one.
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("env")) {
+      url.searchParams.delete("env");
+      window.history.replaceState(window.history.state, "", url.toString());
+    }
   } catch {
     /* non-fatal */
   }
-  // The API origin is fixed for this page load (config.ts) — reload so no
-  // client, cache, or in-flight request straddles two networks.
   window.location.reload();
 }
 
@@ -138,18 +144,11 @@ let solanaMainnetAvailable = false;
 let solanaAvailableAt = 0;
 let solanaInFlight: Promise<boolean> | null = null;
 
-function apiBaseUrl(): string {
-  try {
-    if (API_BASE_URL) return API_BASE_URL.replace(/\/$/, "");
-  } catch {
-    /* bundler-less unit runtime — fall through to window-derived fallback */
-  }
-  try {
-    if (typeof window !== "undefined") return `http://${window.location.hostname}:3300`;
-  } catch {
-    /* non-DOM runtime — fall through */
-  }
-  return "http://localhost:3300";
+/** Drop the mainnet-availability cache (mode switch / tests). */
+function resetSolanaAvailability(): void {
+  solanaMainnetAvailable = false;
+  solanaAvailableAt = 0;
+  solanaInFlight = null;
 }
 
 /** Raw cached mainnet flag (default false = fail closed). Testnet callers
@@ -160,9 +159,7 @@ export function getSolanaMainnetAvailable(): boolean {
 
 /** Test helper: drop the cache + in-flight slot. */
 export function resetSolanaAvailabilityForTests(): void {
-  solanaMainnetAvailable = false;
-  solanaAvailableAt = 0;
-  solanaInFlight = null;
+  resetSolanaAvailability();
 }
 
 /**

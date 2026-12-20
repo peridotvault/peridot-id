@@ -13,7 +13,8 @@ import { ActionTile } from "../../shared/components/ui/ActionTile";
 import { UIButton } from "../../shared/components/ui/UIButton";
 import { BottomSheet } from "../../shared/components/ui/BottomSheet";
 import { usePeridot } from "../../shared/app/AppContext";
-import { API_BASE_URL } from "../../shared/app/config";
+import { useNetworkMode } from "../../shared/hooks/useNetworkMode";
+import { apiBaseUrl } from "../../shared/app/config";
 import { getCachedChains, refreshRegistryChains } from "../../shared/data/selectedChains";
 import { useCoinHistory } from "../../feat/chain/hooks/useCoinHistory";
 import { HistoryDetail, HistoryRow } from "../../feat/chain/components/CoinHistoryRows";
@@ -79,6 +80,7 @@ export function CoinDetail({
   goHistory: () => void;
   heldCoins?: Coin[];
 }) {
+  const { mode } = useNetworkMode();
   const [currency] = useState<Currency>(getCurrency);
   const [rates, setRates] = useState<Rates | null>(null);
   // Explore-only tokens carry no onchain key: their metadata (all-chain
@@ -95,7 +97,7 @@ export function CoinDetail({
       .then((detail) => { if (alive) setMarketDetail(detail); })
       .catch(() => { if (alive) setMarketDetailError(true); });
     return () => { alive = false; };
-  }, [exploreId]);
+  }, [exploreId, mode]);
   useEffect(() => {
     if (exploreId === null) return;
     let alive = true;
@@ -110,9 +112,9 @@ export function CoinDetail({
     };
     const cached = getCachedChains();
     if (cached) setChainLogos(collect(cached));
-    refreshRegistryChains(API_BASE_URL).then((rows) => { if (alive) setChainLogos(collect(rows)); }).catch(() => {});
+    refreshRegistryChains(apiBaseUrl()).then((rows) => { if (alive) setChainLogos(collect(rows)); }).catch(() => {});
     return () => { alive = false; };
-  }, [exploreId]);
+  }, [exploreId, mode]);
   // Non-fatal: without rates the page shows token amounts and em-dashes.
   useEffect(() => {
     getRates().then(setRates).catch(() => setRates(null));

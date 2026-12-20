@@ -402,7 +402,7 @@ export function Swap({
       setQuoting(false);
       return;
     }
-    const cacheKey = `${owner ?? ""}:${sell.mint}:${buy.mint}:${base.toString()}`;
+    const cacheKey = `${getNetworkMode()}:${owner ?? ""}:${sell.mint}:${buy.mint}:${base.toString()}`;
     const hit = quoteCache.get(cacheKey);
     if (hit && Date.now() - hit.at < 15_000) {
       setQuote(hit.quote);

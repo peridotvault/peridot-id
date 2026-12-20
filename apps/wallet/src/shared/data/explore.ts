@@ -1,8 +1,8 @@
 import type { ExploreScope, ExplorePage, ExploreDetail, RwaMarketPage, RwaDetail } from '@peridotvault/pid-types';
-import { API_BASE_URL } from '../app/config.ts';
+import { apiBaseUrl } from '../app/config.ts';
 import { cachedRead } from './apiCache.ts';
 async function read<T>(path: string): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}/v1/market/${path}`, { signal: AbortSignal.timeout(15000) });
+  const response = await fetch(`${apiBaseUrl()}/v1/market/${path}`, { signal: AbortSignal.timeout(15000) });
   if (!response.ok) throw new Error('Market data is temporarily unavailable');
   return response.json() as Promise<T>;
 }

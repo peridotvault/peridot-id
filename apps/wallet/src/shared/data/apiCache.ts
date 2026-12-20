@@ -32,16 +32,18 @@
 // accounts in another tab falls back to a fresh read (fail-open to network,
 // never to another account's rows).
 //
-// Network scoping: every key lives under the boot network mode, so a cached
+// Network scoping: every key lives under the ACTIVE network mode, so a cached
 // Mainnet read can never satisfy a Testnet one (or the reverse). Switching
-// modes therefore KEEPS the other network's rows — each mode has its own.
+// modes in place re-scopes the store (switchCacheNetwork) and KEEPS the other
+// network's rows — each mode has its own.
 
-import { readBootNetworkMode } from "../app/bootMode.ts";
+import { readBootNetworkMode, type NetworkMode } from "../app/bootMode.ts";
 import { pidDb, type CacheRow } from "./db.ts";
 import { rememberLastAccount } from "./lastAccount.ts";
 
-/** Mode this page load booted into — the cache's network namespace. */
-const CACHE_NETWORK = readBootNetworkMode();
+/** Current network namespace (follows an in-place mode switch). */
+const cacheNetwork = (): NetworkMode => readBootNetworkMode();
+const cachePrefix = (): string => `pid_cache_v${CACHE_VERSION}:${cacheNetwork()}:`;
 
 type Tier = "memory" | "session" | "local" | "device";
 
@@ -63,8 +65,9 @@ type Entry = { at: number; value: unknown; v: number };
 
 /** Bump when a cached shape changes — old entries are ignored, not migrated. */
 export const CACHE_VERSION = 3;
-/** Key prefix for the mode this page load booted into. */
-export const CACHE_PREFIX = `pid_cache_v${CACHE_VERSION}:${CACHE_NETWORK}:`;
+/** Boot network prefix (kept for existing callers/tests; internal reads use
+ *  the active mode's prefix via scoped()). */
+export const CACHE_PREFIX = cachePrefix();
 /** Rows older than this are pruned on boot; TTL still decides freshness. */
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const publicKey = (key: string) => key.startsWith("market.");
@@ -73,10 +76,10 @@ const versions = new Map<string, number>();
 const CHANNEL = `pid_cache_v${CACHE_VERSION}`;
 
 /** Namespaced key: the caller's name only ever addresses this network. */
-const IDENTITY_STORAGE_KEY = `pid_cache_identity:${CACHE_NETWORK}`;
+const identityStorageKey = (): string => `pid_cache_identity:${cacheNetwork()}`;
 const readStoredIdentity = (): string => {
   try {
-    return window.localStorage.getItem(IDENTITY_STORAGE_KEY) ?? "anonymous";
+    return window.localStorage.getItem(identityStorageKey()) ?? "anonymous";
   } catch {
     return "anonymous";
   }
@@ -84,7 +87,7 @@ const readStoredIdentity = (): string => {
 let identity = typeof window === "undefined" ? "anonymous" : readStoredIdentity();
 /** PID whose rows this device holds; null while signed out. */
 export const cachedIdentity = (): string | null => (identity === "anonymous" ? null : identity);
-export const cacheStorageKey = (key: string): string => CACHE_PREFIX + (publicKey(key) ? key : `user:${identity}:${key}`);
+export const cacheStorageKey = (key: string): string => cachePrefix() + (publicKey(key) ? key : `user:${identity}:${key}`);
 const scoped = cacheStorageKey;
 export function setCacheIdentity(pid: string): void {
   rememberLastAccount(pid);
@@ -92,9 +95,33 @@ export function setCacheIdentity(pid: string): void {
   clearApiCache();
   identity = pid;
   try {
-    window.localStorage.setItem(IDENTITY_STORAGE_KEY, pid);
+    window.localStorage.setItem(identityStorageKey(), pid);
   } catch {
     /* private mode — this load still scopes reads to the pid */
+  }
+}
+
+/**
+ * In-place network-mode switch: drop in-memory reads + in-flight slots and
+ * re-read the identity for the new mode's namespace. Rows of both networks
+ * stay in IndexedDB under their own prefixes; bumping generation makes any
+ * still-pending read of the old mode fail as a scope change so it can never
+ * write into the new namespace.
+ */
+export function switchCacheNetwork(): void {
+  generation++;
+  store.clear();
+  inflight.clear();
+  // One identity spans both networks (testnet proxies identity to mainnet):
+  // keep the active verified PID instead of trusting another network's stored
+  // key, which may predate an account switch, and register it under the new
+  // network's key so rows stay scoped to the signed-in account.
+  if (identity !== "anonymous") {
+    try {
+      window.localStorage.setItem(identityStorageKey(), identity);
+    } catch {
+      /* private mode — in-memory scope stands */
+    }
   }
 }
 
@@ -163,8 +190,9 @@ function dropRow(key: string): void {
 }
 
 function dropAllRows(): void {
+  const prefix = cachePrefix();
   void pidDb()
-    ?.cache.where("key").startsWith(CACHE_PREFIX).filter((r) => !publicKey(r.key.slice(CACHE_PREFIX.length))).delete()
+    ?.cache.where("key").startsWith(prefix).filter((r) => !publicKey(r.key.slice(prefix.length))).delete()
     .catch(() => undefined);
 }
 
@@ -173,12 +201,13 @@ export async function hydrateCache(): Promise<void> {
   try {
     const db = pidDb();
     if (!db) return;
-    const rows = await db.cache.where("key").startsWith(CACHE_PREFIX).toArray();
+    const prefix = cachePrefix();
+    const rows = await db.cache.where("key").startsWith(prefix).toArray();
     const cutoff = Date.now() - MAX_AGE_MS;
     const doomed: string[] = [];
     for (const row of rows) {
       if (row.v !== CACHE_VERSION || row.at < cutoff) doomed.push(row.key);
-      else if (usable(row) && (publicKey(row.key.slice(CACHE_PREFIX.length)) || row.key.startsWith(`${CACHE_PREFIX}user:${identity}:`))) store.set(row.key, { at: row.at, value: row.value, v: row.v });
+      else if (usable(row) && (publicKey(row.key.slice(prefix.length)) || row.key.startsWith(`${prefix}user:${identity}:`))) store.set(row.key, { at: row.at, value: row.value, v: row.v });
     }
     if (doomed.length > 0) await db.cache.bulkDelete(doomed);
   } catch {
@@ -227,8 +256,9 @@ const scopeChanged = () => Object.assign(new Error("Cache scope changed"), { sco
 
 async function readScoped<T>(key: string, ttlOrOpts: number | CachedOptions, fn: () => Promise<T>): Promise<T> {
   const epoch = generation;
+  const net = cacheNetwork();
   const version = versions.get(key) ?? 0;
-  const valid = () => (publicKey(key) || epoch === generation) && version === (versions.get(key) ?? 0);
+  const valid = () => net === cacheNetwork() && (publicKey(key) || epoch === generation) && version === (versions.get(key) ?? 0);
   const opts: CachedOptions = typeof ttlOrOpts === "number" ? { ttlMs: ttlOrOpts } : ttlOrOpts;
   const tier = opts.tier ?? "memory";
   const sk = scoped(key);
@@ -293,15 +323,16 @@ export function writeCached(key: string, value: unknown, tier: "local" | "device
 /** Drop private reads; shared market data remains usable. */
 function clearPrivate(forget: boolean): void {
   generation++;
-  for (const k of store.keys()) if (!publicKey(k.slice(CACHE_PREFIX.length))) store.delete(k);
-  for (const k of inflight.keys()) if (!publicKey(k.slice(CACHE_PREFIX.length))) inflight.delete(k);
+  const prefix = cachePrefix();
+  for (const k of store.keys()) if (!publicKey(k.slice(prefix.length))) store.delete(k);
+  for (const k of inflight.keys()) if (!publicKey(k.slice(prefix.length))) inflight.delete(k);
   dropAllRows();
   if (!forget) return;
   // Signed out: no rows survive, so the remembered PID must not either — the
   // next load has to prove who it is before it reads a balance.
   identity = "anonymous";
   try {
-    window.localStorage.removeItem(IDENTITY_STORAGE_KEY);
+    window.localStorage.removeItem(identityStorageKey());
   } catch {
     /* private mode — memory scope already reset */
   }

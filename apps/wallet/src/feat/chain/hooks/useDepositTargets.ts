@@ -3,7 +3,7 @@ import type { ApiError, ChainAccount, LinkedWallet } from "@peridotvault/pid-typ
 import type { PeridotClient } from "@peridotvault/pid-sdk-js";
 import { buildDepositTargets } from "../utils/depositTargets";
 import { ensureChainRows } from "../utils/chainRows";
-import { API_BASE_URL } from "../../../shared/app/config";
+import { apiBaseUrl } from "../../../shared/app/config";
 import { cachedRead, peekCached } from "../../../shared/data/apiCache";
 import {
   endNetworkTransition,
@@ -92,13 +92,14 @@ export function useDepositTargets(peridot: PeridotClient) {
     } finally {
       seeded.current = true;
       setLoading(false);
+      endNetworkTransition();
     }
   }, [peridot]);
 
   useEffect(() => {
     // Labels only — failure keeps the built-in fallback table.
-    void refreshRegistryChains(API_BASE_URL).catch(() => undefined);
-  }, []);
+    void refreshRegistryChains(apiBaseUrl()).catch(() => undefined);
+  }, [mode]);
 
   useEffect(() => {
     // Retry on every screen load: fail-closed refresh re-runs when the

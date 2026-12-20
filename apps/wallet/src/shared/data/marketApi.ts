@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { API_BASE_URL } from "../app/config.ts";
+import { apiBaseUrl } from "../app/config.ts";
 import { cachedRead, peekCached } from "./apiCache.ts";
 
 export interface Quote {
@@ -23,7 +23,7 @@ function record(key: string, stale: boolean, at: number) {
 const aliases: Record<string, string> = { solana: "coin:sol", "usd-coin": "coin:usdc", ethereum: "coin:eth", binancecoin: "coin:bnb", monad: "coin:mon" };
 export const marketAsset = (id: string) => aliases[id] ?? id;
 async function get<T>(path: string): Promise<T> {
-  const res = await fetch(`${API_BASE_URL}/v1/market/${path}`, { signal: AbortSignal.timeout(12000) });
+  const res = await fetch(`${apiBaseUrl()}/v1/market/${path}`, { signal: AbortSignal.timeout(12000) });
   if (!res.ok) throw new Error(`Market HTTP ${res.status}`);
   return res.json() as Promise<T>;
 }

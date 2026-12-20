@@ -3,7 +3,7 @@
 // provider host — CI bans those URLs here, and the paid key stays on the API.
 // A trade is a swap (buy/sell); a transfer is a deposit or a withdrawal.
 import type { Chain } from "@peridotvault/pid-types";
-import { API_BASE_URL } from "../../../shared/app/config.ts";
+import { apiBaseUrl } from "../../../shared/app/config.ts";
 import { cachedRead, peekCached } from "../../../shared/data/apiCache.ts";
 import { pidDb, type ActivityRow } from "../../../shared/data/db.ts";
 import { INDEXED_EVM_CHAINS, nativeCoinId } from "./evmAssets.ts";
@@ -113,7 +113,7 @@ export async function readTradePage(
     { ttlMs: 60_000, tier: "device", staleOnError: true },
     async () => {
       const query = `chain=${chain}${before ? `&before=${before}` : ""}`;
-      const res = await fetch(`${API_BASE_URL}/v1/market/wallets/${encodeURIComponent(address)}/trades?${query}`, { signal: AbortSignal.timeout(12_000) });
+      const res = await fetch(`${apiBaseUrl()}/v1/market/wallets/${encodeURIComponent(address)}/trades?${query}`, { signal: AbortSignal.timeout(12_000) });
       if (!res.ok) throw new Error(`Trades HTTP ${res.status}`);
       const json = (await res.json()) as { trades?: ApiTrade[]; complete?: boolean };
       return { rows: Array.isArray(json.trades) ? expand(json.trades) : [], complete: json.complete !== false };
@@ -179,7 +179,7 @@ export async function readTransferPage(
     { ttlMs: 60_000, tier: "device", staleOnError: true },
     async () => {
       const query = `chain=${chain}${before ? `&before=${before}` : ""}`;
-      const res = await fetch(`${API_BASE_URL}/v1/market/wallets/${encodeURIComponent(address)}/transfers?${query}`, { signal: AbortSignal.timeout(12_000) });
+      const res = await fetch(`${apiBaseUrl()}/v1/market/wallets/${encodeURIComponent(address)}/transfers?${query}`, { signal: AbortSignal.timeout(12_000) });
       if (!res.ok) throw new Error(`Transfers HTTP ${res.status}`);
       const json = (await res.json()) as { transfers?: ApiTransfer[]; complete?: boolean };
       return { rows: Array.isArray(json.transfers) ? expandTransfers(json.transfers) : [], complete: json.complete !== false };

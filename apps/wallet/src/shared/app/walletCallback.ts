@@ -1,4 +1,4 @@
-import { API_BASE_URL } from "./config";
+import { apiBaseUrl } from "./config";
 
 const CALLBACK_KEYS = ["data", "nonce", "phantom_encryption_public_key", "errorCode", "errorMessage"] as const;
 
@@ -21,7 +21,7 @@ export async function runWalletCallback(): Promise<void> {
   if (flow && Object.keys(payload).length > 0) {
     try {
       const res = await fetch(
-        `${API_BASE_URL}/v1/auth/wallet/deeplink-callbacks/${encodeURIComponent(flow)}`,
+        `${apiBaseUrl()}/v1/auth/wallet/deeplink-callbacks/${encodeURIComponent(flow)}`,
         { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) },
       );
       delivered = res.ok;

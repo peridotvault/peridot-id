@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { Chain } from "@peridotvault/pid-types";
-import { API_BASE_URL } from "../app/config";
+import { apiBaseUrl } from "../app/config";
 import { beginNetworkTransition, getNetworkMode, subscribeNetworkMode } from "../data/networkMode";
 import {
   applyChainToggle,
@@ -53,13 +53,13 @@ export function useSelectedChains(): {
 
   const load = useCallback(async (): Promise<void> => {
     try {
-      await refreshRegistryChains(API_BASE_URL);
+      await refreshRegistryChains(apiBaseUrl());
       setChainsError(null);
     } catch (e) {
       setChainsError(e instanceof Error ? e.message : String(e));
       throw e;
     }
-  }, []);
+  }, [mode]);
 
   useEffect(() => {
     load().catch(() => {
@@ -82,7 +82,7 @@ export function useSelectedChains(): {
 
   const toggle = useCallback(
     (namespace: string, reference: string) => {
-      if (applyChainToggle(namespace, reference, API_BASE_URL, chains)) beginNetworkTransition();
+      if (applyChainToggle(namespace, reference, apiBaseUrl(), chains)) beginNetworkTransition();
     },
     [chains],
   );

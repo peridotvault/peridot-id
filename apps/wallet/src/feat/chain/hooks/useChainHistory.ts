@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, useRef } from "react";
 import type { PeridotClient } from "@peridotvault/pid-sdk-js";
 import type { WalletTransaction } from "@peridotvault/pid-types";
 import { cachedIdentity, clearApiCache, isCacheScopeChange } from "../../../shared/data/apiCache";
-import { endNetworkTransition, getNetworkMode, subscribeNetworkMode } from "../../../shared/data/networkMode";
+import { endNetworkTransition, getNetworkMode } from "../../../shared/data/networkMode";
 import {
   filterChainRowsForSelection,
   getSelection,
@@ -57,6 +57,7 @@ export function useChainHistory(peridot: PeridotClient) {
       // Non-fatal: keep showing cached local history if the RPC is unreachable.
     } finally {
       if (current === generation.current) setBusy(false);
+      endNetworkTransition();
     }
   }, [peridot]);
 
@@ -65,14 +66,9 @@ export function useChainHistory(peridot: PeridotClient) {
     return () => { generation.current++; };
   }, [load]);
 
-  // Re-fetch chain history on network switch, then release the signing
-  // block. A selection switch does the same via the selection store.
-  useEffect(() => {
-    return subscribeNetworkMode(() => {
-      clearApiCache();
-      load().then(endNetworkTransition, endNetworkTransition);
-    });
-  }, [load]);
+  // A network switch rebuilds the client (new peridot identity), so the load
+  // effect above re-runs against the new mode; its finally releases the
+  // signing block. A selection switch does the same via the selection store.
 
   useEffect(() => {
     return subscribeSelectedChains(() => {

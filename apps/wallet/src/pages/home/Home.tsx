@@ -17,7 +17,7 @@ import {
 } from "../../shared/data/currency";
 import { portfolioHistory } from "../../shared/data/portfolio";
 import { cachedRead, cachedIdentity, clearApiCache, peekCached, isCacheScopeChange, setCacheIdentity } from "../../shared/data/apiCache";
-import { endNetworkTransition, getNetworkMode, subscribeNetworkMode } from "../../shared/data/networkMode";
+import { endNetworkTransition, getNetworkMode } from "../../shared/data/networkMode";
 import {
   filterChainAccountsForNetwork,
   filterChainAccountsForSelection,
@@ -710,6 +710,9 @@ function useHomeData(peridot: PeridotClient, active = true) {
         setBusy(false);
         setSettled(true);
       }
+      // Any reload (including the client swap on an in-place network switch)
+      // closes the signing-block window once its reads land.
+      endNetworkTransition();
     }
   }, [peridot]);
 
@@ -752,14 +755,10 @@ function useHomeData(peridot: PeridotClient, active = true) {
     };
   }, [nftsLoaded, peridot]);
 
-  // Re-fetch on network switch, then release the signing block. Idempotent —
-  // a no-op when no switch is in flight. Cache keys are network-namespaced,
-  // so nothing is dropped here: each mode keeps its own last balance.
-  useEffect(() => {
-    return subscribeNetworkMode(() => {
-      load().then(endNetworkTransition, endNetworkTransition);
-    });
-  }, [load]);
+  // Network switches rebuild the client (new peridot identity), so the load
+  // effect above re-runs against the new mode; its finally releases the
+  // signing block. Cache keys are network-namespaced, so each mode keeps its
+  // own last balance.
 
   const selectionSnap = useRef(JSON.stringify(getSelection()));
   useEffect(() => {

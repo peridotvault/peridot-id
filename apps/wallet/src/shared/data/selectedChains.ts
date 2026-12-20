@@ -193,12 +193,14 @@ let chainsVersion = 0;
 // Registry rows are the only chain metadata on the client (logos, RPC URLs,
 // decimals labels). Persisted per network so an offline boot can still build
 // Home rows instead of dropping every EVM holding; the 30s TTL above still
-// forces a refresh whenever the API is reachable.
-const CHAINS_STORE = `pid_chains_cache_v1:${readBootNetworkMode()}`;
+// forces a refresh whenever the API is reachable. The key follows the active
+// mode (in-place network switch re-seeds from the new mode's rows).
+const chainsStoreKey = (): string => `pid_chains_cache_v1:${readBootNetworkMode()}`;
+let chainsGeneration = 0;
 
 function readStoredChains(): Chain[] | null {
   try {
-    const raw = window.localStorage.getItem(CHAINS_STORE);
+    const raw = window.localStorage.getItem(chainsStoreKey());
     const rows: unknown = raw ? JSON.parse(raw) : null;
     return Array.isArray(rows) ? (rows as Chain[]) : null;
   } catch {
@@ -208,7 +210,7 @@ function readStoredChains(): Chain[] | null {
 
 function writeStoredChains(rows: Chain[]): void {
   try {
-    window.localStorage.setItem(CHAINS_STORE, JSON.stringify(rows));
+    window.localStorage.setItem(chainsStoreKey(), JSON.stringify(rows));
   } catch {
     /* quota/private mode — the in-memory rows still serve this load */
   }
@@ -243,10 +245,20 @@ export function getCachedChains(): Chain[] | null {
 
 /** Test helper: drop the registry cache + in-flight slot. */
 export function resetChainsCacheForTests(): void {
+  chainsGeneration++;
   cachedChains = null;
   chainsAt = 0;
   chainsInFlight = null;
   chainsVersion = 0;
+}
+
+/** In-place network-mode switch: drop the old network's rows (and ignore any
+ *  in-flight refresh of it) and seed from the new mode's stored rows. */
+export function switchChainsNetwork(): void {
+  chainsGeneration++;
+  cachedChains = typeof window !== "undefined" ? readStoredChains() : null;
+  chainsAt = 0;
+  chainsInFlight = null;
 }
 
 /**
@@ -267,6 +279,7 @@ export function refreshRegistryChains(configuredBaseUrl?: string): Promise<Chain
     return Promise.resolve(cachedChains);
   }
   if (chainsInFlight) return chainsInFlight;
+  const gen = chainsGeneration;
   const run = (async (): Promise<Chain[]> => {
     const res = await fetch(`${apiBaseUrl(configuredBaseUrl)}/v1/chains`, {
       headers: { accept: "application/json" },
@@ -274,6 +287,9 @@ export function refreshRegistryChains(configuredBaseUrl?: string): Promise<Chain
     if (!res.ok) throw new Error(`Chain registry unavailable (${res.status})`);
     const body: unknown = await res.json();
     if (!Array.isArray(body)) throw new Error("Chain registry returned an unexpected shape");
+    // A mode switch while this request was in flight: its rows belong to the
+    // other network — discard them instead of writing into the new mode.
+    if (gen !== chainsGeneration) return cachedChains ?? [];
     cachedChains = body as Chain[];
     chainsAt = Date.now();
     chainsVersion += 1;

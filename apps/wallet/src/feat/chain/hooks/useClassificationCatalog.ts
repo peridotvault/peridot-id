@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { API_BASE_URL } from '../../../shared/app/config';
+import { apiBaseUrl } from '../../../shared/app/config';
 import { cachedRead, peekCached } from '../../../shared/data/apiCache';
 import { historyAsset, type Coin } from '../utils/coins';
 import { ASSET_STANDARDS, classifyStandard, type StandardKey } from '../utils/assetStandards';
@@ -34,7 +34,7 @@ export function useClassificationCatalog(coins: Coin[]) {
     if (!peekCached<CatalogAsset[]>(CATALOG_KEY)) setLoading(true);
     setError(false);
     cachedRead(CATALOG_KEY, { ttlMs: 300_000, tier: 'device', staleOnError: true }, async () => {
-      const res = await fetch(`${API_BASE_URL}/v1/insight/classification`, { signal: AbortSignal.timeout(12000) });
+      const res = await fetch(`${apiBaseUrl()}/v1/insight/classification`, { signal: AbortSignal.timeout(12000) });
       if (!res.ok) throw new Error('Classification catalog unavailable');
       const data: { assets?: unknown } = await res.json();
       if (!Array.isArray(data.assets)) throw new Error('Classification catalog unavailable');

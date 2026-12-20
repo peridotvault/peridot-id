@@ -4,7 +4,7 @@
 // PeridotID program/factory has nothing to do with an external wallet.
 import type { Chain } from "@peridotvault/pid-types";
 import type { TokenBalance } from "@peridotvault/pid-solana";
-import { API_BASE_URL } from "../../../shared/app/config.ts";
+import { apiBaseUrl } from "../../../shared/app/config.ts";
 import { apiLogoUrl } from "../../../shared/app/logo.ts";
 import { cachedRead } from "../../../shared/data/apiCache.ts";
 import { getQuotes, marketAsset } from "../../../shared/data/marketApi.ts";
@@ -195,7 +195,7 @@ async function nativeBalance(rpcUrl: string, address: string): Promise<string | 
 /** One page of ERC-20 holdings from the chain index, cached per chain+address. */
 async function tokenBalances(reference: string, address: string): Promise<EvmTokenBalance[]> {
   const res = await fetch(
-    `${API_BASE_URL}/v1/market/wallets/${encodeURIComponent(address)}/tokens?chain=${reference}`,
+    `${apiBaseUrl()}/v1/market/wallets/${encodeURIComponent(address)}/tokens?chain=${reference}`,
     { signal: AbortSignal.timeout(5_000) },
   );
   if (!res.ok) throw new Error(`Tokens HTTP ${res.status}`);

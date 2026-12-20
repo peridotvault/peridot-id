@@ -1,10 +1,11 @@
 // PeridotID wallet app configuration. Override via env for different environments.
 
 // Network mode: "mainnet" (real money, identity) or "testnet" (uji). One build
-// serves both; the mode picks the API origin, and switching reloads the app so
-// no client/cache can straddle two networks. Identity (PID, passkey, session)
-// lives in the mainnet deployment — the testnet API forwards those routes.
-// The boot rules live in the import-free `bootMode` leaf (cache + tests use it).
+// serves both; the mode picks the API origin and switching persists + reloads
+// the page so no client/cache straddles networks (the current URL page stays
+// open). Identity (PID, passkey, session) lives in the mainnet deployment — the
+// testnet API forwards those routes. The boot rules live in the import-free `bootMode` leaf (cache
+// + tests use it).
 import { NETWORK_MODE_KEY, readBootNetworkMode, type NetworkMode } from "./bootMode.ts";
 
 export type { NetworkMode };
@@ -58,5 +59,15 @@ export const TESTNET_API_BASE_URL = resolveBaseUrl(env.VITE_TEST_API_URL ?? test
 
 export const BOOT_NETWORK_MODE: NetworkMode = readBootNetworkMode();
 
-/** API origin for the selected mode (fixed for this page load; switch = reload). */
-export const API_BASE_URL = BOOT_NETWORK_MODE === "testnet" ? TESTNET_API_BASE_URL : MAINNET_API_BASE_URL;
+/** API origin for a mode. */
+export function apiBaseUrlFor(mode: NetworkMode): string {
+  return mode === "testnet" ? TESTNET_API_BASE_URL : MAINNET_API_BASE_URL;
+}
+
+/** API origin for the booted mode (switching persists + reloads the page). */
+export const API_BASE_URL = apiBaseUrlFor(BOOT_NETWORK_MODE);
+
+/** API origin read by the data modules (same value as API_BASE_URL). */
+export function apiBaseUrl(): string {
+  return API_BASE_URL;
+}

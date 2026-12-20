@@ -19,8 +19,10 @@ pair and the `.peridot.id` cookie domain — no shared database, no shared disk.
 Mode (`mainnet` | `testnet`) is a user-visible switch in the wallet (Settings)
 and in the dashboard admin sidebar (admins only — the testnet stack keeps no
 identity tables, so its `AdminGuard` reads the role from introspection).
-Switching stores `pid_network_mode` and **reloads**
-— the API origin is fixed per page load, so no client, cache, or request ever
+Switching stores `pid_network_mode` and **reloads** at the current URL
+— the page route stays open (tabs, pushed overlays and `/token/<slug>` deep
+links restore from the address bar), only the data moves to the new network.
+The API origin is fixed per page load, so no client, cache, or request ever
 straddles two networks.
 
 ## How identity stays single
