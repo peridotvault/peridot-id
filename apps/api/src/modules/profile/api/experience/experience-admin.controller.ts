@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Put, Query, UseGuards } from "@nestjs/common";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Throttle } from "@nestjs/throttler";
 import { AdminGuard } from "../../../../shared/admin.guard";
 import { AuthenticatedUser, CurrentUser } from "../../../../shared/current-user.decorator";
 import { JwtAuthGuard } from "../../../../shared/jwt-auth.guard";
@@ -31,7 +31,6 @@ import { PolicyBackfillService } from "../../services/experience/policy-backfill
  * adjustments, and reversals are therefore never enforceable by app-token or
  * client-side alone (Tobias F3/F4). No bulk-adjust endpoint ships here (F4).
  */
-@UseGuards(ThrottlerGuard)
 @Controller("v1/admin/experience")
 @UseGuards(JwtAuthGuard, AdminGuard)
 export class ExperienceAdminController {

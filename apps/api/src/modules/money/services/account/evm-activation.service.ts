@@ -227,10 +227,16 @@ const EVM_L1_QUOTE_ENABLED = false;
 const L1_GAS_ORACLE = "0x420000000000000000000000000000000000000F";
 const L1_FEE_SELECTOR = "49904e67"; // getL1Fee(bytes)
 
+/** Rows scanned per EVM poll tick (bounded query; oldest-updated first). */
+const EVM_POLL_BATCH_SIZE = 100;
+/** Statuses whose row can still change on-chain (active is terminal unless a squat is detected). */
+const EVM_POLL_STATUSES: ChainAccountStatus[] = ["inactivated", "funded", "insufficient", "ready", "activating"];
+
 @Injectable()
 export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(EvmActivationService.name);
   private timer?: NodeJS.Timeout;
+  private polling = false;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -249,6 +255,7 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
     this.timer = setInterval(() => {
       void this.poll().catch((err) => this.logger.error(`evm poll error: ${(err as Error).message}`));
     }, intervalMs);
+    this.timer.unref?.();
   }
 
   onModuleDestroy(): void {
@@ -401,9 +408,25 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
 
   /** Refresh statuses for EVM rows (heal to active once code is deployed). */
   async poll(): Promise<void> {
+    if (this.polling) return;
+    this.polling = true;
+    try {
+      await this.pollOnce();
+    } finally {
+      this.polling = false;
+    }
+  }
+
+  private async pollOnce(): Promise<void> {
     const pending = await this.prisma.chainAccount.findMany({
-      where: { chain: { namespace: EIP155_NAMESPACE }, accountType: ACCOUNT_TYPE },
+      where: {
+        chain: { namespace: EIP155_NAMESPACE },
+        accountType: ACCOUNT_TYPE,
+        status: { in: EVM_POLL_STATUSES },
+      },
       include: { chain: true },
+      orderBy: { updatedAt: "asc" },
+      take: EVM_POLL_BATCH_SIZE,
     });
     for (const ca of pending) {
       try {

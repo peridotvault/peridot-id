@@ -2,7 +2,8 @@ import { INestApplication, ValidationPipe } from "@nestjs/common";
 import { GUARDS_METADATA } from "@nestjs/common/constants";
 import { Test, TestingModule } from "@nestjs/testing";
 import { ConfigService } from "@nestjs/config";
-import { getOptionsToken, ThrottlerModule } from "@nestjs/throttler";
+import { APP_GUARD } from "@nestjs/core";
+import { getOptionsToken, ThrottlerGuard, ThrottlerModule } from "@nestjs/throttler";
 import request from "supertest";
 import { PidAppsService } from "../../../../../src/modules/identity/services/auth/apps.service";
 import { JwtAuthGuard } from "../../../../../src/shared/jwt-auth.guard";
@@ -70,6 +71,8 @@ describe("EventsController (intake route)", () => {
         { provide: EventsService, useValue: { submitEvent: submit } },
         { provide: PrismaService, useValue: prisma },
         PidAppsService,
+        // Mirror production: throttling is the global APP_GUARD only.
+        { provide: APP_GUARD, useClass: ThrottlerGuard },
         { provide: ConfigService, useValue: { get: () => "" } },
         AppCredentialGuard,
         IntakeThrottleAlertFilter,

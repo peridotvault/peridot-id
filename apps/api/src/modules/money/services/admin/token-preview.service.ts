@@ -47,7 +47,22 @@ const COINGECKO_PLATFORM: Record<string, string> = {
 
 const CG_TIMEOUT_MS = 10_000;
 const CG_CACHE_TTL_MS = 3_600_000;
+const CG_CACHE_MAX = 500;
 const cgCache = new Map<string, { at: number; value: TokenPreviewCoingecko | null }>();
+
+function cacheCoingecko(key: string, value: TokenPreviewCoingecko): void {
+  const now = Date.now();
+  for (const [k, entry] of cgCache) {
+    if (now - entry.at >= CG_CACHE_TTL_MS) cgCache.delete(k);
+  }
+  if (cgCache.has(key)) cgCache.delete(key);
+  while (cgCache.size >= CG_CACHE_MAX) {
+    const oldest = cgCache.keys().next();
+    if (oldest.done) break;
+    cgCache.delete(oldest.value);
+  }
+  cgCache.set(key, { at: now, value });
+}
 
 function isSolanaMint(v: string): boolean {
   return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(v);
@@ -189,6 +204,7 @@ export class TokenPreviewService {
     const key = `${platform}:${addr}`;
     const hit = cgCache.get(key);
     if (hit && Date.now() - hit.at < CG_CACHE_TTL_MS) return hit.value;
+    if (hit) cgCache.delete(key);
     const j = (await fetchJson(
       `https://api.coingecko.com/api/v3/coins/${platform}/contract/${addr}`,
       CG_TIMEOUT_MS,
@@ -213,7 +229,7 @@ export class TokenPreviewService {
         (typeof listed === "string" && listed.toLowerCase() === addr.toLowerCase()) ||
         (typeof detail?.contract_address === "string" && detail.contract_address.toLowerCase() === addr.toLowerCase()),
     };
-    cgCache.set(key, { at: Date.now(), value });
+    cacheCoingecko(key, value);
     return value;
   }
 }

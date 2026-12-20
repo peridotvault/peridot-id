@@ -16,15 +16,14 @@ Clients (React + Vite web wallet and developer apps) -> SDK (@peridotvault/pid-s
 Refresh-token state lives in the `sessions` table — PostgreSQL is the only datastore.
 (On-chain V4 **session keys** are unrelated to this table; see DATABASE.md.)
 
-Modules:
-- auth
-- identity
-- profile
-- account (Peridot accounts + chain accounts, deterministic smart-account PDA / CREATE2)
-- credentials (secp256r1 passkey registration/lifecycle)
-- intent (withdrawal intents + policy)
-- permissions (EVM grant validation + denied selectors)
-- wallet (deprecated V3 record-only surface)
+Modules (`src/modules/<module>/{api,schemas,services,repositories}`, four domains):
+- `identity` — auth, PID claims, credentials/passkeys, permissions, session keys, OAuth, MCP
+- `profile` — profile, experience/XP
+- `money` — wallet, accounts/activation (Solana PDA + EVM CREATE2), fiat, fees, intents, agent payments, batch queue, market
+- `platform` — health, env, OpenAPI
+
+Cross-cutting code lives in `src/shared/`; chain registry/adapter integrations (including the
+chain/token read APIs) live in `src/integrations/`.
 
 Non-custodial wallet model (WHITEPAPER.md §§1–2, 10–11):
 - Smart Account = a program PDA seeded `["peridot_id","account",sha256(pid)]`; authority is the
@@ -41,7 +40,7 @@ Non-custodial wallet model (WHITEPAPER.md §§1–2, 10–11):
 
 Repo:
 ```
-apps/api      NestJS (auth, identity, profile, account, credentials, intent, permissions, wallet)
+apps/api      NestJS (identity, profile, money, platform modules)
 apps/docs      Mintlify docs source (deployed manually to docs.peridot.id)
 apps/wallet   React + Vite web wallet
 contracts/svm/smart-account   Pinocchio smart-account program
@@ -50,14 +49,15 @@ packages/openapi / types / sdk-js / solana / evm / core
 ```
 
 Environments: local (solana-test-validator) · devnet (staging) · mainnet (production).
-`packages/solana` is the only package allowed to import `@solana/web3.js` (web3.js layering rule).
+Only `packages/core` (primitives) and `packages/solana` (chain adapter) may import `@solana/web3.js`
+(web3.js layering rule, CI-enforced).
 
 ## Technology stack
 
 - API: NestJS, TypeScript, Prisma, PostgreSQL, JWT and Passport Google OAuth.
 - Web wallet: React + Vite; native iOS/Android applications are not shipped.
 - Contracts: Rust + Pinocchio on Solana; Solidity + Foundry on EVM.
-- Client adapters: `@solana/web3.js` stays inside `packages/solana`;
+- Client adapters: `@solana/web3.js` stays inside `packages/core` and `packages/solana`;
   `packages/evm` and `packages/core` provide EVM and permission builders.
 - API contracts: OpenAPI and shared TypeScript types/SDK.
 - Deployment: Docker and the [deployment runbook](../deploy/README.md);
@@ -85,3 +85,15 @@ OAuth and MCP modules. Database details belong in [DATABASE.md](DATABASE.md).
 modules are `identity`, `profile`, `money` and `platform`. Module boundaries are
 enforced by `.agents/skills/backend/scripts/validate-architecture.mjs` in CI — a
 module never imports another module; shared capabilities go through `src/shared/`.
+
+
+## Known follow-up (Arctis structural debt)
+
+The four-module layout is validated, but most domain services still call Prisma directly
+(`this.prisma.*`) instead of going through `repositories/` (identity/profile/platform
+repositories are empty placeholders), 8 files in `api/` query Prisma directly (guards/filters),
+and the chain/token HTTP controllers live under `src/integrations/chain/`. Recommendation:
+migrate one module at a time behind repository interfaces (identity first — auth/PID/credentials),
+move guard/filter DB access into services/repositories, and relocate chain/token controllers into
+`modules/<owning>/api/` with a tightened validator boundary. Deferred this wave (no behavior
+change, high churn).

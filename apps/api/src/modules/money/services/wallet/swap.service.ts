@@ -6,6 +6,7 @@ import { JupiterProvider, SOL_MINT } from "../../../../integrations/market/jupit
 import { PrismaService } from "../../../../shared/db/prisma.service";
 import { relayerKeypair } from "../../../../shared/solana-relay";
 import type { SolanaSelection } from "../../../../shared/chains";
+import { capMapSize } from "../../../../shared/bounded-cache";
 
 const PUBKEY_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -198,6 +199,8 @@ export class SwapService {
       if (this.quotes.size > 5000) {
         const now = Date.now();
         for (const [id, q] of this.quotes) if (q.expiresAt <= now) this.quotes.delete(id);
+        // Hard cap even if a burst is still inside its TTL: evict oldest insertions.
+        capMapSize(this.quotes, 5000);
       }
     }
     return {

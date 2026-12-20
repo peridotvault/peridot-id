@@ -1,11 +1,10 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Post, UseGuards } from "@nestjs/common";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Throttle } from "@nestjs/throttler";
 import { JwtAuthGuard } from "../../../../shared/jwt-auth.guard";
 import { GrantPermissionDto } from "../../schemas/permissions/dto/permission.dto";
 import { PermissionsService, ValidatedGrant } from "../../services/permissions/permissions.service";
 
 @Controller("v1/permissions")
-@UseGuards(ThrottlerGuard)
 export class PermissionsController {
   constructor(private readonly permissions: PermissionsService) {}
 

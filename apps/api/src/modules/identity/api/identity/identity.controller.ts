@@ -1,5 +1,4 @@
 import { Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Req, Res, UseGuards } from "@nestjs/common";
-import { ThrottlerGuard } from "@nestjs/throttler";
 import { ConfigService } from "@nestjs/config";
 import { Identity } from "@prisma/client";
 import { Request, Response } from "express";
@@ -16,7 +15,6 @@ import { UserTokenGuard } from "../../../../shared/user-token.guard";
 import { IdentityService } from "../../services/identity/identity.service";
 
 @Controller("v1/identity")
-@UseGuards(ThrottlerGuard)
 export class IdentityController {
   constructor(
     private readonly identityService: IdentityService,

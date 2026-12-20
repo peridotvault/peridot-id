@@ -1,4 +1,5 @@
 import type { Request, Response } from "express";
+import { BODY_LIMIT_BYTES } from "../../../../src/shared/body-limit";
 import { identityProxy } from "../../../../src/shared/identity-proxy";
 
 function fakeReq(path: string, overrides: Partial<Request> = {}, body = ""): Request {
@@ -169,5 +170,58 @@ describe("identityProxy", () => {
       );
       expect(sentBody(fetchImpl)).toEqual(JSON.parse(body));
     });
+  });
+});
+
+
+describe("identityProxy body size cap (H5)", () => {
+  const notNext = () => {
+    throw new Error("must not fall through");
+  };
+
+  it("rejects an oversized content-length with 413 before reading the body", async () => {
+    const fetchImpl = jest.fn();
+    const onData = jest.fn();
+    const req = {
+      method: "POST",
+      path: "/v1/auth/login",
+      originalUrl: "/v1/auth/login",
+      headers: { "content-length": String(BODY_LIMIT_BYTES + 1), "content-type": "application/json" },
+      ip: "203.0.113.9",
+      on: (event: string, cb: (arg?: unknown) => void) => {
+        if (event === "data") onData(cb);
+        return req;
+      },
+      removeListener: jest.fn(),
+      resume: jest.fn(),
+    } as unknown as Request;
+    const { res, out } = fakeRes();
+    await identityProxy("https://api.peridot.id", fetchImpl as unknown as typeof fetch, "testnet")(req, res, notNext);
+    expect(out.statusCode).toBe(413);
+    expect(out.body).toEqual({ statusCode: 413, message: "Payload too large" });
+    expect(onData).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("rejects a streamed body over the cap with 413 without forwarding", async () => {
+    const fetchImpl = jest.fn();
+    const big = Buffer.alloc(BODY_LIMIT_BYTES + 1);
+    const req = {
+      method: "POST",
+      path: "/v1/auth/login",
+      originalUrl: "/v1/auth/login",
+      headers: { "content-type": "application/json" },
+      ip: "203.0.113.9",
+      on: (event: string, cb: (arg?: unknown) => void) => {
+        if (event === "data") queueMicrotask(() => cb(big));
+        return req;
+      },
+      removeListener: jest.fn(),
+      resume: jest.fn(),
+    } as unknown as Request;
+    const { res, out } = fakeRes();
+    await identityProxy("https://api.peridot.id", fetchImpl as unknown as typeof fetch, "testnet")(req, res, notNext);
+    expect(out.statusCode).toBe(413);
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

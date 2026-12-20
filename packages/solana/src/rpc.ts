@@ -169,6 +169,18 @@ export async function getNftsOf(rpc: ChainRpc, owner: PublicKey, limit = NFT_SCA
 
 const DEFAULT_COMMITMENT: Finality = "confirmed";
 
+/** Hard per-request ceiling (web3.js Connection has no AbortSignal option of its own). */
+export const SOLANA_RPC_TIMEOUT_MS = 10_000;
+
+/** Fetch wrapper handed to web3.js Connection so every JSON-RPC call is bounded. */
+export function rpcFetch(timeoutMs: number = SOLANA_RPC_TIMEOUT_MS): typeof fetch {
+  return (input, init) => {
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+    return fetch(input, { ...init, signal });
+  };
+}
+
 export class SolanaRpc implements ChainRpc {
   private readonly connections: Connection[];
   private current = 0;
@@ -177,10 +189,13 @@ export class SolanaRpc implements ChainRpc {
   constructor(
     endpoints: string | string[],
     private readonly commitment: Finality = DEFAULT_COMMITMENT,
+    timeoutMs: number = SOLANA_RPC_TIMEOUT_MS,
   ) {
     const urls = typeof endpoints === "string" ? [endpoints] : endpoints;
     if (urls.length === 0) throw new Error("at least one RPC endpoint required");
-    this.connections = urls.map((url) => new Connection(url, commitment as Finality));
+    this.connections = urls.map(
+      (url) => new Connection(url, { commitment: commitment as Finality, fetch: rpcFetch(timeoutMs) }),
+    );
   }
 
   /** The active Connection (primary unless it has failed over). */

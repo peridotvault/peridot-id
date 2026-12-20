@@ -1,5 +1,4 @@
-import { Controller, Get, Res, UseGuards } from "@nestjs/common";
-import { ThrottlerGuard } from "@nestjs/throttler";
+import { Controller, Get, Res, ServiceUnavailableException } from "@nestjs/common";
 import { Response } from "express";
 import { existsSync, readFileSync } from "fs";
 import { resolve } from "path";
@@ -13,10 +12,18 @@ const SPEC_PATH =
   ].find((p) => existsSync(p)) ?? resolve(process.cwd(), "../../packages/openapi/src/openapi.yaml");
 
 @Controller("v1")
-@UseGuards(ThrottlerGuard)
 export class OpenApiController {
+  private cached?: string;
+
   @Get("openapi.yaml")
   spec(@Res() res: Response): void {
-    res.type("application/yaml").send(readFileSync(SPEC_PATH, "utf8"));
+    if (this.cached === undefined) {
+      try {
+        this.cached = readFileSync(SPEC_PATH, "utf8");
+      } catch {
+        throw new ServiceUnavailableException({ statusCode: 503, message: "API specification unavailable" });
+      }
+    }
+    res.type("application/yaml").send(this.cached);
   }
 }

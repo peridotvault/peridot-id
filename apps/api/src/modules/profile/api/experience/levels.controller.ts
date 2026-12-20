@@ -1,5 +1,4 @@
 import { Controller, Get, Param, UseGuards } from "@nestjs/common";
-import { ThrottlerGuard } from "@nestjs/throttler";
 import { JwtAuthGuard } from "../../../../shared/jwt-auth.guard";
 import { LevelsService, LevelView } from "../../services/experience/levels.service";
 
@@ -22,7 +21,6 @@ import { LevelsService, LevelView } from "../../services/experience/levels.servi
  * M1 hard gate: NO event-intake awarding here — that is M3 under release gates.
  */
 @Controller("v1/users")
-@UseGuards(ThrottlerGuard)
 export class LevelsController {
   constructor(private readonly levels: LevelsService) {}
 

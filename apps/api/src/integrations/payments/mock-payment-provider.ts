@@ -75,7 +75,6 @@ export class MockPaymentProvider implements PaymentProvider {
     string,
     { quote: PaymentProviderQuote; destinationAmount: bigint; sourceAmount: bigint; recipient: string }
   >();
-  private readonly quotesByProviderRef = new Map<string, string>();
   private readonly txOutcomes = new Map<string, MockOutcome>();
   private readonly depositOutcomes = new Map<string, MockOutcome>();
 
@@ -161,8 +160,12 @@ export class MockPaymentProvider implements PaymentProvider {
       privacyMode: request.privacyMode,
       expiresAt: new Date(Date.now() + cfg.quoteTtlMs),
     };
+    // Evict expired quotes on insert so the map stays bounded by live quotes.
+    const now = Date.now();
+    for (const [id, stored] of this.quotes) {
+      if (stored.quote.expiresAt.getTime() <= now) this.quotes.delete(id);
+    }
     this.quotes.set(quoteId, { quote, destinationAmount, sourceAmount, recipient: request.recipient });
-    this.quotesByProviderRef.set(providerRef, quoteId);
     return { ...quote, expiresAt: new Date(quote.expiresAt) };
   }
 
@@ -245,7 +248,6 @@ export class MockPaymentProvider implements PaymentProvider {
 
   reset(): void {
     this.quotes.clear();
-    this.quotesByProviderRef.clear();
     this.txOutcomes.clear();
     this.depositOutcomes.clear();
   }

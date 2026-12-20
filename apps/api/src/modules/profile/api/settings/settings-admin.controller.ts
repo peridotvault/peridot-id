@@ -6,7 +6,7 @@
 // validation_error | not_found | version_conflict | unavailable.
 
 import { Body, Controller, Get, HttpCode, NotFoundException, Param, Post, Put, Query, UseGuards } from "@nestjs/common";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Throttle } from "@nestjs/throttler";
 import { AdminGuard } from "../../../../shared/admin.guard";
 import { AuthenticatedUser, CurrentUser } from "../../../../shared/current-user.decorator";
 import { JwtAuthGuard } from "../../../../shared/jwt-auth.guard";
@@ -15,7 +15,6 @@ import { ListBackfillRunsQuery, ListSettingsQuery, RequestBackfillRunDto, Settin
 import { SettingsService } from "../../services/settings/settings.service";
 import { XpSettingsService } from "../../services/settings/xp-settings.service";
 
-@UseGuards(ThrottlerGuard)
 @Controller("v1/admin/settings")
 @UseGuards(JwtAuthGuard, AdminGuard)
 export class SettingsAdminController {
@@ -64,7 +63,6 @@ export class SettingsAdminController {
   }
 }
 
-@UseGuards(ThrottlerGuard)
 @Controller("v1/admin/xp/backfill")
 @UseGuards(JwtAuthGuard, AdminGuard)
 export class BackfillRunController {

@@ -1,3 +1,4 @@
+import { ServiceUnavailableException } from "@nestjs/common";
 import {
   QUOTE_DRIFT_DENOMINATOR,
   QUOTE_DRIFT_NUMERATOR,
@@ -111,7 +112,17 @@ describe("relayer SVM secret (ANT-920)", () => {
     expect(kp.secretKey[63]).toBe(63);
   });
 
-  it("throws when RELAYER_SVM_SECRET_KEY is unset", () => {
-    expect(() => relayerKeypair(fakePs, cfg({}))).toThrow();
+  it("throws a structured 503 when RELAYER_SVM_SECRET_KEY is unset or invalid", () => {
+    for (const secret of [undefined, "not-a-key"]) {
+      let err: unknown;
+      try {
+        relayerKeypair(fakePs, cfg(secret ? { RELAYER_SVM_SECRET_KEY: secret } : {}));
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(ServiceUnavailableException);
+      expect((err as ServiceUnavailableException).getStatus()).toBe(503);
+      expect((err as ServiceUnavailableException).getResponse()).toMatchObject({ code: "relayer_unconfigured" });
+    }
   });
 });

@@ -46,8 +46,8 @@ import { FiatSubAccountService } from "../../src/modules/money/services/fiat/fia
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
-    // The fiat controller carries @UseGuards(ThrottlerGuard); the context
-    // must provide its options even though no HTTP server runs.
+    // Throttling is wired globally in production; the context still provides
+    // the module options even though no HTTP server runs.
     ThrottlerModule.forRoot([{ name: "default", ttl: 60000, limit: 100 }]),
     PrismaModule,
     SecurityModule,

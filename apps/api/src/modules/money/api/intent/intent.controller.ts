@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Headers, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, UseGuards } from "@nestjs/common";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Throttle } from "@nestjs/throttler";
 import { ChainRegistryService } from "../../../../integrations/chain/chain-registry.service";
 import { CHAIN_REFERENCE_HEADER, CHAIN_REFERENCE_QUERY } from "../../../../shared/chains";
 import { AuthenticatedUser, CurrentUser } from "../../../../shared/current-user.decorator";
@@ -9,7 +9,6 @@ import { CreateIntentDto, RecordActivityDto, RecordTransactionDto } from "../../
 import { IntentService, IntentView, TransactionView } from "../../services/intent/intent.service";
 
 @Controller("v1/wallet")
-@UseGuards(ThrottlerGuard)
 export class IntentController {
   constructor(
     private readonly intentService: IntentService,

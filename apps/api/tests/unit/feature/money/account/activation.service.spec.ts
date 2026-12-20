@@ -84,6 +84,7 @@ function setup() {
     chainAccount: {
       findFirst: jest.fn(async () => chainRow() as never),
       update: jest.fn(async (_: unknown) => ({})),
+      updateMany: jest.fn(async () => ({ count: 1 })),
       findMany: jest.fn(async () => [] as never),
     },
     authority: { findFirst: jest.fn(async () => ({ id: "auth-1", publicKey: Buffer.from(COSE_HEX, "hex"), status: "active" }) as never) },
@@ -418,5 +419,81 @@ describe("ActivationService", () => {
       service.activate({ pid: IDENTITY_ID }, { expiry: 1000000300, quotedNetworkFeeLamports: String(NETWORK), maxTotalFeeLamports: "lots", feePolicyVersion: 2, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } }),
     ).rejects.toThrow(BadRequestException);
     expect(adapterMock.activateV4).not.toHaveBeenCalled();
+  });
+});
+
+describe("ActivationService H4 poll hardening", () => {
+  const dto = { expiry: 1000000300, quotedNetworkFeeLamports: String(NETWORK), maxTotalFeeLamports: String(NETWORK + PROTOCOL), feePolicyVersion: 2, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } };
+
+  it("bounds the poll query and excludes steady active rows", async () => {
+    const { service, prisma } = setup();
+    await service.poll();
+    const args = (prisma.chainAccount.findMany as jest.Mock).mock.calls[0][0];
+    expect(args.take).toBeGreaterThan(0);
+    expect(args.where.status.in).not.toContain("active");
+    expect(args.where.chain).toEqual({ namespace: "solana" });
+  });
+
+  it("skips the DB write and security log when the status is unchanged", async () => {
+    const { service, prisma, security } = setup();
+    prisma.chainAccount.findMany.mockResolvedValue([chainRow({ status: "ready" })] as never);
+    userBalance = 100_000_000;
+    adapterMock.isActivated.mockResolvedValue(false);
+    await service.poll();
+    expect(prisma.chainAccount.update).not.toHaveBeenCalled();
+    expect(security.log).not.toHaveBeenCalled();
+  });
+
+  it("is single-flight: a re-entrant poll tick is skipped", async () => {
+    const { service, prisma } = setup();
+    let release!: (v: unknown) => void;
+    (prisma.chainAccount.findMany as jest.Mock).mockImplementationOnce(
+      () => new Promise((resolve) => { release = resolve; }),
+    );
+    const first = service.poll();
+    await service.poll();
+    expect(prisma.chainAccount.findMany).toHaveBeenCalledTimes(1);
+    release([]);
+    await first;
+  });
+
+  it("marks only stale ACTIVATION/submitted transactions failed", async () => {
+    const { service, prisma } = setup();
+    await service.poll();
+    expect(prisma.transaction.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          type: "ACTIVATION",
+          status: "submitted",
+          createdAt: expect.objectContaining({ lt: expect.any(Date) }),
+        }),
+      }),
+    );
+  });
+
+  it("keeps active status and succeeds when post-success logging fails (M3)", async () => {
+    const { service, prisma, security } = setup();
+    adapterMock.isActivated.mockImplementation(async () => adapterMock.activateV4.mock.calls.length > 0);
+    (security.log as jest.Mock).mockImplementation(async (_pid: string, type: string) => {
+      if (type === "account.activated") throw new Error("log sink down");
+    });
+    const view = await service.activate({ pid: IDENTITY_ID }, dto);
+    expect(view.status).toBe("active");
+    expect(prisma.chainAccount.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: "active" }) }),
+    );
+    expect(prisma.chainAccount.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: { status: "ready" } }),
+    );
+  });
+
+  it("never resets active rows in the catch path (M3)", async () => {
+    const { service, prisma } = setup();
+    adapterMock.getStatus.mockResolvedValue({ confirmed: true, error: "boom", signature: "sig1" });
+    await expect(service.activate({ pid: IDENTITY_ID }, dto)).rejects.toThrow(ServiceUnavailableException);
+    expect(prisma.chainAccount.updateMany).toHaveBeenCalledWith({
+      where: { id: "chain-1", status: { not: "active" } },
+      data: { status: "ready" },
+    });
   });
 });

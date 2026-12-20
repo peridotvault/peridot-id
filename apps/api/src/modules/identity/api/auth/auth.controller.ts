@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Logger, Param, ParseUUIDPipe, Post, Req, Res, SetMetadata, UseGuards } from "@nestjs/common";
 import { BadRequestException, NotFoundException, UnauthorizedException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Throttle } from "@nestjs/throttler";
 import { Request, Response } from "express";
 import { LoginResponse } from "@peridotvault/pid-types";
 import { CLAIM_COOKIE, REFRESH_COOKIE, clearAuthCookies, clearClaimCookie, clearOAuthStateCookie, clearScopedAuthCookies, normalizeScope, OAUTH_STATE_COOKIE, scopeRefreshCookie, setClaimCookie } from "../../../../shared/cookies";
@@ -66,7 +66,7 @@ function authMethodFor(provider: string): "google" | "email" | "wallet" {
 
 @Controller("v1/auth")
 @SetMetadata(AUTH_THROTTLE_METADATA, true)
-@UseGuards(ThrottlerGuard, CsrfOriginGuard)
+@UseGuards(CsrfOriginGuard)
 export class AuthController {
   private readonly logger = new Logger(AuthController.name);
 

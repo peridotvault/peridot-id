@@ -2,7 +2,7 @@
 // No `reserved` state anywhere (MVP Opsi A). Rate limits per NFR §9
 // (10 req/min/user on claim + reports; 429 + Retry-After via ThrottlerGuard).
 import { Body, Controller, Get, Headers, HttpCode, HttpStatus, Param, Post, Req, Res, UseGuards } from "@nestjs/common";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Throttle } from "@nestjs/throttler";
 import type { Request, Response } from "express";
 import { CLAIM_COOKIE } from "../../../../shared/cookies";
 import { AuthenticatedUser, CurrentUser } from "../../../../shared/current-user.decorator";
@@ -14,7 +14,6 @@ import { ClaimPidDto, CreateReportDto, DecideReportDto } from "../../schemas/pid
 import { PidsService } from "../../services/pids/pids.service";
 
 @Controller("v1/pids")
-@UseGuards(ThrottlerGuard)
 export class PidsController {
   constructor(private readonly pids: PidsService) {}
 

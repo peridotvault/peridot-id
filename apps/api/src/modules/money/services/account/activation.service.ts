@@ -93,10 +93,16 @@ const POLL_ACCOUNT_TYPE = ACCOUNT_TYPE_SMART;
 /** Maximum authorization lifetime (seconds) — bounds cross-cluster replay. */
 const MAX_TTL_SECS = 600;
 
+/** Rows scanned per poll tick (bounded query; oldest-updated first). */
+const POLL_BATCH_SIZE = 100;
+/** ACTIVATION/submitted rows older than this are orphaned and marked failed. */
+const ACTIVATION_TX_STALE_MS = 5 * 60_000;
+
 @Injectable()
 export class ActivationService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(ActivationService.name);
   private timer?: NodeJS.Timeout;
+  private polling = false;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -114,6 +120,7 @@ export class ActivationService implements OnModuleInit, OnModuleDestroy {
     this.timer = setInterval(() => {
       void this.poll().catch((err) => this.logger.error(`poll error: ${(err as Error).message}`));
     }, intervalMs);
+    this.timer.unref?.();
   }
 
   onModuleDestroy(): void {
@@ -223,7 +230,7 @@ export class ActivationService implements OnModuleInit, OnModuleDestroy {
     const attempts = this.confirmAttempts();
     const intervalMs = this.confirmIntervalMs();
     for (let i = 0; i < attempts; i++) {
-      if (await adapter.isActivated(address)) return { outcome: "confirmed" };
+      if (await adapter.isActivated(address).catch(() => false)) return { outcome: "confirmed" };
       try {
         const status = await adapter.getStatus(sig);
         if (status.confirmed) {
@@ -241,16 +248,33 @@ export class ActivationService implements OnModuleInit, OnModuleDestroy {
 
   /** Poll on-chain balances for pending accounts and advance their state machine. */
   async poll(): Promise<void> {
+    if (this.polling) return;
+    this.polling = true;
+    try {
+      await this.pollOnce();
+    } finally {
+      this.polling = false;
+    }
+  }
+
+  private async pollOnce(): Promise<void> {
     const pending = await this.prisma.chainAccount.findMany({
       where: {
         // Solana rows only — eip155 rows are polled by EvmActivationService.
+        // ACTIVE is terminal on Solana (program ownership cannot revert), so
+        // steady active rows are excluded from every tick.
         chain: { namespace: SOLANA_NAMESPACE },
         accountType: POLL_ACCOUNT_TYPE,
-        status: { in: ["inactivated", "funded", "insufficient", "ready", "activating", "active"] },
+        status: { in: ["inactivated", "funded", "insufficient", "ready", "activating"] },
       },
       include: { chain: true },
+      orderBy: { updatedAt: "asc" },
+      take: POLL_BATCH_SIZE,
     });
-    if (pending.length === 0) return;
+    if (pending.length === 0) {
+      await this.cleanupStaleActivationTransactions();
+      return;
+    }
 
     // Group by chain so every row is read and quoted against its own cluster
     // + program (devnet/testnet). Single-chain DBs behave exactly as before.
@@ -311,6 +335,8 @@ export class ActivationService implements OnModuleInit, OnModuleDestroy {
           const balance = await adapter.getBalanceOf(ca.address);
           const required = Number(quoted.total);
           const next = this.classify(balance, required, ca.status);
+          // Unchanged rows skip the DB write and security event (no per-tick amplification).
+          if (next === ca.status) continue;
           await this.prisma.chainAccount.update({
             where: { id: ca.id },
             data: { status: next, activationBalance: BigInt(balance), activationRequired: BigInt(required) },
@@ -322,11 +348,15 @@ export class ActivationService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    // Orphaned activity rows: an ACTIVATION tx that never got confirmed is a failed attempt —
-    // no funds moved, the account reverted. Mark it failed so the activity history is truthful.
+    await this.cleanupStaleActivationTransactions();
+  }
+
+  /** Mark orphaned ACTIVATION/submitted rows failed only once they are stale. */
+  private async cleanupStaleActivationTransactions(): Promise<void> {
+    const cutoff = new Date(Date.now() - ACTIVATION_TX_STALE_MS);
     await this.prisma.transaction
       .updateMany({
-        where: { type: "ACTIVATION", status: "submitted" },
+        where: { type: "ACTIVATION", status: "submitted", createdAt: { lt: cutoff } },
         data: { status: "failed" as TransactionStatus },
       })
       .catch((err) => this.logger.warn(`activation tx cleanup failed: ${(err as Error).message}`));
@@ -561,7 +591,7 @@ export class ActivationService implements OnModuleInit, OnModuleDestroy {
           "activate",
           "resolved-landed",
         );
-        await this.security.log(user.pid, RelayerH1Events.resolveLanded, {
+        await this.logSafe(user.pid, RelayerH1Events.resolveLanded, {
           entryPoint: "activate",
           chain: BROADCAST_CHAIN_SOLANA,
           unattributed: true,
@@ -620,7 +650,7 @@ export class ActivationService implements OnModuleInit, OnModuleDestroy {
           },
         })
         .catch((err) => this.logger.warn(`activation activity record failed: ${(err as Error).message}`));
-      await this.security.log(user.pid, "account.activated", {
+      await this.logSafe(user.pid, "account.activated", {
         signature,
         networkFee: networkFee.toString(),
         protocolFee: protocolFee.toString(),
@@ -628,7 +658,7 @@ export class ActivationService implements OnModuleInit, OnModuleDestroy {
         ...(feePolicyWarning ? { feePolicyWarning } : {}),
       });
       // H2: resolve-then-act outcome for the sponsored activation.
-      await this.security.log(user.pid, RelayerH1Events.resolveLanded, {
+      await this.logSafe(user.pid, RelayerH1Events.resolveLanded, {
         chain: "solana",
         entryPoint: "activate",
         signature,
@@ -661,8 +691,21 @@ export class ActivationService implements OnModuleInit, OnModuleDestroy {
       const view = await this.viewOf(user, selection);
       return feePolicyWarning ? { ...view, feePolicyWarning } : view;
     } catch (err) {
-      await this.prisma.chainAccount.update({ where: { id: chain.id }, data: { status: "ready" } }).catch(() => undefined);
+      // Never downgrade a row that already reached active: only pre-active
+      // rows reset to ready, so post-success failures never lie about state.
+      await this.prisma.chainAccount
+        .updateMany({ where: { id: chain.id, status: { not: "active" } }, data: { status: "ready" } })
+        .catch(() => undefined);
       throw err;
+    }
+  }
+
+  /** Best-effort security log for post-activation bookkeeping (never fails the user flow). */
+  private async logSafe(pid: string, type: string, data: Record<string, unknown>): Promise<void> {
+    try {
+      await this.security.log(pid, type, data);
+    } catch (err) {
+      this.logger.warn(`activation security log failed (${type}): ${(err as Error).message}`);
     }
   }
 

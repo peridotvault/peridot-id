@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, UseGuards } from "@nestjs/common";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Throttle } from "@nestjs/throttler";
 import { AuthenticatedUser, CurrentUser } from "../../../../shared/current-user.decorator";
 import { JwtAuthGuard } from "../../../../shared/jwt-auth.guard";
 import { UserTokenGuard } from "../../../../shared/user-token.guard";
@@ -16,7 +16,7 @@ import { ExperienceTasksService } from "../../services/experience/experience-tas
  * idempotent intake, reversals, suspend.
  */
 @Controller("v1/apps/:id/xp-tasks")
-@UseGuards(ThrottlerGuard, JwtAuthGuard)
+@UseGuards(JwtAuthGuard)
 export class AppXpTasksController {
   constructor(private readonly tasks: ExperienceTasksService) {}
 

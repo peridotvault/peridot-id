@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Headers, HttpCode, HttpStatus, Param, Post, Query, UseGuards } from "@nestjs/common";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Throttle } from "@nestjs/throttler";
 import { AdminGuard } from "../../../../shared/admin.guard";
 import { AuthenticatedUser, CurrentUser } from "../../../../shared/current-user.decorator";
 import { JwtAuthGuard } from "../../../../shared/jwt-auth.guard";
@@ -16,7 +16,6 @@ import { DispatchEventsDto, LedgerAdjustDto, LedgerFreezeDto, LedgerTransferInqu
  * corroboration (see FiatController deposits/*).
  */
 @Controller("v1/fiat")
-@UseGuards(ThrottlerGuard)
 export class FiatLedgerController {
   constructor(
     private readonly ledger: FiatLedgerService,

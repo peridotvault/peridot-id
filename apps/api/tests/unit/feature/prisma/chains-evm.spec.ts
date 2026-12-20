@@ -1,4 +1,4 @@
-import { EVM_MAINNET_CHAINS } from "./chains-evm";
+import { EVM_MAINNET_CHAINS } from "../../../../prisma/chains-evm";
 
 describe("EVM chain seed data", () => {
   it("has unique numeric chain ids and a symbol per row", () => {

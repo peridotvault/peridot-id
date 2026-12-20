@@ -6,7 +6,7 @@
 // every other user-facing write uses.
 import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Post, Query, Res, UseGuards } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Throttle } from "@nestjs/throttler";
 import { Response } from "express";
 import { resolveServiceUrls } from "../../../../shared/app-config";
 import { CsrfOriginGuard } from "../../../../shared/csrf-origin.guard";
@@ -24,7 +24,7 @@ function one(value: unknown): string | undefined {
 }
 
 @Controller()
-@UseGuards(MainnetOnlyGuard, ThrottlerGuard)
+@UseGuards(MainnetOnlyGuard)
 export class OAuthController {
   constructor(
     private readonly oauth: OAuthService,
@@ -154,7 +154,7 @@ export class OAuthController {
 
 /** The owner's view of live MCP connections (revoke revokes the grant + its refresh family). */
 @Controller("v1/agent/oauth")
-@UseGuards(MainnetOnlyGuard, ThrottlerGuard)
+@UseGuards(MainnetOnlyGuard)
 export class OAuthGrantsController {
   constructor(private readonly oauth: OAuthService) {}
 

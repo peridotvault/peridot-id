@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
+import { BODY_LIMIT_BYTES } from "./body-limit";
 import { identityRouteForbidden } from "./network";
 
 /**
@@ -37,10 +38,29 @@ const APP_BOUND_ROUTES = new Set([
   "/v1/auth/exchange",
 ]);
 
+class BodyTooLargeError extends Error {}
+
 function readBody(req: Request): Promise<Buffer> {
   return new Promise((resolve, reject) => {
+    const declared = Number(req.headers?.["content-length"]);
+    if (Number.isFinite(declared) && declared > BODY_LIMIT_BYTES) {
+      req.resume?.();
+      reject(new BodyTooLargeError("content-length exceeds body limit"));
+      return;
+    }
     const chunks: Buffer[] = [];
-    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    let total = 0;
+    const onData = (chunk: Buffer) => {
+      total += chunk.length;
+      if (total > BODY_LIMIT_BYTES) {
+        req.removeListener?.("data", onData);
+        req.resume?.();
+        reject(new BodyTooLargeError("body exceeds limit"));
+        return;
+      }
+      chunks.push(chunk);
+    };
+    req.on("data", onData);
     req.on("end", () => resolve(Buffer.concat(chunks)));
     req.on("error", reject);
   });
@@ -129,7 +149,11 @@ export function identityProxy(
         if (value) res.setHeader(name, value);
       }
       res.send(Buffer.from(await upstream.arrayBuffer()));
-    } catch {
+    } catch (err) {
+      if (err instanceof BodyTooLargeError) {
+        res.status(413).json({ statusCode: 413, message: "Payload too large" });
+        return;
+      }
       // Mainnet unreachable: fail closed with a plain 502, never a local session.
       res.status(502).json({ statusCode: 502, message: "Identity service unavailable" });
     }

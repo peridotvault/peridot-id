@@ -1,6 +1,6 @@
 import { FiatPaymentsService } from "../../services/fiat/fiat-payments.service";
 import { Body, Controller, Get, Headers, HttpCode, HttpStatus, Logger, Param, Post, Put, Query, Req, UseGuards } from "@nestjs/common";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Throttle } from "@nestjs/throttler";
 import type { Request } from "express";
 import { AdminGuard } from "../../../../shared/admin.guard";
 import { AuthenticatedUser, CurrentUser } from "../../../../shared/current-user.decorator";
@@ -16,7 +16,6 @@ import { AdminBackfillDto, CheckoutDepositDto, CreateFeePolicyDto, DepositQuoteD
  * transfers all live on that ledger — DOKU is only where money enters.
  */
 @Controller("v1/fiat")
-@UseGuards(ThrottlerGuard)
 export class FiatController {
   private readonly logger = new Logger(FiatController.name);
   constructor(private readonly fiat: FiatSubAccountService, private readonly paymentFee: PaymentFeeService, private readonly payments: FiatPaymentsService) {}

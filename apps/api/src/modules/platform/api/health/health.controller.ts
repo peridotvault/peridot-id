@@ -1,5 +1,5 @@
-import { Controller, Get, HttpException, HttpStatus, UseGuards } from "@nestjs/common";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Controller, Get, HttpException, HttpStatus } from "@nestjs/common";
+import { Throttle } from "@nestjs/throttler";
 import { PrismaService } from "../../../../shared/db/prisma.service";
 
 export interface HealthStatus {
@@ -14,7 +14,6 @@ export interface HealthStatus {
 // unhealthy instead of serving traffic against a dead DB. `sha` is the
 // GIT_SHA build arg (up.sh) — image traceability without a second lookup.
 @Controller("v1/health")
-@UseGuards(ThrottlerGuard)
 export class HealthController {
   constructor(private readonly prisma: PrismaService) {}
 

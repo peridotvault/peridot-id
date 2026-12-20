@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Headers, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, UseGuards } from "@nestjs/common";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Throttle } from "@nestjs/throttler";
 import { ChainRegistryService } from "../../../../integrations/chain/chain-registry.service";
 import { CHAIN_REFERENCE_HEADER, CHAIN_REFERENCE_QUERY } from "../../../../shared/chains";
 import { AuthenticatedUser, CurrentUser } from "../../../../shared/current-user.decorator";
@@ -15,7 +15,6 @@ import { PrismaService } from "../../../../shared/db/prisma.service";
  * single-calls, NOT EIP-4337-bundled (no bundler/paymaster exists).
  */
 @Controller("v1/wallet/execute/batch")
-@UseGuards(ThrottlerGuard)
 export class BatchQueueController {
   constructor(
     private readonly batches: BatchQueueService,

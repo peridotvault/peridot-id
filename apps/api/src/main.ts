@@ -12,7 +12,9 @@ import { APP_ORIGINS_TTL_MS, isOriginAllowed, staticOriginsFor } from "./shared/
 import { PrismaService } from "./shared/db/prisma.service";
 import { identityRouteForbidden, networkConsistencyError, pidNetwork } from "./shared/network";
 import { mainnetApiBase } from "./shared/app-config";
+import { BODY_LIMIT_BYTES } from "./shared/body-limit";
 import { identityProxy } from "./shared/identity-proxy";
+import { startOriginsRefresh } from "./shared/origins-refresh";
 
 /**
  * Request body parsers (bodyParser: false; Nest's automatic registration is
@@ -37,28 +39,18 @@ export function installBodyParsers(app: NestExpressApplication): void {
     next();
   });
   app.useBodyParser("json", {
-    limit: "64kb",
+    limit: BODY_LIMIT_BYTES,
     verify: (req: unknown, _res: unknown, buf: Buffer) => {
       (req as { rawBody?: string }).rawBody = buf.toString("utf8");
     },
   });
-  app.use("/oauth/token", urlencoded({ extended: false, limit: "64kb" }));
+  app.use("/oauth/token", urlencoded({ extended: false, limit: BODY_LIMIT_BYTES }));
 }
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { bodyParser: false });
   const config = app.get(ConfigService);
   const logger = new Logger("Bootstrap");
-
-  // ANT-227 item 2: the bootstrap-admin env is one-time. While set, the first
-  // matching claim mints an admin — remove it right after bootstrap so a
-  // leaked/stale value can never matter again.
-  if ((config.get<string>("PID_BOOTSTRAP_ADMIN_PID", "") ?? "").trim()) {
-    logger.warn(
-      "PID_BOOTSTRAP_ADMIN_PID is set: the first matching claim mints an admin. " +
-        "Remove this variable immediately after bootstrap.",
-    );
-  }
 
   app.use(cookieParser());
   // Secure transport headers (ANT-228). HSTS only in production: emitting it
@@ -74,15 +66,6 @@ async function bootstrap(): Promise<void> {
       crossOriginResourcePolicy: false,
     }),
   );
-  // ANT-227 item 2: the bootstrap-admin env is one-time. While set, the first
-  // matching claim mints an admin — remove it right after bootstrap so a
-  // leaked/stale value can never matter again.
-  if ((config.get<string>("PID_BOOTSTRAP_ADMIN_PID", "") ?? "").trim()) {
-    logger.warn(
-      "PID_BOOTSTRAP_ADMIN_PID is set: the first matching claim mints an admin. " +
-        "Remove this variable immediately after bootstrap.",
-    );
-  }
 
   // ANT-344 M1: trust exactly ONE proxy hop (Traefik). deploy/compose.yaml
   // publishes no service ports — Traefik is the sole ingress and appends the
@@ -107,13 +90,18 @@ async function bootstrap(): Promise<void> {
       const apps = await prisma.pidApp.findMany({ where: { isActive: true, isVerified: true }, select: { allowedOrigins: true } });
       appOrigins = apps.flatMap((a) => a.allowedOrigins);
     } catch {
-      // DB unreachable at boot (migrations pending) — env origins only until next refresh.
+      // Query failure at boot (e.g. schema behind migrations — connection
+      // failures already reject module init via PrismaModule): env origins
+      // only until the next refresh.
     }
   };
   await refreshAppOrigins();
-  setInterval(() => {
-    void refreshAppOrigins();
-  }, APP_ORIGINS_TTL_MS);
+  const stopOriginsRefresh = startOriginsRefresh(refreshAppOrigins, APP_ORIGINS_TTL_MS);
+  const closeApp = app.close.bind(app);
+  app.close = async () => {
+    stopOriginsRefresh();
+    return closeApp();
+  };
   // MUST come before the identity proxy: the wallet calls the testnet API
   // cross-origin, so proxied identity answers need CORS headers, and
   // preflights must be answered here instead of relayed to mainnet.
@@ -167,7 +155,10 @@ async function bootstrap(): Promise<void> {
   // ANT-324: Sanitize500Filter extends BaseExceptionFilter, which needs the
   // HTTP adapter to serialize delegated non-500s as JSON (useGlobalFilters
   // instantiates — no DI — so pass app.getHttpAdapter() explicitly).
-  app.useGlobalFilters(new PrismaExceptionFilter(), new Sanitize500Filter(app.getHttpAdapter()));
+  // Nest runs global filters in reverse registration order, so the catch-all
+  // must be registered FIRST and PrismaExceptionFilter LAST for P2002/P2025
+  // to be mapped before Sanitize500Filter sees them.
+  app.useGlobalFilters(new Sanitize500Filter(app.getHttpAdapter()), new PrismaExceptionFilter());
 
   const swaggerConfig = new DocumentBuilder()
     .setTitle("PeridotID API")
@@ -177,6 +168,7 @@ async function bootstrap(): Promise<void> {
     .build();
   SwaggerModule.setup("docs", app, SwaggerModule.createDocument(app, swaggerConfig));
 
+  app.enableShutdownHooks();
   await app.listen(config.get<number>("PORT", 3300));
 }
 

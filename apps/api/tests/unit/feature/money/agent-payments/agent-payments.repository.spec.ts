@@ -71,12 +71,23 @@ function makeFakePrisma() {
   };
   const attempt = {
     findFirst: async (args: Row) => {
-      const row = attempts.find((r) => matches(r, args?.where ?? {}));
+      let found = attempts.filter((r) => matches(r, args?.where ?? {}));
+      if (args?.orderBy?.attemptNo) {
+        found = found.sort((a, b) =>
+          args.orderBy.attemptNo === "desc" ? b.attemptNo - a.attemptNo : a.attemptNo - b.attemptNo,
+        );
+      }
+      const row = found[0];
       return row ? structuredClone(row) : null;
     },
     findUniqueOrThrow: async (args: Row) => {
       const row = attempts.find((r) => r.id === args?.where?.id);
       if (!row) throw new Error("attempt not found");
+      return structuredClone(row);
+    },
+    create: async (args: Row) => {
+      const row = { id: `att-${attempts.length + 1}`, createdAt: new Date(), updatedAt: new Date(), ...args.data };
+      attempts.push(row);
       return structuredClone(row);
     },
     update: async (args: Row) => {
@@ -375,5 +386,57 @@ describe("AgentPaymentsRepository bound operation lookup (N6/N7)", () => {
     await expect(
       repo.findBoundDispatchOperation({ id: "intent-1", pid: "ifal@pid", dispatchClaimId: "claim-2" }),
     ).resolves.toBeNull();
+  });
+});
+
+
+describe("AgentPaymentsRepository M4 attempt numbering lock", () => {
+  const args = {
+    intentId: "intent-1",
+    kind: "reconcile",
+    status: "observed",
+    data: {},
+    event: { type: "reconciled", actor: "system", data: {} },
+  };
+
+  it("takes the intent FOR UPDATE lock before reading max(attemptNo)", async () => {
+    const db = makeFakePrisma();
+    seedIntent(db);
+    const order: string[] = [];
+    let sql = "";
+    let boundValues: unknown[] = [];
+    db.$queryRaw = jest.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+      order.push("lock");
+      sql = strings.join("?");
+      boundValues = values;
+      return [];
+    }) as never;
+    const originalFindFirst = db.agentPaymentAttempt.findFirst;
+    db.agentPaymentAttempt.findFirst = async (q: Row) => {
+      order.push("max");
+      return originalFindFirst(q);
+    };
+    const repo = new AgentPaymentsRepository(db as never);
+    const attempt = await repo.recordReconciliationAttempt(args);
+    expect(attempt.attemptNo).toBe(2);
+    expect(order.slice(0, 2)).toEqual(["lock", "max"]);
+    expect(sql).toContain("agent_payment_intents");
+    expect(sql).toContain("FOR UPDATE");
+    expect(boundValues).toContain("intent-1");
+  });
+
+  it("serializes concurrent reconciles into distinct attempt numbers", async () => {
+    const db = makeFakePrisma();
+    seedIntent(db);
+    let tail: Promise<unknown> = Promise.resolve();
+    (db as unknown as { $transaction: (fn: (tx: unknown) => Promise<unknown>) => Promise<unknown> }).$transaction =
+      (fn) => {
+        const run = tail.then(() => fn(db));
+        tail = run.catch(() => {});
+        return run;
+      };
+    const repo = new AgentPaymentsRepository(db as never);
+    const [a, b] = await Promise.all([repo.recordReconciliationAttempt(args), repo.recordReconciliationAttempt(args)]);
+    expect([a.attemptNo, b.attemptNo].sort()).toEqual([2, 3]);
   });
 });

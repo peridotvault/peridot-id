@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Headers, HttpCode, HttpStatus, Post, Query, UseGuards } from "@nestjs/common";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Throttle } from "@nestjs/throttler";
 import { ChainRegistryService } from "../../../../integrations/chain/chain-registry.service";
 import { CHAIN_REFERENCE_HEADER, CHAIN_REFERENCE_QUERY } from "../../../../shared/chains";
 import { AuthenticatedUser, CurrentUser } from "../../../../shared/current-user.decorator";
@@ -19,7 +19,6 @@ import { RebalancePreferenceDto, RiskProfileDto } from "../../schemas/wallet/dto
 import { RebalancePreferenceService } from "../../services/wallet/rebalance-preference.service";
 
 @Controller("v1/wallet")
-@UseGuards(ThrottlerGuard)
 export class WalletController {
   constructor(
     private readonly walletService: WalletService,

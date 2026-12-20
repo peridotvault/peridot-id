@@ -137,7 +137,7 @@ export {
   deriveTreasuryPda,
   smartAccountAta,
 } from "./instructions.js";
-export { SolanaRpc } from "./rpc.js";
+export { rpcFetch, SOLANA_RPC_TIMEOUT_MS, SolanaRpc } from "./rpc.js";
 export type { ChainRpc, NftItem, ParsedTx, TokenBalance, TokenInfo } from "./rpc.js";
 export { getNftsOf, parseMetadataString, parseMetadataUri } from "./rpc.js";
 export { SolanaAdapter, TokenDepositTargetError } from "./adapter.js";

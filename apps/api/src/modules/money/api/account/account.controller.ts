@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Headers, HttpCode, HttpStatus, Param, Post, Query, UseGuards } from "@nestjs/common";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Throttle } from "@nestjs/throttler";
 import { ChainRegistryService } from "../../../../integrations/chain/chain-registry.service";
 import { CHAIN_REFERENCE_HEADER, CHAIN_REFERENCE_QUERY } from "../../../../shared/chains";
 import { AuthenticatedUser, CurrentUser } from "../../../../shared/current-user.decorator";
@@ -16,7 +16,6 @@ import { EvmExecuteDto, EvmExecuteQuoteDto } from "../../schemas/account/dto/evm
 // 1 identity = 1 personal wallet. No account ids anywhere — the owner
 // always comes from the JWT, the wallet is resolved from it.
 @Controller("v1/account")
-@UseGuards(ThrottlerGuard)
 export class AccountController {
   constructor(
     private readonly accountService: AccountService,

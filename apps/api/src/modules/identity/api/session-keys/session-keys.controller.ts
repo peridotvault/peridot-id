@@ -1,5 +1,5 @@
 import { Body, Controller, ForbiddenException, Get, HttpCode, HttpStatus, Post, UseGuards } from "@nestjs/common";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Throttle } from "@nestjs/throttler";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { AuthenticatedUser, CurrentUser } from "../../../../shared/current-user.decorator";
 import { JwtAuthGuard } from "../../../../shared/jwt-auth.guard";
@@ -19,7 +19,6 @@ function accountIdMatchesCaller(accountId: string, pid: string): boolean {
 }
 
 @Controller("v1/session-keys")
-@UseGuards(ThrottlerGuard)
 export class SessionKeysController {
   constructor(private readonly sessionKeys: SessionKeysService) {}
 

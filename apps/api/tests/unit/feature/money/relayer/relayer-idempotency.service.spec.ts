@@ -473,3 +473,34 @@ describe("RelayerIdempotencyService N8 send lease", () => {
     expect(row?.activationPreparedSignature).toBe("sig-act");
   });
 });
+
+
+describe("RelayerIdempotencyService H3 hanging resolve", () => {
+  it("enforces the resolve budget against a never-resolving resolveState", async () => {
+    jest.useFakeTimers();
+    try {
+      const { service, security } = setup();
+      await service.claimSlot(PID, "7", "solana", "hash-a", "withdraw");
+      const broadcast = jest.fn().mockRejectedValue(new Error("socket hang up"));
+      const pending = service.broadcastWithResolveThenAct({
+        pid: PID,
+        nonce: "7",
+        chain: "solana",
+        entryPoint: "withdraw",
+        broadcast,
+        resolveState: () => new Promise(() => {}),
+      });
+      const assertion = expect(pending).rejects.toBeInstanceOf(ServiceUnavailableException);
+      await jest.runAllTimersAsync();
+      await assertion;
+      expect(broadcast).toHaveBeenCalledTimes(1);
+      expect(security.log).toHaveBeenCalledWith(
+        PID,
+        "relay.parked_unreadable",
+        expect.objectContaining({ nonce: "7" }),
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});

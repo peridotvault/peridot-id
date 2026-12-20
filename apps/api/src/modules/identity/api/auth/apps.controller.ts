@@ -1,6 +1,6 @@
 import { BadRequestException, Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Patch, Post, Put, Query, UploadedFile, UseGuards, UseInterceptors } from "@nestjs/common";
 import { FileInterceptor } from "@nestjs/platform-express";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Throttle } from "@nestjs/throttler";
 import { AuthenticatedUser, CurrentUser } from "../../../../shared/current-user.decorator";
 import { JwtAuthGuard } from "../../../../shared/jwt-auth.guard";
 import { UserTokenGuard } from "../../../../shared/user-token.guard";
@@ -9,7 +9,7 @@ import { CreatePidAppDto, SetAppFeeDto, SetWebhookDto, UpdatePidAppDto } from ".
 import { UsageService, utcMonth } from "../../services/usage/usage.service";
 
 @Controller("v1/apps")
-@UseGuards(ThrottlerGuard, JwtAuthGuard)
+@UseGuards(JwtAuthGuard)
 export class PidAppsController {
   constructor(
     private readonly apps: PidAppsService,

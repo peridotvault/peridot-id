@@ -1,6 +1,6 @@
 import { BadRequestException, Body, Controller, Delete, Get, Param, ParseIntPipe, ParseUUIDPipe, Patch, Post, Put, Query, UploadedFile, UseGuards, UseInterceptors } from "@nestjs/common";
 import { FileInterceptor } from "@nestjs/platform-express";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Throttle } from "@nestjs/throttler";
 import { AdminGuard } from "../../../../shared/admin.guard";
 import { AuthenticatedUser, CurrentUser } from "../../../../shared/current-user.decorator";
 import { JwtAuthGuard } from "../../../../shared/jwt-auth.guard";
@@ -10,7 +10,6 @@ import { ChainPreviewService } from "../../services/admin/chain-preview.service"
 import { CircuitBreakerService } from "../../services/relayer/circuit-breaker.service";
 import { TokenPreviewService } from "../../services/admin/token-preview.service";
 
-@UseGuards(ThrottlerGuard)
 @Controller("v1/admin")
 export class AdminController {
   constructor(

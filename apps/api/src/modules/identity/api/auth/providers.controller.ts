@@ -1,7 +1,7 @@
 import { BadRequestException, Body, Controller, Get, Header, NotFoundException, Param, ParseUUIDPipe, Patch, Post, Put, Query, Res, UseGuards } from "@nestjs/common";
 import type { Response } from "express";
 import { ArrayMaxSize, ArrayUnique, IsArray, IsBoolean, IsIn, IsOptional, IsString, IsUUID, Length, Matches, MaxLength } from "class-validator";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Throttle } from "@nestjs/throttler";
 import { AdminGuard } from "../../../../shared/admin.guard";
 import { JwtAuthGuard } from "../../../../shared/jwt-auth.guard";
 import { UserTokenGuard } from "../../../../shared/user-token.guard";
@@ -53,7 +53,6 @@ function optionalDate(value: string | undefined, name: string): Date | undefined
 }
 
 @Controller("v1")
-@UseGuards(ThrottlerGuard)
 export class ProvidersController {
   constructor(private readonly providers: ProvidersService, private readonly apps: PidAppsService) {}
 

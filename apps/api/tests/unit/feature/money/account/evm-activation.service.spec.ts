@@ -1814,3 +1814,37 @@ describe("EVM agent-payment hardening round 3 (N2 operation binding)", () => {
     expect(status).toHaveBeenCalledWith("97", "0xlegacy-prepared");
   });
 });
+
+
+describe("EvmActivationService H4 poll hardening", () => {
+  it("bounds the poll query and excludes steady active rows", async () => {
+    const { service, prisma } = setup();
+    await service.poll();
+    const args = (prisma.chainAccount.findMany as jest.Mock).mock.calls[0][0];
+    expect(args.take).toBeGreaterThan(0);
+    expect(args.where.status.in).not.toContain("active");
+    expect(args.where.chain).toEqual({ namespace: "eip155" });
+  });
+
+  it("skips the DB write when the classified status is unchanged", async () => {
+    code = "0x";
+    balance = "0x0";
+    const { service, prisma } = setup();
+    (prisma.chainAccount.findMany as jest.Mock).mockResolvedValueOnce([chainRow({ status: "inactivated" })]);
+    await service.poll();
+    expect(prisma.chainAccount.update).not.toHaveBeenCalled();
+  });
+
+  it("is single-flight: a re-entrant poll tick is skipped", async () => {
+    const { service, prisma } = setup();
+    let release!: (v: unknown) => void;
+    (prisma.chainAccount.findMany as jest.Mock).mockImplementationOnce(
+      () => new Promise((resolve) => { release = resolve; }),
+    );
+    const first = service.poll();
+    await service.poll();
+    expect(prisma.chainAccount.findMany).toHaveBeenCalledTimes(1);
+    release([]);
+    await first;
+  });
+});

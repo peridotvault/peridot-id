@@ -1,11 +1,11 @@
 import { Controller, Get, HttpCode, Param, Post, UseGuards } from "@nestjs/common";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Throttle } from "@nestjs/throttler";
 import { AuthenticatedUser, CurrentUser } from "../../../../shared/current-user.decorator";
 import { JwtAuthGuard } from "../../../../shared/jwt-auth.guard";
 import { UserTokenGuard } from "../../../../shared/user-token.guard";
 import { FiatLedgerEventsService } from "../../services/fiat/fiat-ledger-events.service";
 @Controller("v1/apps/:id/webhook/deliveries")
-@UseGuards(ThrottlerGuard, JwtAuthGuard, UserTokenGuard)
+@UseGuards(JwtAuthGuard, UserTokenGuard)
 @Throttle({ default: { limit: 30, ttl: 60000 } })
 export class FiatDeliveriesController {
   constructor(private readonly events: FiatLedgerEventsService) {}

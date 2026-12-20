@@ -1,11 +1,11 @@
 import { Body, Controller, Get, HttpCode, Param, Post, Query, UseGuards } from "@nestjs/common";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Throttle } from "@nestjs/throttler";
 import { AuthenticatedUser, CurrentUser } from "../../../../shared/current-user.decorator";
 import { JwtAuthGuard } from "../../../../shared/jwt-auth.guard";
 import { CreatePaymentDto, ListPaymentsDto, PaymentQuoteDto, RefundPaymentDto } from "../../schemas/fiat/dto/payment.dto";
 import { FiatPaymentsService } from "../../services/fiat/fiat-payments.service";
 @Controller("v1/fiat/payments")
-@UseGuards(ThrottlerGuard, JwtAuthGuard)
+@UseGuards(JwtAuthGuard)
 @Throttle({ default: { limit: 120, ttl: 60000 } })
 export class FiatPaymentsController {
   constructor(private readonly payments: FiatPaymentsService) {}

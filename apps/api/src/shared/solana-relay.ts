@@ -2,6 +2,7 @@
 // Pure functions over ConfigService + the lazily-required pid-solana module —
 // callers keep their lazy `require` (which keeps @solana/web3.js out of Jest's
 // transform graph) and pass the module in. Type-only imports are erased.
+import { ServiceUnavailableException } from "@nestjs/common";
 import type { ConfigService } from "@nestjs/config";
 import type { Keypair, PublicKey, SolanaAdapter } from "@peridotvault/pid-solana";
 import { PID_FEE_POLICY_VERSION } from "./app-config";
@@ -226,8 +227,25 @@ export function relayerKeypair(ps: PidSolanaModule, config: ConfigService): Keyp
   // deprecated PID_RELAYER_SECRET fallback is removed here; do not promote
   // past paperclip until Infisical /apps/api is confirmed to carry
   // RELAYER_SVM_SECRET_KEY in all envs (dev/test/main) — see ANT-927.
-  const secret = config.getOrThrow<string>("RELAYER_SVM_SECRET_KEY");
-  return Keypair.fromSecretKey(parseRelayerSvmSecretBytes(fromHex, secret));
+  let secret: string;
+  try {
+    secret = config.getOrThrow<string>("RELAYER_SVM_SECRET_KEY");
+  } catch {
+    throw new ServiceUnavailableException({
+      statusCode: 503,
+      message: "Solana relayer is not configured",
+      code: "relayer_unconfigured",
+    });
+  }
+  try {
+    return Keypair.fromSecretKey(parseRelayerSvmSecretBytes(fromHex, secret));
+  } catch {
+    throw new ServiceUnavailableException({
+      statusCode: 503,
+      message: "Solana relayer key is invalid",
+      code: "relayer_unconfigured",
+    });
+  }
 }
 
 /**

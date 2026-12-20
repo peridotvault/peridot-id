@@ -49,6 +49,18 @@ export class PrismaExceptionFilter implements ExceptionFilter {
  * error page with a stack trace (ANT-300 FAIL). Delegation preserves the
  * JSON body and status (Complete Mediation, Fail Securely, Secure Defaults).
  */
+function isTimeoutFailure(err: unknown): boolean {
+  let cur: unknown = err;
+  for (let depth = 0; cur && typeof cur === "object" && depth < 3; depth++) {
+    const e = cur as { name?: unknown; message?: unknown; cause?: unknown };
+    const name = typeof e.name === "string" ? e.name : "";
+    const message = typeof e.message === "string" ? e.message : "";
+    if (name === "TimeoutError" || name === "AbortError" || /timed? ?out|aborted/i.test(message)) return true;
+    cur = e.cause;
+  }
+  return typeof err === "string" && /timed? ?out|aborted/i.test(err);
+}
+
 @Catch()
 export class Sanitize500Filter extends BaseExceptionFilter {
   private readonly logger = new Logger(Sanitize500Filter.name);
@@ -70,6 +82,13 @@ export class Sanitize500Filter extends BaseExceptionFilter {
     }
     const req = ctx.getRequest<{ method?: string; url?: string }>();
     const detail = exception instanceof Error ? exception.message.slice(0, 200) : String(exception).slice(0, 200);
+    if (isTimeoutFailure(exception)) {
+      // H3: a bounded RPC/fetch timeout surfaces as 503 (upstream unavailable), never a hang or 500.
+      this.logger.error(`${req.method ?? "?"} ${req.url ?? "?"} upstream timeout: ${detail}`);
+      if (res.headersSent) return;
+      res.status(HttpStatus.SERVICE_UNAVAILABLE).json({ statusCode: 503, message: "Upstream service timed out" });
+      return;
+    }
     this.logger.error(`${req.method ?? "?"} ${req.url ?? "?"} unhandled: ${detail}`);
     if (res.headersSent) return;
     res.status(HttpStatus.INTERNAL_SERVER_ERROR).json({ statusCode: 500, message: "Internal server error" });

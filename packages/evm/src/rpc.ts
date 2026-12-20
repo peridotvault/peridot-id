@@ -12,14 +12,19 @@ export interface EvmRpcLike {
   call(method: string, params: unknown[]): Promise<unknown>;
 }
 
+/** Hard per-request ceiling so a stalled RPC cannot hang a caller or poll tick. */
+export const EVM_RPC_TIMEOUT_MS = 10_000;
+
 export class EvmRpc implements EvmRpcLike {
   private readonly endpoints: string[];
+  private readonly timeoutMs: number;
   private current = 0;
 
-  constructor(endpoints: string | string[]) {
+  constructor(endpoints: string | string[], timeoutMs: number = EVM_RPC_TIMEOUT_MS) {
     const urls = typeof endpoints === "string" ? [endpoints] : endpoints;
     if (urls.length === 0) throw new Error("at least one RPC endpoint required");
     this.endpoints = urls;
+    this.timeoutMs = timeoutMs;
   }
 
   async call<T>(method: string, params: unknown[]): Promise<T> {
@@ -31,6 +36,7 @@ export class EvmRpc implements EvmRpcLike {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+          signal: AbortSignal.timeout(this.timeoutMs),
         });
         if (!res.ok) throw new Error(`rpc http ${res.status}`);
         const json = (await res.json()) as { result?: T; error?: { message: string } };

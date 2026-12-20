@@ -860,6 +860,10 @@ export class AgentPaymentsRepository {
 
   async recordReconciliationAttempt(args: RecordReconciliationArgs): Promise<AgentPaymentAttemptRow> {
     return this.db.$transaction(async (tx) => {
+      // M4: serialize attempt numbering per intent (same FOR UPDATE pattern as
+      // claimDispatchWithPolicy) so concurrent GET-path reconciles cannot both
+      // read max(attemptNo) and collide on @@unique([intentId, attemptNo]).
+      await tx.$queryRaw`SELECT id FROM agent_payment_intents WHERE id = ${args.intentId} FOR UPDATE`;
       const last = await tx.agentPaymentAttempt.findFirst({
         where: { intentId: args.intentId },
         orderBy: { attemptNo: "desc" },

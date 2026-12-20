@@ -5,7 +5,8 @@ import { INestApplication } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { JwtService } from "@nestjs/jwt";
 import { Test } from "@nestjs/testing";
-import { ThrottlerModule } from "@nestjs/throttler";
+import { ThrottlerGuard, ThrottlerModule } from "@nestjs/throttler";
+import { APP_GUARD } from "@nestjs/core";
 import { sign } from "jsonwebtoken";
 import request from "supertest";
 import { THROTTLER_CONFIG } from "../../../../../src/app.module";
@@ -72,6 +73,8 @@ async function buildApp(opts: { apps: Record<string, any>[]; emailRequestLimit?:
       { provide: PidAppsService, useFactory: () => new PidAppsService(prisma as never, config as never) },
       { provide: ProvidersService, useValue: { assertUsable: jest.fn(async () => undefined) } },
       { provide: UsageService, useValue: {} },
+      // Mirror production: throttling is the global APP_GUARD only (no double count).
+      { provide: APP_GUARD, useClass: ThrottlerGuard },
     ],
   }).compile();
   const app = moduleRef.createNestApplication();

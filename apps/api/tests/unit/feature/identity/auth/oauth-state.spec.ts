@@ -1,3 +1,4 @@
+import { ServiceUnavailableException } from "@nestjs/common";
 import { newOAuthNonce, oauthStateSecret, signOAuthState, verifyOAuthState } from "../../../../../src/modules/identity/services/auth/oauth-state";
 
 const SECRET = "test-oauth-state-secret";
@@ -85,5 +86,20 @@ describe("oauth-state (M3)", () => {
     expect(verifyOAuthState(state, nonce, derived)).toEqual({ returnTo: "https://live2dev.com/" });
     // The raw JWT secret must NOT verify states signed with the derived key.
     expect(verifyOAuthState(state, nonce, SECRET)).toBeNull();
+  });
+});
+
+
+describe("oauthStateSecret config failure (L4)", () => {
+  it("throws a structured 503 when no secret is configured", () => {
+    let err: unknown;
+    try {
+      oauthStateSecret(() => "");
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(ServiceUnavailableException);
+    expect((err as ServiceUnavailableException).getStatus()).toBe(503);
+    expect((err as ServiceUnavailableException).getResponse()).toMatchObject({ code: "oauth_state_unconfigured" });
   });
 });

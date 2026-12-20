@@ -1,14 +1,13 @@
 // Public token registry read — wallets join on-chain balances with these
 // curated rows for name/symbol/logo (no auth, no third-party APIs).
-import { Controller, Get, NotFoundException, Query, Res, UseGuards } from "@nestjs/common";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Controller, Get, NotFoundException, Query, Res } from "@nestjs/common";
+import { Throttle } from "@nestjs/throttler";
 import type { RegistryToken } from "@peridotvault/pid-types";
 import { Response } from "express";
 import { WasabiStorageService } from "../../shared/wasabi-storage";
 import { TokenRegistryService } from "./token-registry.service";
 
 @Controller("v1/tokens")
-@UseGuards(ThrottlerGuard)
 export class TokenController {
   constructor(
     private readonly tokens: TokenRegistryService,

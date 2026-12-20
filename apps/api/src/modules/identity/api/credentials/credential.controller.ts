@@ -1,5 +1,5 @@
 import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, UseGuards } from "@nestjs/common";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Throttle } from "@nestjs/throttler";
 import { AuthenticatedUser, CurrentUser } from "../../../../shared/current-user.decorator";
 import { JwtAuthGuard } from "../../../../shared/jwt-auth.guard";
 import { UserTokenGuard } from "../../../../shared/user-token.guard";
@@ -12,7 +12,6 @@ import {
 } from "../../services/credentials/credential.service";
 
 @Controller("v1/credentials")
-@UseGuards(ThrottlerGuard)
 export class CredentialController {
   constructor(private readonly credentialService: CredentialService) {}
 

@@ -1,6 +1,6 @@
 import { BadRequestException, Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Put, Query, Req, Res, SetMetadata, UseGuards } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Throttle } from "@nestjs/throttler";
 import { Request, Response } from "express";
 import { setClaimCookie } from "../../../../../shared/cookies";
 import { AuthenticatedUser, CurrentUser } from "../../../../../shared/current-user.decorator";
@@ -21,7 +21,7 @@ import { WalletDeeplinkRelayService } from "../../../services/auth/wallet/wallet
  */
 @Controller("v1/auth/wallet")
 @SetMetadata(AUTH_THROTTLE_METADATA, true)
-@UseGuards(ThrottlerGuard, CsrfOriginGuard)
+@UseGuards(CsrfOriginGuard)
 export class WalletAuthController {
   constructor(
     private readonly wallet: WalletAuthService,

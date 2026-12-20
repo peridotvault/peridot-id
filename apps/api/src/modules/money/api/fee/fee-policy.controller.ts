@@ -5,12 +5,11 @@
 // `{ version, bps, minFee: {}, fxSource, fxAsOf, updatedAt }`. Settlement is
 // always base units on-chain. `minFee` is always empty since ANT-743 (pure
 // percentage) and stays so existing clients keep parsing.
-import { Controller, Get, UseGuards } from "@nestjs/common";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Controller, Get } from "@nestjs/common";
+import { Throttle } from "@nestjs/throttler";
 import { FeePolicyPublicView, FeePolicyService } from "../../services/fee/fee-policy.service";
 
 @Controller("v1/fee-policy")
-@UseGuards(ThrottlerGuard)
 export class FeePolicyController {
   constructor(private readonly fees: FeePolicyService) {}
 

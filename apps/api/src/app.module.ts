@@ -4,6 +4,7 @@ import { ConfigModule } from "@nestjs/config";
 import { APP_GUARD, APP_INTERCEPTOR } from "@nestjs/core";
 import { EtagInterceptor } from "./shared/etag.interceptor";
 import { ThrottlerGuard, ThrottlerModule } from "@nestjs/throttler";
+import { BoundedThrottlerStorage } from "./shared/throttler-storage";
 import { AUTH_THROTTLER, authThrottleTracker, skipIfAnon, skipIfAuthed, skipUnlessAuthThrottle, USER_THROTTLER, userThrottleTracker } from "./shared/user-throttle";
 import { AccountModule } from "./modules/money/api/account/account.module";
 import { AdminModule } from "./modules/money/api/admin/admin.module";
@@ -67,7 +68,7 @@ class AgentPaymentsBridgeModule {}
     // anonymous requests keep the per-IP 300/min bucket. Page-flipping while
     // logged in can never trip the anonymous budget, and a forged `sub`
     // falls back to the IP bucket (see user-throttle.ts).
-    ThrottlerModule.forRoot(THROTTLER_CONFIG),
+    ThrottlerModule.forRoot({ throttlers: THROTTLER_CONFIG, storage: new BoundedThrottlerStorage() }),
     PrismaModule,
     MarketModule,
     HealthModule,

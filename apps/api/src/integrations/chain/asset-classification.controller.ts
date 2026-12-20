@@ -1,9 +1,8 @@
-import { Controller, Get, Query, UseGuards } from "@nestjs/common";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Controller, Get, Query } from "@nestjs/common";
+import { Throttle } from "@nestjs/throttler";
 import { AssetClassificationService } from "./asset-classification.service";
 
 @Controller("v1/insight")
-@UseGuards(ThrottlerGuard)
 export class AssetClassificationController {
   constructor(private readonly classification: AssetClassificationService) {}
 

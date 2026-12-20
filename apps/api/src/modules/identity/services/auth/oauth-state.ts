@@ -12,6 +12,7 @@
 // Standard HMAC-SHA256 with a server-side secret (OAuth-state convention, not
 // a custom session scheme). Constant-time signature compare.
 
+import { ServiceUnavailableException } from "@nestjs/common";
 import { createHmac, hkdfSync, randomBytes, timingSafeEqual } from "node:crypto";
 
 /** Time a signed state (and its nonce cookie) stays valid. */
@@ -119,6 +120,12 @@ export function oauthStateSecret(get: (key: string, def?: string) => unknown): s
   const dedicated = get("OAUTH_STATE_SECRET", "") as string;
   if (dedicated) return dedicated;
   const master = get("JWT_ACCESS_SECRET", "") as string;
-  if (!master) throw new Error("OAuth state secret is not configured (OAUTH_STATE_SECRET or JWT_ACCESS_SECRET)");
+  if (!master) {
+    throw new ServiceUnavailableException({
+      statusCode: 503,
+      message: "OAuth state secret is not configured (OAUTH_STATE_SECRET or JWT_ACCESS_SECRET)",
+      code: "oauth_state_unconfigured",
+    });
+  }
   return Buffer.from(hkdfSync("sha256", master, "", OAUTH_STATE_HKDF_INFO, 32)).toString("base64url");
 }

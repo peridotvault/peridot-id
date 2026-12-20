@@ -74,6 +74,13 @@ describe("Sanitize500Filter (ANT-285(b), ANT-324)", () => {
     expect(JSON.stringify(body)).not.toContain("s3cr3t");
   });
 
+  it("maps an upstream timeout to a sanitized 503 (H3)", () => {
+    const { host, status, json } = makeHost();
+    new Sanitize500Filter().catch(new DOMException("The operation was aborted due to timeout", "TimeoutError"), host);
+    expect(status).toHaveBeenCalledWith(HttpStatus.SERVICE_UNAVAILABLE);
+    expect(json).toHaveBeenCalledWith({ statusCode: 503, message: "Upstream service timed out" });
+  });
+
   it("sanitizes an unhandled 500 Error without leaking its message", () => {
     const { host, status, json } = makeHost();
     new Sanitize500Filter().catch(new Error("s3cr3t-connection-string postgresql://root:hunter2@db"), host);

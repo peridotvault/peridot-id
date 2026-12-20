@@ -11,7 +11,7 @@ import {
   Query,
   UseGuards,
 } from "@nestjs/common";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Throttle } from "@nestjs/throttler";
 import type {
   AdmitAgentPaymentDispatchResponse,
   AgentPaymentDetailView,
@@ -72,7 +72,7 @@ function mapError(err: unknown): never {
  * signing plan, never spending authority.
  */
 @Controller("v1/agent/payments")
-@UseGuards(MainnetOnlyGuard, ThrottlerGuard)
+@UseGuards(MainnetOnlyGuard)
 export class AgentPaymentsController {
   constructor(private readonly payments: AgentPaymentsService) {}
 

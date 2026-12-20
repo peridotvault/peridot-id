@@ -62,7 +62,8 @@ in `dev` — never open a PR unless the owner asks for one.
   path explicitly for `cargo build-sbf`.
 - **Pinocchio** pinned to **0.10.2** (+ `solana-address =2.1.0`) because newer needs
   rustc 1.89. MSRV constraint is a hard build requirement.
-- `packages/solana` is the only package allowed to import `@solana/web3.js` (web3.js layering rule).
+- Only `packages/core` (primitives) and `packages/solana` (chain adapter) may import
+  `@solana/web3.js` (web3.js layering rule, CI-enforced).
 
 ## Run book (local)
 

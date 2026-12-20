@@ -55,7 +55,7 @@ export function isDeterministicBroadcastError(err: unknown): boolean {
   );
 }
 
-/** R-NFR-11: chain-state resolve bound: at most 5 resolve attempts. Each attempt may do up to ~2 RPC reads (e.g. nonce + history), so ~10 reads worst-case. No per-attempt timeout yet, so the 30s budget is advisory and a hung RPC can blow it; attempts are still bounded. */
+/** R-NFR-11: chain-state resolve bound: at most 5 resolve attempts. Each attempt may do up to ~2 RPC reads (e.g. nonce + history), so ~10 reads worst-case. Every attempt is raced against the remaining budget so a hung RPC cannot exceed 30s total. */
 export const RESOLVE_MAX_ATTEMPTS = 5;
 export const RESOLVE_BUDGET_MS = 30_000;
 
@@ -757,14 +757,16 @@ export class RelayerIdempotencyService {
     return { signature: out.signature, result: out.result, outcome: "resolved-not-landed-rebroadcast" };
   }
 
-  /** Up to 5 resolve attempts (~10 RPC reads worst-case), backoff+jitter between attempts, advisory 30s total budget. */
+  /** Up to 5 resolve attempts (~10 RPC reads worst-case), backoff+jitter between attempts, enforced 30s total budget. */
   private async resolveWithBound(
     resolveState: () => Promise<ChainStateResolution>,
   ): Promise<ChainStateResolution> {
     const started = Date.now();
     for (let attempt = 0; attempt < RESOLVE_MAX_ATTEMPTS; attempt++) {
+      const remaining = RESOLVE_BUDGET_MS - (Date.now() - started);
+      if (remaining <= 0) break;
       try {
-        return await resolveState();
+        return await withTimeout(resolveState(), remaining);
       } catch (err) {
         this.logger.warn(`resolve attempt ${attempt + 1} failed: ${(err as Error).message}`);
       }
@@ -776,4 +778,15 @@ export class RelayerIdempotencyService {
     }
     return { unreadable: true };
   }
+}
+
+/** Race a promise against a hard deadline; the timer is always cleared. */
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`resolve attempt timed out after ${ms}ms`)), ms);
+  });
+  return Promise.race([promise, deadline]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
 }

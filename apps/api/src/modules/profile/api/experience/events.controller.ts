@@ -1,5 +1,5 @@
 import { Body, Controller, HttpCode, Post, Req, UnauthorizedException, UseFilters, UseGuards } from "@nestjs/common";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Throttle } from "@nestjs/throttler";
 import { AppCredentialGuard, AuthedXpApp } from "../../../../shared/guards/app-credential.guard";
 import { SubmitEventDto } from "../../schemas/experience/events.dto";
 import { EventsService, IntakeResult } from "../../services/experience/events.service";
@@ -25,7 +25,6 @@ import { XP_INTAKE_APP_PID_THROTTLER, XP_INTAKE_APP_THROTTLER } from "../../serv
  * kill-switches (xp.suspend.global / xp.suspend.<appId>).
  */
 @Controller("v1/experience")
-@UseGuards(ThrottlerGuard)
 export class EventsController {
   constructor(private readonly events: EventsService) {}
 

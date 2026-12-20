@@ -28,6 +28,7 @@ export async function postWebhook(target: string, init: { headers: Record<string
       agent: false, family: chosen.family, lookup: ((_host, _options, callback) => callback(null, chosen.address, chosen.family)) as NonNullable<Parameters<typeof request>[1]>["lookup"],
       signal: AbortSignal.timeout(5000),
     }, res => {
+      res.on("error", reject);
       const status = res.statusCode ?? 0;
       res.destroy();
       resolve({ ok: status >= 200 && status < 300, status });

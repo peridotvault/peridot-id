@@ -1,6 +1,6 @@
 import { Controller, HttpCode, HttpStatus, NotFoundException, Post, UseGuards, Body } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
-import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
+import { Throttle } from "@nestjs/throttler";
 import { AuthenticatedUser, CurrentUser } from "../../../../shared/current-user.decorator";
 import { JwtAuthGuard } from "../../../../shared/jwt-auth.guard";
 import { FiatLedgerService } from "../../services/fiat/fiat-ledger.service";
@@ -21,7 +21,6 @@ import { TestCreditDto } from "../../schemas/fiat/dto/faucet.dto";
  * same flag at runtime in case the env changed after boot.
  */
 @Controller("v1/fiat")
-@UseGuards(ThrottlerGuard)
 export class FaucetController {
   constructor(
     private readonly ledger: FiatLedgerService,
