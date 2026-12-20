@@ -1,6 +1,7 @@
 export { PeridotWallet, ClusterMismatchError, assertChainEcho, buildChainEcho } from "./wallet/wallet-client.js";
 export type { PeridotWalletOptions } from "./wallet/wallet-client.js";
-export type { ExecuteInput, ExecuteMetaInput, ExecuteBatchInput, ExecuteBatchCallInput, RotateInput, TopupInput, WithdrawInput, ChainEcho, ChainFeePolicy, EvmActivationView, FeeQuoteView, SponsoredSubmitResult, SubmitTransactionInput } from "./wallet/wallet-client.js";
+export type { ExecuteInput, ExecuteMetaInput, ExecuteBatchInput, ExecuteBatchCallInput, RotateInput, TopupInput, WithdrawInput, ChainEcho, ChainFeePolicy, EvmActivationView, EvmExecuteInput, EvmExecuteQuoteView, EvmExecuteResult, FeeQuoteView, SponsoredSubmitResult, SubmitTransactionInput } from "./wallet/wallet-client.js";
+export { buildErc20TransferData } from "./wallet/evm-call.js";
 export {
   AUTHORIZATION_TTL_SECS,
   FeeApprovalDeniedError,

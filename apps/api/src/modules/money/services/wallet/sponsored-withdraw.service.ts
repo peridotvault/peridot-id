@@ -15,6 +15,7 @@ import {
   NotFoundException,
   Optional,
   ServiceUnavailableException,
+  UnprocessableEntityException,
 } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { ChainAccount } from "@prisma/client";
@@ -456,6 +457,43 @@ export class SponsoredWithdrawService {
     };
   }
 
+  /**
+   * Agent-payment deposit binding: when the caller supplies the quote's
+   * `depositAddress`, resolve it explicitly and require the signed destination
+   * to be exactly that account. SPL resolution is fail-closed (only a verified
+   * existing token account for the mint); SOL requires equality.
+   */
+  private async assertDepositTarget(
+    adapter: SolanaAdapter,
+    dto: { asset: string; to: string; depositAddress?: string },
+  ): Promise<void> {
+    if (!dto.depositAddress) return;
+    if (dto.asset === "SOL") {
+      if (dto.depositAddress !== dto.to) {
+        throw new BadRequestException("Destination does not match the provider deposit address");
+      }
+      return;
+    }
+    const { PublicKey } = this.pidSolana;
+    const mint = this.pubkeyOr400(PublicKey, dto.asset, "Asset mint");
+    const deposit = this.pubkeyOr400(PublicKey, dto.depositAddress, "Deposit address");
+    let resolved: { tokenAccount: { toBase58(): string } };
+    try {
+      resolved = await adapter.resolveTokenDepositTarget(mint, deposit);
+    } catch (err) {
+      if ((err as { code?: string } | null)?.code === "deposit_target_unresolved") {
+        throw new UnprocessableEntityException({
+          code: "DepositTargetUnresolved",
+          message: (err as Error).message,
+        });
+      }
+      throw err;
+    }
+    if (resolved.tokenAccount.toBase58() !== dto.to) {
+      throw new BadRequestException("Destination token account does not match the provider deposit address");
+    }
+  }
+
   /** Realtime network-cost estimate (no margin — the protocol fee is a separate percentage). */
   private async networkFeeLamports(adapter: SolanaAdapter): Promise<bigint> {
     return adapter.estimateWithdrawFee();
@@ -526,6 +564,7 @@ export class SponsoredWithdrawService {
     dto: {
       asset: string;
       to: string;
+      depositAddress?: string;
       amount: string;
       nonce: string;
       expiry: number;
@@ -878,6 +917,7 @@ export class SponsoredWithdrawService {
     dto: {
       asset: string;
       to: string;
+      depositAddress?: string;
       amount: string;
       nonce: string;
       expiry: number;
@@ -904,6 +944,7 @@ export class SponsoredWithdrawService {
   ): Promise<SponsoredWithdrawResult> {
     const adapter = await this.adapter(selection);
     const { chain } = await this.resolveSmart(pid);
+    await this.assertDepositTarget(adapter, dto);
     if (!(await this.isActivated(adapter, chain.address))) {
       return this.withdrawFirstAction(pid, adapter, chain.address, dto, selection);
     }

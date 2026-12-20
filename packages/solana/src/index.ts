@@ -140,7 +140,7 @@ export {
 export { SolanaRpc } from "./rpc.js";
 export type { ChainRpc, NftItem, ParsedTx, TokenBalance, TokenInfo } from "./rpc.js";
 export { getNftsOf, parseMetadataString, parseMetadataUri } from "./rpc.js";
-export { SolanaAdapter } from "./adapter.js";
+export { SolanaAdapter, TokenDepositTargetError } from "./adapter.js";
 export type { TransactionStatus } from "./adapter.js";
 export { buildExternalTransfer, buildExternalSwap } from "./external.js";
 export type { ExternalSwapCall, PreparedExternalTransfer } from "./external.js";

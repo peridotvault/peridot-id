@@ -97,6 +97,7 @@ export class WalletController {
       {
         asset: dto.asset,
         to: dto.to,
+        ...(dto.depositAddress ? { depositAddress: dto.depositAddress } : {}),
         amount: dto.amount,
         nonce: dto.nonce,
         expiry: dto.expiry,

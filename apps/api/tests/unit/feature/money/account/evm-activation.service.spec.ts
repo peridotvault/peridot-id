@@ -1,5 +1,5 @@
-import { BadRequestException, ConflictException, ServiceUnavailableException } from "@nestjs/common";
-import { keccak256, fromAscii, toHex, EvmAdapter } from "@peridotvault/pid-evm";
+import { BadRequestException, ConflictException, NotFoundException, ServiceUnavailableException, UnprocessableEntityException } from "@nestjs/common";
+import { keccak256, fromAscii, toHex, EvmAdapter, buildErc20Transfer } from "@peridotvault/pid-evm";
 import { EvmActivationService, deployGasEstimateFor, DEPLOY_GAS_ESTIMATE_DEFAULT, ACTIVATION_IN_PROGRESS } from "../../../../../src/modules/money/services/account/evm-activation.service";
 import { mockSecurity, mockIdempotency, mockBreaker, COSE_HEX } from "../../../../fixtures/factories";
 import { coseToRawXy } from "../../../../../src/shared/cose";
@@ -86,6 +86,7 @@ function setup(relayerSecret?: string, fees?: unknown) {
     authority: {
       findFirst: jest.fn(async () => ({ publicKey: Buffer.from(COSE_HEX, "hex") })),
     },
+    agentPaymentIntent: { findFirst: jest.fn(async () => null) },
     transaction: { create: jest.fn(async () => ({})) },
   };
   const chains = {
@@ -884,5 +885,270 @@ describe("EVM lazy first-action (WS2 — WS1 §3.1/§5/§7)", () => {
     await expect(
       (service as unknown as { l1DataFeeQuoteWei: (c: string, i: string) => Promise<bigint> }).l1DataFeeQuoteWei("84532", "0x1234"),
     ).resolves.toBe(0n);
+  });
+});
+
+describe("EVM post-activation execute + agent-payment plan binding", () => {
+  const SMART = chainRow().address;
+  const RECIPIENT = `0x${"b".repeat(40)}`;
+  const DEPOSIT = `0x${"d".repeat(40)}`;
+  const TOKEN = `0x${"7".repeat(40)}`;
+  const CHAIN = "eip155:97";
+  const DIGEST = "a".repeat(64);
+  const INTENT_ID = "pay-intent-1";
+
+  const assertion = () => ({
+    id: "cred-1",
+    r: "0x" + "11".repeat(32),
+    s: "0x" + "22".repeat(32),
+    authenticatorData: "00".repeat(37),
+    clientDataJSON: Buffer.from("{}").toString("base64url"),
+  });
+
+  function plan(overrides: Record<string, unknown> = {}) {
+    return {
+      intentId: INTENT_ID,
+      digest: DIGEST,
+      provider: "mock",
+      providerVersion: "1.0.0",
+      sourceChain: CHAIN,
+      sourceAsset: `${CHAIN}/erc20:${TOKEN}`,
+      sourceAmount: "1000000",
+      destinationChain: CHAIN,
+      destinationAsset: `${CHAIN}/slip44:60`,
+      destinationAmount: "900000",
+      destinationMinAmount: "900000",
+      feeAsset: `${CHAIN}/erc20:${TOKEN}`,
+      feeAmount: "100000",
+      maxFeeAmount: "100000",
+      depositAddress: DEPOSIT,
+      refundAddress: SMART,
+      recipient: RECIPIENT,
+      privacyMode: "basic",
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      ...overrides,
+    };
+  }
+
+  function intent(overrides: Record<string, unknown> = {}) {
+    const now = Date.now();
+    return {
+      id: INTENT_ID,
+      pid: IDENTITY_ID,
+      status: "approved",
+      version: 4,
+      approvalDigest: DIGEST,
+      fundingPlan: plan(),
+      sourceAccountId: "ca-1",
+      sourceAddress: SMART,
+      sourceChain: CHAIN,
+      sourceAsset: `${CHAIN}/erc20:${TOKEN}`,
+      expiresAt: new Date(now + 60_000),
+      executionExpiresAt: new Date(now + 60_000),
+      ...overrides,
+    };
+  }
+
+  function erc20Call(overrides: { to?: string; value?: string; data?: string } = {}) {
+    const data =
+      "0x" +
+      toHex(buildErc20Transfer(DEPOSIT, 1_000_000n));
+    return { to: TOKEN, value: "0", data, ...overrides };
+  }
+
+  function binding(intentRow: Record<string, unknown> | null, version = 4) {
+    return { agentPaymentIntentId: INTENT_ID, agentPaymentVersion: version };
+  }
+
+  function mockExecuteLeg(service: { estimateTxGas: unknown; sendExecuteTx: unknown }, hash = "0xexec") {
+    (service as unknown as { estimateTxGas: jest.Mock }).estimateTxGas = jest.fn(async () => 100_000n);
+    (service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx = jest.fn(async () => ({
+      hash, from: "0xrelayer", costWei: "100000000000000", l1FeeWei: "0",
+    }));
+  }
+
+  function executeDto(call: { to: string; value: string; data: string }, overrides: Record<string, unknown> = {}) {
+    return {
+      ...call,
+      deadline: 1_000_000_300,
+      feePolicyVersion: 2,
+      maxTotalFeeWei: "150000000000000",
+      quotedNetworkFeeWei: "100000000000000",
+      assertion: assertion(),
+      ...overrides,
+    };
+  }
+
+  it("quotes the execute fee with nonce, chain echo and maxTotalFee", async () => {
+    code = "0x6080604052";
+    const { service } = setup("0x" + "11".repeat(32));
+    const q = await service.quoteExecute({ pid: IDENTITY_ID }, "97", erc20Call());
+    expect(q.chain).toEqual({ namespace: "eip155", reference: "97" });
+    expect(q.chainId).toBe("97");
+    expect(q.smartAccountAddress).toBe(SMART);
+    expect(q.feePolicyVersion).toBe(2);
+    expect(q.networkFee).toBe((250_000n * 1_000_000_000n).toString());
+    expect(q.totalFee).toBe((375_000n * 1_000_000_000n).toString());
+    expect(q.maxTotalFee).toBe(q.totalFee);
+    expect(q.nonce).toBe("0");
+  });
+
+  it("refuses to quote or execute before the EVM smart account is active", async () => {
+    code = "0x";
+    const { service } = setup("0x" + "11".repeat(32));
+    const err = await service.quoteExecute({ pid: IDENTITY_ID }, "97", erc20Call()).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(UnprocessableEntityException);
+    expect((err as UnprocessableEntityException).getResponse()).toMatchObject({
+      code: "capability_error",
+      reason: "account_not_active",
+    });
+  });
+
+  it("fails with an explicit capability error when no EVM relayer is configured", async () => {
+    code = "0x6080604052";
+    const { service } = setup();
+    const qErr = await service.quoteExecute({ pid: IDENTITY_ID }, "97", erc20Call()).catch((e: unknown) => e);
+    expect(qErr).toBeInstanceOf(ServiceUnavailableException);
+    expect((qErr as ServiceUnavailableException).getResponse()).toMatchObject({
+      code: "capability_error",
+      reason: "relayer_unavailable",
+    });
+    const eErr = await service.execute({ pid: IDENTITY_ID }, "97", executeDto(erc20Call())).catch((e: unknown) => e);
+    expect(eErr).toBeInstanceOf(ServiceUnavailableException);
+  });
+
+  it("executes the exact approved ERC-20 transfer plan through the relayer", async () => {
+    code = "0x6080604052";
+    balance = "0x" + (10n ** 18n).toString(16);
+    const { service, prisma } = setup("0x" + "11".repeat(32));
+    (prisma.agentPaymentIntent.findFirst as jest.Mock).mockResolvedValue(intent());
+    mockExecuteLeg(service as never, "0xbound-exec");
+    const call = erc20Call();
+    const res = await service.execute({ pid: IDENTITY_ID }, "97", executeDto(call, binding(intent())));
+    expect(res.txHash).toBe("0xbound-exec");
+    expect(res.status).toBe("confirmed");
+    const types = (prisma.transaction.create as jest.Mock).mock.calls.map(
+      (c: Array<{ data: { type: string } }>) => c[0].data.type,
+    );
+    expect(types).toContain("EXECUTE");
+  });
+
+  it("binds a native EVM transfer plan (depositAddress + sourceAmount + empty calldata)", async () => {
+    code = "0x6080604052";
+    balance = "0x" + (10n ** 18n).toString(16);
+    const { service, prisma } = setup("0x" + "11".repeat(32));
+    const nativePlan = plan({ sourceAsset: `${CHAIN}/slip44:60`, sourceAmount: "12345" });
+    const row = intent({ fundingPlan: nativePlan });
+    (prisma.agentPaymentIntent.findFirst as jest.Mock).mockResolvedValue(row);
+    mockExecuteLeg(service as never, "0xnative-exec");
+    const call = { to: DEPOSIT, value: "12345", data: "0x" };
+    const res = await service.execute({ pid: IDENTITY_ID }, "97", executeDto(call, binding(row)));
+    expect(res.txHash).toBe("0xnative-exec");
+    // Wrong recipient/deposit address is rejected before any relayer call.
+    const wrong = await service
+      .execute({ pid: IDENTITY_ID }, "97", executeDto({ ...call, to: RECIPIENT }, binding(row)))
+      .catch((e: unknown) => e);
+    expect(wrong).toBeInstanceOf(UnprocessableEntityException);
+  });
+
+  it("rejects operations that do not exactly match the approved plan", async () => {
+    code = "0x6080604052";
+    const { service, prisma } = setup("0x" + "11".repeat(32));
+    const row = intent();
+    (prisma.agentPaymentIntent.findFirst as jest.Mock).mockResolvedValue(row);
+    const call = erc20Call();
+    const sendExecute = jest.fn();
+    (service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx = sendExecute;
+    const bad = [
+      erc20Call({ to: RECIPIENT }), // wrong target contract
+      erc20Call({ value: "1" }), // wrong value
+      erc20Call({ data: "0xa9059cbb" + "00".repeat(64) }), // wrong deposit/amount calldata
+    ];
+    for (const c of bad) {
+      const err = await service
+        .execute({ pid: IDENTITY_ID }, "97", executeDto(c, binding(row)))
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(UnprocessableEntityException);
+    }
+    expect(sendExecute).not.toHaveBeenCalled();
+
+    // Wrong chain plan.
+    (prisma.agentPaymentIntent.findFirst as jest.Mock).mockResolvedValue(
+      intent({ fundingPlan: plan({ sourceChain: "eip155:56", sourceAsset: `eip155:56/erc20:${TOKEN}` }) }),
+    );
+    const chainErr = await service
+      .execute({ pid: IDENTITY_ID }, "97", executeDto(call, binding(row)))
+      .catch((e: unknown) => e);
+    expect(chainErr).toBeInstanceOf(UnprocessableEntityException);
+  });
+
+  it("rejects stale version, non-approved, expired, unbound and foreign-source intents", async () => {
+    code = "0x6080604052";
+    const { service, prisma } = setup("0x" + "11".repeat(32));
+    const call = erc20Call();
+    const cases: Array<[Record<string, unknown>, number]> = [
+      [intent(), 3], // stale version
+      [intent({ status: "pending_approval" }), 4],
+      [intent({ expiresAt: new Date(Date.now() - 1000) }), 4],
+      [intent({ executionExpiresAt: new Date(Date.now() - 1000) }), 4],
+      [intent({ approvalDigest: "c".repeat(64) }), 4], // digest mismatch
+      [intent({ fundingPlan: null }), 4],
+      [intent({ sourceAddress: RECIPIENT }), 4], // not this smart account
+    ];
+    for (const [row, version] of cases) {
+      (prisma.agentPaymentIntent.findFirst as jest.Mock).mockResolvedValue(row);
+      const err = await service
+        .execute({ pid: IDENTITY_ID }, "97", executeDto(call, binding(row, version)))
+        .catch((e: unknown) => e);
+      expect([ConflictException, UnprocessableEntityException]).toContain((err as Error).constructor);
+    }
+    (prisma.agentPaymentIntent.findFirst as jest.Mock).mockResolvedValue(null);
+    const notFound = await service
+      .execute({ pid: IDENTITY_ID }, "97", executeDto(call, binding(null)))
+      .catch((e: unknown) => e);
+    expect(notFound).toBeInstanceOf(NotFoundException);
+  });
+
+  it("enforces the user-approved maxTotalFee and expiry bounds on submit", async () => {
+    code = "0x6080604052";
+    balance = "0x" + (10n ** 18n).toString(16);
+    const { service, prisma } = setup("0x" + "11".repeat(32));
+    (prisma.agentPaymentIntent.findFirst as jest.Mock).mockResolvedValue(intent());
+    mockExecuteLeg(service as never);
+    const call = erc20Call();
+    // 100k gas × 1 gwei = 1e14 network; 50% service = 1.5e14 total > max 1.
+    const capErr = await service
+      .execute({ pid: IDENTITY_ID }, "97", executeDto(call, { ...binding(intent()), maxTotalFeeWei: "1" }))
+      .catch((e: unknown) => e);
+    expect(capErr).toBeInstanceOf(ConflictException);
+    expect(String((capErr as Error).message)).toMatch(/maxTotalFee/i);
+    // Deadline beyond the chain TTL is rejected.
+    const ttlErr = await service
+      .execute({ pid: IDENTITY_ID }, "97", executeDto(call, { ...binding(intent()), deadline: 1_000_000_700 }))
+      .catch((e: unknown) => e);
+    expect(ttlErr).toBeInstanceOf(BadRequestException);
+  });
+
+  it("replays an identical deadline through the idempotency slot without a second broadcast", async () => {
+    code = "0x6080604052";
+    balance = "0x" + (10n ** 18n).toString(16);
+    const { service, prisma } = setup("0x" + "11".repeat(32));
+    (prisma.agentPaymentIntent.findFirst as jest.Mock).mockResolvedValue(intent());
+    mockExecuteLeg(service as never, "0xonce");
+    const idem = (service as unknown as { idempotency: { claimSlot: jest.Mock } }).idempotency;
+    let claims = 0;
+    idem.claimSlot.mockImplementation(async () => {
+      claims += 1;
+      return claims > 1
+        ? { decision: "duplicate", signature: "0xonce" }
+        : { decision: "proceed", signature: null };
+    });
+    const call = erc20Call();
+    const dto = executeDto(call, binding(intent()));
+    const first = await service.execute({ pid: IDENTITY_ID }, "97", dto);
+    const second = await service.execute({ pid: IDENTITY_ID }, "97", dto);
+    expect(first.txHash).toBe("0xonce");
+    expect(second.txHash).toBe("0xonce");
+    expect((service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx).toHaveBeenCalledTimes(1);
   });
 });

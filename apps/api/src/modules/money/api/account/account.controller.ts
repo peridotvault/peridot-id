@@ -11,6 +11,7 @@ import { EvmActivationService, EvmActivationView, EvmFirstActionResult } from ".
 import { ActivateDto } from "../../schemas/account/dto/activate.dto";
 import { EvmActivateDto } from "../../schemas/account/dto/evm-activate.dto";
 import { EvmFirstActionDto } from "../../schemas/account/dto/evm-first-action.dto";
+import { EvmExecuteDto, EvmExecuteQuoteDto } from "../../schemas/account/dto/evm-execute.dto";
 
 // 1 identity = 1 personal wallet. No account ids anywhere — the owner
 // always comes from the JWT, the wallet is resolved from it.
@@ -118,5 +119,31 @@ export class AccountController {
     @Body() dto: EvmFirstActionDto,
   ): Promise<EvmFirstActionResult> {
     return this.evmActivationService.activateAndExecute(user, chainRef, dto);
+  }
+
+  /** Post-activation owner execute quote (agent-payment funding fee review). */
+  @Post("evm/:chainRef/execute/quote")
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @UseGuards(JwtAuthGuard, UserTokenGuard)
+  evmExecuteQuote(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("chainRef") chainRef: string,
+    @Body() dto: EvmExecuteQuoteDto,
+  ) {
+    return this.evmActivationService.quoteExecute(user, chainRef, dto);
+  }
+
+  /** Post-activation owner execute submit (V4, passkey-bound, relayer-submitted). */
+  @Post("evm/:chainRef/execute")
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @UseGuards(JwtAuthGuard, UserTokenGuard)
+  evmExecute(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("chainRef") chainRef: string,
+    @Body() dto: EvmExecuteDto,
+  ) {
+    return this.evmActivationService.execute(user, chainRef, dto);
   }
 }

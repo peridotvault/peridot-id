@@ -15,7 +15,7 @@ import type {
   RegistryToken,
   SubmitAgentPaymentRequest,
 } from "@peridotvault/pid-types";
-import { FeeApprovalDeniedError, classifyFeeFailure, formatFeeAmount } from "@peridotvault/pid-sdk-js";
+import { FeeApprovalDeniedError, buildErc20TransferData, classifyFeeFailure, formatFeeAmount } from "@peridotvault/pid-sdk-js";
 import { walletBrandLabel } from "../../../shared/data/walletBrand.ts";
 import type { AgentPaymentFailure } from "./agentPaymentsApi.ts";
 
@@ -490,7 +490,7 @@ export interface SigningCapabilityOptions {
 }
 
 export type SigningSupport =
-  | { ok: true; mode: "smart_solana" | "external_evm" | "external_solana"; source: SourceInfo; asset: ParsedAgentAsset }
+  | { ok: true; mode: "smart_solana" | "smart_evm" | "external_evm" | "external_solana"; source: SourceInfo; asset: ParsedAgentAsset }
   | {
       ok: false;
       code: "unsupported_native_evm" | "unsupported_smart_token" | "missing_signer" | "unsupported_chain" | "invalid_asset";
@@ -508,26 +508,30 @@ export function signingSupport(
   const source = classifySource(view.source, accounts, wallets);
   if (!asset) return { ok: false, code: "invalid_asset", message: "This payment uses an asset id this wallet doesn't recognize." };
   if (source.kind === "smart_solana") {
-    if (asset.namespace !== "solana") {
+    if (asset.namespace !== "solana" || asset.chain !== view.source.chain) {
       return { ok: false, code: "unsupported_chain", message: "The payment source chain doesn't match the PeridotID smart account." };
     }
-    if (!asset.native) {
+    if (!asset.native && !SOLANA_ADDRESS_RE.test(asset.token ?? "")) {
       return {
         ok: false,
-        code: "unsupported_smart_token",
-        message:
-          "Token funding from a PeridotID smart account isn't supported by this wallet yet. Nothing was signed — reject this request or use a linked wallet source.",
+        code: "invalid_asset",
+        message: "The token mint for this payment is invalid — nothing can be signed.",
       };
     }
     return { ok: true, mode: "smart_solana", source, asset };
   }
   if (source.kind === "smart_evm") {
-    return {
-      ok: false,
-      code: "unsupported_native_evm",
-      message:
-        "PeridotID smart-account funding on EVM chains isn't wired in this wallet yet. Nothing was signed — reject this request or use a linked wallet source.",
-    };
+    if (asset.namespace !== "eip155" || asset.chain !== view.source.chain) {
+      return { ok: false, code: "unsupported_chain", message: "The payment source chain doesn't match the PeridotID smart account." };
+    }
+    if (!asset.native && !EVM_ADDRESS_RE.test(asset.token ?? "")) {
+      return {
+        ok: false,
+        code: "invalid_asset",
+        message: "The token contract for this payment is invalid — nothing can be signed.",
+      };
+    }
+    return { ok: true, mode: "smart_evm", source, asset };
   }
   if (source.kind === "external_evm") {
     if (asset.namespace !== "eip155") {
@@ -569,7 +573,17 @@ export function signingSupport(
 }
 
 export type PreparedSigning =
-  | { ok: true; mode: "smart_solana"; withdrawAsset: "SOL"; from: string; to: string; amount: string }
+  | { ok: true; mode: "smart_solana"; withdrawAsset: string; from: string; to: string; amount: string }
+  | {
+      ok: true;
+      mode: "smart_evm";
+      chainReference: string;
+      from: string;
+      to: string;
+      value: string;
+      data: string;
+      contract?: string;
+    }
   | {
       ok: true;
       mode: "external_evm";
@@ -612,7 +626,43 @@ export function prepareSigning(
   const chain = support.asset.chain;
   const deposit = plan.depositAddress;
   if (support.mode === "smart_solana") {
-    return { ok: true, mode: "smart_solana", withdrawAsset: "SOL", from: support.source.address, to: deposit, amount: plan.sourceAmount };
+    return {
+      ok: true,
+      mode: "smart_solana",
+      withdrawAsset: support.asset.native ? "SOL" : (support.asset.token as string),
+      from: support.source.address,
+      to: deposit,
+      amount: plan.sourceAmount,
+    };
+  }
+  if (support.mode === "smart_evm") {
+    if (support.asset.native) {
+      return {
+        ok: true,
+        mode: "smart_evm",
+        chainReference: support.asset.reference,
+        from: support.source.address,
+        to: deposit,
+        value: plan.sourceAmount,
+        data: "0x",
+      };
+    }
+    let data: string;
+    try {
+      data = buildErc20TransferData(deposit, plan.sourceAmount);
+    } catch {
+      return { ok: false, code: "invalid_plan", message: "The payment amount or deposit address is invalid — nothing was signed." };
+    }
+    return {
+      ok: true,
+      mode: "smart_evm",
+      chainReference: support.asset.reference,
+      from: support.source.address,
+      to: support.asset.token as string,
+      value: "0",
+      data,
+      contract: support.asset.token as string,
+    };
   }
   if (support.mode === "external_evm") {
     return {

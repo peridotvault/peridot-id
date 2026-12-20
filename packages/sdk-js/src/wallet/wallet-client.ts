@@ -1,6 +1,7 @@
 // Peridot wallet client (task 009) — the PRD_v5 §9 surface over the Solana adapter.
 
 import { PublicKey } from "@peridotvault/pid-core";
+import { buildExecuteV4Payload, fromHex, keccak256, toHex } from "@peridotvault/pid-core/dist/evm";
 import { b64url, b64urlToBytes, buildActivatePayload, buildActivatePayloadV2, buildActivatePayloadV3, buildActivatePayloadV4, buildExecuteBatchPayloadV4, buildExecutePayloadV4, executeBatchCallHash, buildUpdateAuthorityPayloadV2, buildUpdateAuthorityPayloadV3, buildWithdrawPayload, buildWithdrawPayloadV2, buildWithdrawSolPayloadV4, buildWithdrawTokenPayload, buildWithdrawTokenPayloadV2, buildWithdrawTokenPayloadV4, executeCallHash, pidToSeed32, SolanaAdapter, SolanaRpc } from "@peridotvault/pid-solana";
 import type { NftItem, ParsedTx, PasskeySigner, TokenBalance, TokenInfo, TransactionStatus } from "@peridotvault/pid-solana";
 import type { ApiError, Authority, Chain, ChainAccount, LinkedWallet, RegistryToken, WalletTransaction } from "@peridotvault/pid-types";
@@ -37,6 +38,53 @@ export interface WithdrawInput {
   amount: string;
   asset: string; // "SOL" or an SPL mint address
   to: string; // Solana address (or ATA for tokens)
+  /**
+   * Provider deposit address for agent-payment funding. When set, SPL funding
+   * resolves it to a verified existing token account (fail-closed) and sends
+   * both the resolved account and the deposit address to the API for binding.
+   */
+  depositAddress?: string;
+}
+
+export interface EvmExecuteInput {
+  chainReference: string;
+  to: string;
+  value: string;
+  data: string;
+  agentPaymentIntentId?: string;
+  agentPaymentVersion?: number;
+}
+
+export interface EvmExecuteResult {
+  txHash: string;
+  status: "confirmed" | "pending";
+  networkFeeWei: string;
+  protocolFeeWei: string;
+}
+
+export interface EvmExecuteQuoteView {
+  networkFee?: string;
+  platformFee?: string;
+  serviceFee?: string;
+  feePolicyVersion?: number;
+  totalFee?: string;
+  maxTotalFee?: string;
+  chainTime?: number;
+  quoteId?: string;
+  quotedAt?: string;
+  expiresAt?: string;
+  suggestedMaxTotalFee?: string;
+  chainMinBaseUnits?: string;
+  networkFeeAsset?: string;
+  protocolFeeBps?: number;
+  serviceFeeWei?: string;
+  networkFeeWei?: string;
+  totalFeeWei?: string;
+  maxTotalFeeWei?: string;
+  nonce: string;
+  smartAccountAddress: string;
+  chainId: string;
+  chain?: { namespace: "eip155"; reference: string };
 }
 
 export interface ExecuteMetaInput {
@@ -313,6 +361,15 @@ export interface SubmitTransactionInput {
   chain?: ChainEcho;
 }
 
+function apiErrorMessage(data: unknown, fallback: string): string {
+  if (typeof data === "object" && data !== null) {
+    const raw = (data as { message?: unknown }).message;
+    if (Array.isArray(raw)) return raw.join(" ");
+    if (typeof raw === "string" && raw) return raw;
+  }
+  return fallback;
+}
+
 function isApiError(v: unknown): v is ApiError {
   return typeof v === "object" && v !== null && "statusCode" in v;
 }
@@ -524,9 +581,26 @@ export class PeridotWallet {
     if (!this.passkeySigner) return this.viaPopup("withdraw", input, opts);
     const pid = await this.pid();
     const amount = BigInt(input.amount);
-    const destination = new PublicKey(input.to);
     const accountId = pidToSeed32(pid);
     const adapter = await this.solana();
+    let destination = new PublicKey(input.to);
+    let requestTo = input.to;
+    if (input.depositAddress) {
+      if (input.asset === "SOL") {
+        if (input.depositAddress !== input.to) {
+          throw new Error("Destination does not match the provider deposit address — nothing was signed");
+        }
+      } else {
+        // Explicit, fail-closed deposit target resolution (verified token
+        // account for the mint, or its existing canonical ATA).
+        const resolved = await adapter.resolveTokenDepositTarget(
+          new PublicKey(input.asset),
+          new PublicKey(input.depositAddress),
+        );
+        destination = resolved.tokenAccount;
+        requestTo = resolved.tokenAccount.toBase58();
+      }
+    }
 
     const getQuote = async () => this.fetchWithdrawQuote(input.asset);
 
@@ -560,7 +634,8 @@ export class PeridotWallet {
       const a = await this.signer().sign(p, {});
       const res = await this.api.post<SponsoredSubmitResult>("/v1/wallet/withdraw", {
         asset: input.asset,
-        to: input.to,
+        to: requestTo,
+        ...(input.depositAddress ? { depositAddress: input.depositAddress } : {}),
         amount: input.amount,
         nonce: n.toString(),
         expiry,
@@ -629,6 +704,102 @@ export class PeridotWallet {
     // Missing echo → legacy path (proceed). Throws ClusterMismatchError on mismatch.
     assertChainEcho(quote.chain, await this.selectedSolanaReference());
     return normalizeFeeQuote(quote);
+  }
+
+  /**
+   * PeridotID EVM smart-account owner execute (V4, post-activation). Quotes the
+   * relayer fee, shows it via `onQuote` (nothing signs before approval), then
+   * passkey-signs the bound V4 `executeV4` payload and submits through the
+   * relayer. The API re-validates the exact operation against the approved
+   * agent-payment plan when `agentPaymentIntentId` is supplied.
+   */
+  async evmExecute(input: EvmExecuteInput, opts?: { onQuote?: FeeApprovalHandler }): Promise<EvmExecuteResult> {
+    if (!this.passkeySigner) throw new Error("EVM smart-account funding requires an inline passkey signer");
+    if (!/^[0-9]+$/.test(input.chainReference)) throw new Error("Invalid EVM chain reference");
+    if (!/^0x[0-9a-fA-F]{40}$/.test(input.to)) throw new Error("Invalid EVM execute target");
+    if (!/^\d+$/.test(input.value)) throw new Error("Invalid EVM execute value");
+    if (!/^0x[0-9a-fA-F]*$/.test(input.data)) throw new Error("Invalid EVM execute calldata");
+    const base = `/v1/account/evm/${encodeURIComponent(input.chainReference)}/execute`;
+    const binding = {
+      ...(input.agentPaymentIntentId
+        ? { agentPaymentIntentId: input.agentPaymentIntentId, agentPaymentVersion: input.agentPaymentVersion }
+        : {}),
+    };
+    const getQuote = async () => {
+      const res = await this.api.post<EvmExecuteQuoteView>(`${base}/quote`, {
+        to: input.to,
+        value: input.value,
+        data: input.data,
+        ...binding,
+      });
+      if (!res.ok || isApiError(res.data)) throw new Error(apiErrorMessage(res.data, "Failed to get a fee quote"));
+      const raw = res.data as EvmExecuteQuoteView;
+      if (!raw.chain || raw.chain.namespace !== "eip155" || raw.chain.reference !== input.chainReference) {
+        throw new Error("Fee quote chain does not match the selected EVM chain — nothing was signed");
+      }
+      if (!/^0x[0-9a-fA-F]{40}$/.test(raw.smartAccountAddress ?? "")) {
+        throw new Error("Fee quote is missing the smart-account address");
+      }
+      if (!/^\d+$/.test(raw.nonce ?? "")) throw new Error("Fee quote is missing the account nonce");
+      const { chain: _chain, ...feeRaw } = raw;
+      const normalized = normalizeFeeQuote(feeRaw);
+      return { raw, normalized };
+    };
+
+    const attempt = async (quote: { raw: EvmExecuteQuoteView; normalized: NormalizedFeeQuote }): Promise<EvmExecuteResult> => {
+      const deadline = Math.floor(quote.normalized.chainTime) + 300;
+      const payload = buildExecuteV4Payload({
+        chainId: BigInt(input.chainReference),
+        account: quote.raw.smartAccountAddress,
+        nonce: BigInt(quote.raw.nonce),
+        target: input.to,
+        value: BigInt(input.value),
+        dataHash: keccak256(fromHex(input.data)),
+        deadline,
+        feePolicyVersion: quote.normalized.feePolicyVersion,
+        maxTotalFee: BigInt(quote.normalized.maxTotalFee),
+      });
+      const a = await this.signer().sign(payload, {});
+      const r = a.signature.slice(0, 32);
+      const s = a.signature.slice(32);
+      const res = await this.api.post<EvmExecuteResult>(base, {
+        to: input.to,
+        value: input.value,
+        data: input.data,
+        deadline,
+        feePolicyVersion: quote.normalized.feePolicyVersion,
+        maxTotalFeeWei: quote.normalized.maxTotalFee,
+        quotedNetworkFeeWei: quote.normalized.networkFee,
+        assertion: {
+          id: a.credentialId,
+          r: "0x" + toHex(r),
+          s: "0x" + toHex(s),
+          authenticatorData: "0x" + toHex(a.authenticatorData),
+          clientDataJSON: b64url(a.clientDataJSON),
+        },
+        ...binding,
+      });
+      if (!res.ok || isApiError(res.data)) throw new Error(apiErrorMessage(res.data, "EVM execute failed"));
+      const out = res.data as EvmExecuteResult;
+      if (!/^0x[0-9a-fA-F]{64}$/.test(out.txHash ?? "")) {
+        throw new Error("The relayer returned an invalid transaction hash");
+      }
+      return out;
+    };
+
+    const quote = await getQuote();
+    if (opts?.onQuote && !(await opts.onQuote(quote.normalized))) throw new FeeApprovalDeniedError();
+    try {
+      return await attempt(quote);
+    } catch (e) {
+      if (!(e instanceof Error)) throw e;
+      if (/newer nonce|stale nonce|re-quote|drift|moved/i.test(e.message)) {
+        const fresh = await getQuote();
+        if (opts?.onQuote && !(await opts.onQuote(fresh.normalized))) throw new FeeApprovalDeniedError();
+        return attempt(fresh);
+      }
+      throw e;
+    }
   }
 
   /**

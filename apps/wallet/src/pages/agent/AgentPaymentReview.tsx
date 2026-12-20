@@ -103,6 +103,10 @@ export function AgentPaymentReview({
   const [action, setAction] = useState<Action>(null);
   const [signingPhase, setSigningPhase] = useState<SigningPhase>("idle");
   const [feeQuote, setFeeQuote] = useState<NormalizedFeeQuote | null>(null);
+  const [feeMeta, setFeeMeta] = useState<{ symbol: string; decimals: number }>({
+    symbol: "SOL",
+    decimals: SOLANA_DECIMALS,
+  });
   const [activePlan, setActivePlan] = useState<AgentPaymentSigningPlan | null>(null);
   const [receipt, setReceipt] = useState<AgentPaymentReceipt | null>(null);
   const [receiptFailure, setReceiptFailure] = useState<string | null>(null);
@@ -309,8 +313,14 @@ export function AgentPaymentReview({
     setActionError(null);
     try {
       if (prepared.mode === "smart_solana") {
+        setFeeMeta({ symbol: "SOL", decimals: SOLANA_DECIMALS });
         const result = await peridot.wallet.withdraw(
-          { amount: prepared.amount, asset: prepared.withdrawAsset, to: prepared.to },
+          {
+            amount: prepared.amount,
+            asset: prepared.withdrawAsset,
+            to: prepared.to,
+            ...(prepared.withdrawAsset === "SOL" ? {} : { depositAddress: prepared.to }),
+          },
           {
             onQuote: (quote) =>
               new Promise<boolean>((resolve) => {
@@ -327,6 +337,43 @@ export function AgentPaymentReview({
         setFeeQuote(null);
         setSigningPhase("submitting");
         await attachSubmission(view, { chain: "solana", txHash: result.signature });
+      } else if (prepared.mode === "smart_evm") {
+        const chainRow = meta.chains.find(
+          (c) => c.namespace === "eip155" && c.reference === prepared.chainReference,
+        );
+        setFeeMeta({
+          symbol: chainRow?.nativeSymbol ?? "native",
+          decimals: chainRow?.decimals ?? 18,
+        });
+        const result = await peridot.wallet.evmExecute(
+          {
+            chainReference: prepared.chainReference,
+            to: prepared.to,
+            value: prepared.value,
+            data: prepared.data,
+            agentPaymentIntentId: view.id,
+            agentPaymentVersion: view.version,
+          },
+          {
+            onQuote: (quote) =>
+              new Promise<boolean>((resolve) => {
+                if (!mountedRef.current) {
+                  resolve(false);
+                  return;
+                }
+                setSigningPhase("fee");
+                setFeeQuote(quote);
+                feeDecisionRef.current = resolve;
+              }),
+          },
+        );
+        setFeeQuote(null);
+        setSigningPhase("submitting");
+        await attachSubmission(view, {
+          chain: "evm",
+          chainReference: prepared.chainReference,
+          txHash: result.txHash,
+        });
       } else if (prepared.mode === "external_evm") {
         setSigningPhase("external");
         const txHash = await sendWithMetaMask({
@@ -791,7 +838,9 @@ export function AgentPaymentReview({
               />
               <p className="font-sans text-xs text-muted-foreground">
                 Approving freezes these exact terms. You&apos;ll then review the network fee and confirm the funding transfer with
-                your {support?.ok && support.mode !== "smart_solana" ? "wallet" : "passkey"} before anything is signed.
+                your{" "}
+                {support?.ok && (support.mode === "external_evm" || support.mode === "external_solana") ? "wallet" : "passkey"}{" "}
+                before anything is signed.
               </p>
               {support && !support.ok && (
                 <p role="alert" className="font-sans text-xs text-danger">
@@ -860,7 +909,7 @@ export function AgentPaymentReview({
               <AmountRow label="To deposit address (not the recipient)" value={shortAddress(planForSheet.depositAddress)} />
               <AmountRow label="Maximum provider fee" value={formatAssetAmount(planForSheet.maxFeeAmount, assets.fee)} />
             </Card>
-            <FeePanel quote={feeQuote} assetSymbol="SOL" decimals={SOLANA_DECIMALS} />
+            <FeePanel quote={feeQuote} assetSymbol={feeMeta.symbol} decimals={feeMeta.decimals} />
             <p className="font-sans text-xs text-muted-foreground">
               Confirmed with your passkey (WebAuthn). The transaction can&apos;t charge more than the authorized max fee shown above.
             </p>

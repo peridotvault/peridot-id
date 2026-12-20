@@ -787,9 +787,97 @@ describe("source classification and signing preparation", () => {
     assert.equal(missing.ok, false);
     assert.equal(missing.code, "missing_signer");
 
-    const unsupported = signingSupport(evmView, [accounts[0]], [], presence);
-    assert.equal(unsupported.ok, false);
-    assert.equal(unsupported.code, "unsupported_native_evm");
+    // EVM smart-account ERC-20 funding: exact bound plan → transfer(deposit, amount).
+    const smartEvm = prepareSigning(evmView, evmPlan, [accounts[0]], [], { ...presence, nowMs: NOW });
+    assert.equal(smartEvm.ok, true);
+    assert.equal(smartEvm.mode, "smart_evm");
+    assert.equal(smartEvm.chainReference, "56");
+    assert.equal(smartEvm.to, "0x55d398326f99059ff775485246999027b3197955");
+    assert.equal(smartEvm.value, "0");
+    assert.equal(smartEvm.data.startsWith("0xa9059cbb"), true);
+    assert.equal(smartEvm.data.length, 10 + 64 * 2);
+    assert.equal(smartEvm.data.slice(10 + 24, 10 + 64).toLowerCase(), DEPOSIT.slice(2).toLowerCase());
+    assert.equal(BigInt("0x" + smartEvm.data.slice(10 + 64)).toString(), evmPlan.sourceAmount);
+  });
+
+  it("prepares EVM smart-account native funding and rejects wrong chain or invalid token", () => {
+    const nativeAsset = "eip155:56/slip44:60";
+    const view = makeView({
+      source: { ref: "acct_smart_evm", chain: "eip155:56", asset: nativeAsset, address: SOURCE },
+      quote: { sourceAsset: nativeAsset, feeAsset: nativeAsset },
+      version: 2,
+    });
+    view.fundingPlan = null;
+    const approved = { ...view, status: "approved" };
+    const plan = makePlan(approved, { sourceAsset: nativeAsset, feeAsset: nativeAsset });
+    const prepared = prepareSigning(approved, plan, [accounts[0]], [], { ...presence, nowMs: NOW });
+    assert.equal(prepared.ok, true);
+    assert.equal(prepared.mode, "smart_evm");
+    assert.equal(prepared.to, DEPOSIT);
+    assert.equal(prepared.value, approved.quote.sourceAmount);
+    assert.equal(prepared.data, "0x");
+
+    const wrongChain = {
+      ...approved,
+      source: { ...approved.source, chain: "eip155:8453" },
+      quote: { ...approved.quote, sourceChain: "eip155:8453" },
+    };
+    assert.equal(signingSupport(wrongChain, [accounts[0]], [], presence).ok, false);
+    const badToken = makeView({
+      source: { ref: "acct_smart_evm", chain: "eip155:56", asset: "eip155:56/erc20:not-an-address", address: SOURCE },
+    });
+    const bad = signingSupport(badToken, [accounts[0]], [], presence);
+    assert.equal(bad.ok, false);
+    assert.equal(bad.code, "invalid_asset");
+  });
+
+  it("prepares Solana smart-account SPL funding with the mint and deposit address", () => {
+    const mint = "USDCmint11111111111111111111111111111111";
+    const asset = `solana:mainnet-beta/spl:${mint}`;
+    const deposit = "11111111111111111111111111111112";
+    const solView = makeView({
+      source: { ref: "acct_smart_sol", chain: "solana:mainnet-beta", asset, address: "11111111111111111111111111111111" },
+      destination: { chain: "solana:mainnet-beta", asset, recipient: SOL_RECIPIENT },
+      quote: {
+        sourceChain: "solana:mainnet-beta",
+        sourceAsset: asset,
+        destinationChain: "solana:mainnet-beta",
+        destinationAsset: asset,
+        feeAsset: asset,
+        depositAddress: deposit,
+      },
+      depositAddress: deposit,
+      version: 2,
+    });
+    solView.fundingPlan = null;
+    const approved = { ...solView, status: "approved" };
+    const plan = makePlan(approved, {
+      depositAddress: deposit,
+      sourceChain: "solana:mainnet-beta",
+      sourceAsset: asset,
+      destinationChain: "solana:mainnet-beta",
+      destinationAsset: asset,
+      feeAsset: asset,
+      recipient: SOL_RECIPIENT,
+    });
+    const prepared = prepareSigning(approved, plan, [accounts[2]], [], { ...presence, nowMs: NOW });
+    assert.equal(prepared.ok, true);
+    assert.equal(prepared.mode, "smart_solana");
+    assert.equal(prepared.withdrawAsset, mint);
+    assert.equal(prepared.to, deposit);
+    assert.equal(prepared.amount, approved.quote.sourceAmount);
+
+    const badMint = makeView({
+      source: { ref: "acct_smart_sol", chain: "solana:mainnet-beta", asset: "solana:mainnet-beta/spl:not-base58", address: "11111111111111111111111111111111" },
+    });
+    const bad = signingSupport(badMint, [accounts[2]], [], presence);
+    assert.equal(bad.ok, false);
+    assert.equal(bad.code, "invalid_asset");
+
+    const review = readFileSync(new URL("../src/pages/agent/AgentPaymentReview.tsx", import.meta.url), "utf8");
+    assert.match(review, /peridot\.wallet\.evmExecute/);
+    assert.match(review, /depositAddress: prepared\.to/);
+    assert.match(review, /agentPaymentIntentId: view\.id/);
   });
 });
 

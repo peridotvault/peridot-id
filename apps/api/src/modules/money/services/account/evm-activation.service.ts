@@ -16,11 +16,13 @@ import {
   OnModuleInit,
   Optional,
   ServiceUnavailableException,
+  UnprocessableEntityException,
 } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import type { ChainAccountStatus } from "@prisma/client";
 import { createHash, randomUUID } from "node:crypto";
-import { EvmAdapter, EvmRpc, buildViewCalldata, fromAscii, keccak256, toHex } from "@peridotvault/pid-evm";
+import type { AgentPaymentFundingPlan } from "@peridotvault/pid-types";
+import { EvmAdapter, EvmRpc, buildErc20Transfer, buildViewCalldata, fromAscii, keccak256, toHex } from "@peridotvault/pid-evm";
 import { ChainRegistryService, type RegistryChain } from "../../../../integrations/chain/chain-registry.service";
 import { classifyActivation, requireActiveAuthority } from "../../../../shared/activation";
 import { ACCOUNT_TYPE_SMART, EIP155_NAMESPACE } from "../../../../shared/chains";
@@ -29,6 +31,7 @@ import {
   protocolFeeOf,
   exceedsDriftBound,
   MAX_TTL_SECS,
+  QUOTE_TTL_SECS,
 } from "../../../../shared/solana-relay";
 import { coseToCompressedSecp256r1, coseToRawXy } from "../../../../shared/cose";
 import { PID_EVM_POLL_MS } from "../../../../shared/app-config";
@@ -117,6 +120,47 @@ export interface EvmFirstActionResult {
   firstActionId: string;
   mode: "evm-sequenced";
 }
+
+/** Conservative execute gas rows for fee quoting (V4 execute + native/ERC-20 leg). */
+export const EXECUTE_GAS_ESTIMATE_NATIVE = 150_000n;
+export const EXECUTE_GAS_ESTIMATE_TOKEN = 250_000n;
+export function executeGasEstimateFor(data: string): bigint {
+  return data === "0x" || data === "0x0" ? EXECUTE_GAS_ESTIMATE_NATIVE : EXECUTE_GAS_ESTIMATE_TOKEN;
+}
+
+export interface EvmExecuteQuoteView {
+  networkFee: string;
+  platformFee: string;
+  serviceFee: string;
+  feePolicyVersion: number;
+  totalFee: string;
+  maxTotalFee: string;
+  chainTime: number;
+  protocolFeeBps: number;
+  quoteId: string;
+  quotedAt: string;
+  expiresAt: string;
+  suggestedMaxTotalFee: string;
+  chainMinBaseUnits: string;
+  networkFeeWei: string;
+  serviceFeeWei: string;
+  totalFeeWei: string;
+  maxTotalFeeWei: string;
+  nonce: string;
+  smartAccountAddress: string;
+  chainId: string;
+  chain: { namespace: "eip155"; reference: string };
+}
+
+export interface EvmExecuteResult {
+  txHash: string;
+  status: "confirmed" | "pending";
+  networkFeeWei: string;
+  protocolFeeWei: string;
+}
+
+const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
+const EVM_NATIVE_TICKERS = new Set(["native", "gas", "eth", "bnb", "matic", "pol", "avax"]);
 /**
  * WS1 §5 (interim, decided in spec): per-chain `deployAndInit` gas table.
  * Every row is 350k today ("measured ~250k + V3 assertion calldata" headroom
@@ -802,6 +846,255 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Post-activation owner execute fee quote (agent-payment funding). Fee uses
+   * conservative per-call gas rows (a zero-signature simulation cannot pass
+   * executeV4's passkey check); submit re-attests the real gas estimate and
+   * enforces the same drift + maxTotalFee bounds as every sponsored path.
+   */
+  async quoteExecute(
+    user: { pid: string },
+    chainReference: string,
+    dto: { to: string; value: string; data: string; agentPaymentIntentId?: string; agentPaymentVersion?: number },
+  ): Promise<EvmExecuteQuoteView> {
+    const chain = await this.chainOrThrow(chainReference);
+    const row = await this.ownedRow(user.pid, chain);
+    this.validateExecuteCall(dto);
+    await this.requireActiveExecuteAccount(user.pid, chainReference, row.address);
+    await this.requireEvmRelayer(chainReference);
+    await this.assertAgentPaymentBinding(user.pid, chainReference, row.address, dto);
+
+    const rpc = await this.rpcFor(chainReference);
+    const version = 2;
+    const gasPrice = await rpc.gasPrice().catch(() => 1_000_000_000n);
+    const networkFee = executeGasEstimateFor(dto.data) * gasPrice;
+    const { serviceFee, chainMin, bps } = await this.serviceFeeFor(networkFee, version, chainReference);
+    const totalFee = networkFee + serviceFee;
+    const chainTime = await rpc.blockTimestamp().catch(() => Math.floor(Date.now() / 1000));
+    const nonce = await this.accountNonce(rpc, row.address).catch(() => 0n);
+    const quotedAt = new Date(chainTime * 1000);
+    const expiresAt = new Date(quotedAt.getTime() + QUOTE_TTL_SECS * 1000);
+    return {
+      networkFee: networkFee.toString(),
+      platformFee: serviceFee.toString(),
+      serviceFee: serviceFee.toString(),
+      feePolicyVersion: version,
+      totalFee: totalFee.toString(),
+      maxTotalFee: totalFee.toString(),
+      chainTime,
+      protocolFeeBps: bps,
+      quoteId: `q_evm_${chainTime}_${networkFee.toString(36)}`,
+      quotedAt: quotedAt.toISOString(),
+      expiresAt: expiresAt.toISOString(),
+      suggestedMaxTotalFee: totalFee.toString(),
+      chainMinBaseUnits: chainMin.toString(),
+      networkFeeWei: networkFee.toString(),
+      serviceFeeWei: serviceFee.toString(),
+      totalFeeWei: totalFee.toString(),
+      maxTotalFeeWei: totalFee.toString(),
+      nonce: nonce.toString(),
+      smartAccountAddress: row.address,
+      chainId: chain.reference,
+      chain: { namespace: "eip155", reference: chain.reference },
+    };
+  }
+
+  /**
+   * Post-activation owner execute submit. Requires an ACTIVE account, an
+   * inline-passkey V4 assertion, relayer capability, deadline/TTL, drift and
+   * maxTotalFee bounds. When bound to an agent payment, the server proves the
+   * exact (chain, asset, amount, depositAddress) transfer matches the approved
+   * funding plan before relaying.
+   */
+  async execute(
+    user: { pid: string },
+    chainReference: string,
+    dto: {
+      to: string;
+      value: string;
+      data: string;
+      deadline: number;
+      feePolicyVersion: number;
+      maxTotalFeeWei: string;
+      quotedNetworkFeeWei: string;
+      assertion: { id: string; r: string; s: string; authenticatorData: string; clientDataJSON: string };
+      agentPaymentIntentId?: string;
+      agentPaymentVersion?: number;
+      firstActionId?: string;
+    },
+  ): Promise<EvmExecuteResult> {
+    const chain = await this.chainOrThrow(chainReference);
+    const row = await this.ownedRow(user.pid, chain);
+    this.validateExecuteCall(dto);
+    await this.requireActiveExecuteAccount(user.pid, chainReference, row.address);
+    await this.requireEvmRelayer(chainReference);
+    await this.assertAgentPaymentBinding(user.pid, chainReference, row.address, dto);
+    const out = await this.relayExecute(user, chainReference, row.address, dto, dto.firstActionId ?? randomUUID());
+    return {
+      txHash: out.hash,
+      status: "confirmed",
+      networkFeeWei: out.networkFee.toString(),
+      protocolFeeWei: out.protocolFee.toString(),
+    };
+  }
+
+  private validateExecuteCall(dto: { to: string; value: string; data: string }): void {
+    if (!EVM_ADDRESS_RE.test(dto.to)) throw new BadRequestException("Invalid execute target");
+    if (!/^\d+$/.test(dto.value)) throw new BadRequestException("Invalid execute value");
+    if (!/^0x[0-9a-fA-F]*$/.test(dto.data)) throw new BadRequestException("Invalid execute calldata");
+    const clean = dto.data.startsWith("0x") ? dto.data.slice(2) : dto.data;
+    if (clean.length % 2 !== 0) throw new BadRequestException("Invalid execute calldata");
+    if (clean.length / 2 > 10_240) throw new BadRequestException("Execute calldata exceeds 10_240 bytes");
+  }
+
+  private async requireActiveExecuteAccount(pid: string, chainReference: string, address: string): Promise<void> {
+    const rpc = await this.rpcFor(chainReference);
+    const deployed = await rpc
+      .getCode(address)
+      .then((code) => code !== "0x" && code.length > 2)
+      .catch(() => false);
+    const active = deployed && (await this.deploymentMatches(rpc, address, pid, chainReference).catch(() => false));
+    if (!active) {
+      throw new UnprocessableEntityException({
+        code: "capability_error",
+        reason: "account_not_active",
+        message:
+          "Activate your PeridotID EVM smart account on this chain before funding — nothing was signed or sent.",
+      });
+    }
+  }
+
+  private async requireEvmRelayer(chainReference: string): Promise<string> {
+    const secret = await this.chains.relayerSecretFor(chainReference);
+    if (!secret || !/^0x[0-9a-fA-F]{64}$/.test(secret)) {
+      throw new ServiceUnavailableException({
+        code: "capability_error",
+        reason: "relayer_unavailable",
+        message: "EVM funding is not configured for this chain (no relayer) — nothing was signed or sent.",
+      });
+    }
+    return secret;
+  }
+
+  /** Exact bound transfer call derived from an approved funding plan. */
+  private expectedAgentPaymentCall(
+    plan: AgentPaymentFundingPlan,
+    chainReference: string,
+  ): { to: string; value: string; data: string } {
+    const prefix = `eip155:${chainReference}/`;
+    if (plan.sourceChain !== `eip155:${chainReference}` || !plan.sourceAsset.startsWith(prefix)) {
+      throw new UnprocessableEntityException("Payment source chain does not match this chain");
+    }
+    if (!/^\d+$/.test(plan.sourceAmount) || BigInt(plan.sourceAmount) <= 0n) {
+      throw new UnprocessableEntityException("Payment source amount is invalid");
+    }
+    if (!EVM_ADDRESS_RE.test(plan.depositAddress)) {
+      throw new UnprocessableEntityException("Payment deposit address is invalid");
+    }
+    if (plan.recipient && EVM_ADDRESS_RE.test(plan.recipient) && plan.recipient.toLowerCase() === plan.depositAddress.toLowerCase()) {
+      throw new UnprocessableEntityException("Payment deposit address must differ from the recipient");
+    }
+    const part = plan.sourceAsset.slice(prefix.length);
+    const lower = part.toLowerCase();
+    const native = lower.startsWith("slip44:") || EVM_NATIVE_TICKERS.has(lower);
+    if (native) {
+      return { to: plan.depositAddress.toLowerCase(), value: plan.sourceAmount, data: "0x" };
+    }
+    let contract = part;
+    if (lower.startsWith("erc20:")) contract = part.slice(6);
+    else if (lower.startsWith("token:")) contract = part.slice(6);
+    if (!EVM_ADDRESS_RE.test(contract)) {
+      throw new UnprocessableEntityException("Payment source asset is invalid");
+    }
+    const data = "0x" + toHex(buildErc20Transfer(plan.depositAddress, BigInt(plan.sourceAmount)));
+    return { to: contract.toLowerCase(), value: "0", data: data.toLowerCase() };
+  }
+
+  /**
+   * Server-side proof that the execute call is exactly the approved agent
+   * payment plan: owned intent, approved + unexpired, version match, smart
+   * account source, chain/asset/amount/deposit address and fee cap digest.
+   */
+  private async assertAgentPaymentBinding(
+    pid: string,
+    chainReference: string,
+    accountAddress: string,
+    dto: { to: string; value: string; data: string; agentPaymentIntentId?: string; agentPaymentVersion?: number },
+  ): Promise<void> {
+    if (!dto.agentPaymentIntentId) return;
+    if (!Number.isInteger(dto.agentPaymentVersion) || (dto.agentPaymentVersion as number) < 1) {
+      throw new UnprocessableEntityException("Payment version is required for bound funding");
+    }
+    const intent = await this.prisma.agentPaymentIntent.findFirst({
+      where: { id: dto.agentPaymentIntentId, pid },
+    });
+    if (!intent) throw new NotFoundException("Payment request not found");
+    if (intent.status !== "approved") {
+      throw new ConflictException({
+        code: "conflict",
+        reason: `status_${intent.status}`,
+        message: "Payment is not approved for signing",
+      });
+    }
+    if (intent.version !== dto.agentPaymentVersion) {
+      throw new ConflictException({
+        code: "conflict",
+        reason: "stale_version",
+        message: "Payment version is stale — refresh and review again",
+      });
+    }
+    if (!intent.fundingPlan || !intent.approvalDigest) {
+      throw new ConflictException({
+        code: "conflict",
+        reason: "missing_funding_plan",
+        message: "Payment has no bound funding plan",
+      });
+    }
+    const plan = intent.fundingPlan as unknown as AgentPaymentFundingPlan;
+    if (plan.intentId !== intent.id || plan.digest !== intent.approvalDigest) {
+      throw new ConflictException({
+        code: "conflict",
+        reason: "digest_mismatch",
+        message: "Payment funding plan is not bound to its approval",
+      });
+    }
+    const now = Date.now();
+    if (
+      intent.expiresAt.getTime() <= now ||
+      (intent.executionExpiresAt && intent.executionExpiresAt.getTime() <= now)
+    ) {
+      throw new ConflictException({ code: "conflict", reason: "expired", message: "Payment request has expired" });
+    }
+    if (plan.sourceChain !== `eip155:${chainReference}`) {
+      throw new UnprocessableEntityException("Payment source chain does not match this chain");
+    }
+    if (intent.sourceAddress.toLowerCase() !== accountAddress.toLowerCase()) {
+      throw new UnprocessableEntityException("Payment source does not match this smart account");
+    }
+    const sourceRow = await this.prisma.chainAccount.findFirst({
+      where: { id: intent.sourceAccountId, pid, accountType: ACCOUNT_TYPE },
+    });
+    if (!sourceRow || sourceRow.address.toLowerCase() !== accountAddress.toLowerCase()) {
+      throw new UnprocessableEntityException("Payment source does not match this smart account");
+    }
+    const expected = this.expectedAgentPaymentCall(plan, chainReference);
+    let valueOk = false;
+    try {
+      valueOk = BigInt(dto.value) === BigInt(expected.value);
+    } catch {
+      valueOk = false;
+    }
+    if (
+      dto.to.toLowerCase() !== expected.to ||
+      !valueOk ||
+      dto.data.toLowerCase() !== expected.data
+    ) {
+      throw new UnprocessableEntityException(
+        "Funding operation does not match the approved payment plan — nothing was signed or sent.",
+      );
+    }
+  }
+
+  /**
    * Execute leg of a lazy first-action: relay ONE user-signed `execute`
    * through the account. The caller guarantees the account is ACTIVE (freshly
    * deployed above or pre-existing). Reentrancy-safe (nonReentrant on-chain),
@@ -868,16 +1161,25 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
       );
     }
 
+    // V4 B6: the user-approved bound is required on every execute submit.
+    if (dto.maxTotalFeeWei == null) {
+      return this.reject(user.pid, feeChain, "policy-unknown", new BadRequestException("maxTotalFeeWei is required — re-quote and try again"), "execute");
+    }
+    if (!/^\d+$/.test(dto.maxTotalFeeWei)) {
+      return this.reject(user.pid, feeChain, "policy-unknown", new BadRequestException("maxTotalFeeWei must be wei (positive integer)"), "execute");
+    }
+    const maxTotalFee = BigInt(dto.maxTotalFeeWei);
     // Attest the execute network fee at submit: exact node estimate (not the
-    // deploy table — execute cost varies per call). Calldata length is fee
-    // invariant (fixed ABI widths), so estimating with a zero-fee draft is exact.
+    // deploy table — execute cost varies per call). The draft uses the SIGNED
+    // maxTotalFee so executeV4's passkey verification succeeds during
+    // estimation; networkFee is not part of the signed payload.
     const authData = fromHexDto(dto.assertion.authenticatorData);
     const clientData = Buffer.from(dto.assertion.clientDataJSON, "base64url");
     const r = fromHexDto(dto.assertion.r);
     const s = fromHexDto(dto.assertion.s);
     const draftData = adapter.buildExecuteDataV4({
       to: dto.to, value, data, deadline: dto.deadline, feePolicyVersion: version,
-      maxTotalFee: 0n, networkFee: 0n, authenticatorData: authData, clientDataJSON: clientData, r, s,
+      maxTotalFee, networkFee: 0n, authenticatorData: authData, clientDataJSON: clientData, r, s,
     });
     const gasPrice = await rpc.gasPrice().catch(() => 1_000_000_000n);
     const estGas = await this.estimateTxGas(chainReference, accountAddress, draftData);
@@ -894,11 +1196,6 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
     }
     const { serviceFee: protocolFee } = await this.serviceFeeFor(networkFee, version, chainReference);
     const totalFee = networkFee + protocolFee;
-    // V4 B6: the user-approved bound is required on every execute submit.
-    if (dto.maxTotalFeeWei == null) {
-      return this.reject(user.pid, feeChain, "policy-unknown", new BadRequestException("maxTotalFeeWei is required — re-quote and try again"), "execute");
-    }
-    const maxTotalFee = BigInt(dto.maxTotalFeeWei);
     if (totalFee > maxTotalFee) {
       await this.security.log(user.pid, RelayerH1Events.driftRejected, {
         chain: feeChain,

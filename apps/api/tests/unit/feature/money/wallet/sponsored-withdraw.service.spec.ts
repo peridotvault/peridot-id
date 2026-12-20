@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ServiceUnavailableException } from "@nestjs/common";
+import { BadRequestException, ConflictException, ServiceUnavailableException, UnprocessableEntityException } from "@nestjs/common";
 import { SponsoredWithdrawService } from "../../../../../src/modules/money/services/wallet/sponsored-withdraw.service";
 import { SOLANA_DEVNET_REFERENCE, SOLANA_TESTNET_REFERENCE } from "../../../../../src/shared/chains";
 import { mockSecurity, mockIdempotency, mockBreaker, solanaRelayerConfig, minimalChainsStub, COSE_HEX } from "../../../../fixtures/factories";
@@ -36,6 +36,10 @@ const adapterMock = {
     return s === RELAYER ? relayerBalance : 100_000_000;
   }),
   hasAccount: jest.fn(async () => true),
+  resolveTokenDepositTarget: jest.fn(async () => ({
+    tokenAccount: new MockPublicKey("AtAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaAAA"),
+    kind: "wallet_ata" as const,
+  })),
   tokenAta: jest.fn(async () => new MockPublicKey("AtAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaAAA")),
   getTokenBalancesOf: jest.fn(async () => [
     { mint: "USDCmint11111111111111111111111111111111", amount: "10000000", decimals: 6, account: "AtAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaAAA" },
@@ -125,6 +129,10 @@ beforeEach(() => {
   adapterMock.sponsoredWithdrawSolV4.mockResolvedValue("sig-sponsor-sol");
   adapterMock.sponsoredWithdrawTokenV4.mockResolvedValue("sig-sponsor-token");
   adapterMock.sponsoredExecuteV4.mockResolvedValue("sig-execute");
+  adapterMock.resolveTokenDepositTarget.mockResolvedValue({
+    tokenAccount: new MockPublicKey("AtAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaAAA"),
+    kind: "wallet_ata" as const,
+  });
 });
 
 describe("SponsoredWithdrawService", () => {
@@ -301,6 +309,69 @@ describe("SponsoredWithdrawService", () => {
     const res = await service.withdraw(IDENTITY_ID, { ...base, asset: "USDCmint11111111111111111111111111111111" });
     expect(res.signature).toBe("sig-sponsor-token");
     expect(adapterMock.sponsoredWithdrawTokenV4).toHaveBeenCalledTimes(1);
+  });
+
+  it("binds a provider depositAddress to the resolved SPL token account (exact target)", async () => {
+    const { service } = setup();
+    const resolvedAta = "AtAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaAAA";
+    const res = await service.withdraw(IDENTITY_ID, {
+      ...base,
+      asset: "USDCmint11111111111111111111111111111111",
+      to: resolvedAta,
+      depositAddress: DEST,
+    });
+    expect(res.signature).toBe("sig-sponsor-token");
+    expect(adapterMock.resolveTokenDepositTarget).toHaveBeenCalledTimes(1);
+    expect(adapterMock.sponsoredWithdrawTokenV4).toHaveBeenCalledTimes(1);
+    const args = adapterMock.sponsoredWithdrawTokenV4.mock.calls[0];
+    expect((args[3] as { toBase58(): string }).toBase58()).toBe(resolvedAta);
+  });
+
+  it("rejects a depositAddress whose resolved token account differs from the signed destination", async () => {
+    const { service } = setup();
+    adapterMock.resolveTokenDepositTarget.mockResolvedValueOnce({
+      tokenAccount: new MockPublicKey("AtBbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbB"),
+      kind: "wallet_ata" as const,
+    });
+    await expect(
+      service.withdraw(IDENTITY_ID, {
+        ...base,
+        asset: "USDCmint11111111111111111111111111111111",
+        to: "AtAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaAAA",
+        depositAddress: DEST,
+      }),
+    ).rejects.toThrow(BadRequestException);
+    expect(adapterMock.sponsoredWithdrawTokenV4).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when the provider deposit target cannot be resolved safely", async () => {
+    const { service } = setup();
+    adapterMock.resolveTokenDepositTarget.mockRejectedValueOnce(
+      Object.assign(new Error("The provider deposit address has no verified token account for this mint — nothing was signed or sent."), {
+        code: "deposit_target_unresolved",
+      }),
+    );
+    const err = await service
+      .withdraw(IDENTITY_ID, {
+        ...base,
+        asset: "USDCmint11111111111111111111111111111111",
+        to: "AtAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaAAA",
+        depositAddress: DEST,
+      })
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(UnprocessableEntityException);
+    expect((err as UnprocessableEntityException).getResponse()).toMatchObject({ code: "DepositTargetUnresolved" });
+    expect(adapterMock.sponsoredWithdrawTokenV4).not.toHaveBeenCalled();
+  });
+
+  it("requires SOL depositAddress equality when supplied", async () => {
+    const { service } = setup();
+    await expect(
+      service.withdraw(IDENTITY_ID, { ...base, to: DEST, depositAddress: "DeSt2222222222222222222222222222222222222" }),
+    ).rejects.toThrow(BadRequestException);
+    expect(adapterMock.sponsoredWithdrawSolV4).not.toHaveBeenCalled();
+    const ok = await service.withdraw(IDENTITY_ID, { ...base, to: DEST, depositAddress: DEST });
+    expect(ok.signature).toBe("sig-sponsor-sol");
   });
 
   it("rejects drift beyond 120% of the quoted network fee without broadcasting", async () => {

@@ -56,6 +56,15 @@ export class SponsoredWithdrawDto {
   @Matches(SOLANA_PUBKEY_RE, { message: "Destination is invalid" })
   to!: string;
 
+  /**
+   * Provider deposit address for agent-payment funding. When present the
+   * server resolves it to the exact SPL token account (or requires equality
+   * for SOL) and rejects a destination that does not match.
+   */
+  @IsOptional()
+  @Matches(SOLANA_PUBKEY_RE, { message: "Deposit address is invalid" })
+  depositAddress?: string;
+
   @Matches(/^\d+$/, { message: "Amount must be lamports (positive integer)" })
   amount!: string;
 
