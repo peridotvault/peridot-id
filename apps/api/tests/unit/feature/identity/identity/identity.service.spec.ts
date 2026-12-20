@@ -13,6 +13,8 @@ function prismaMock() {
       create: jest.fn(async () => ({})),
     },
   };
+  mocks.$transaction = jest.fn(async (fn: (tx: unknown) => unknown) => fn(mocks));
+  mocks.$executeRaw = jest.fn(async () => 1);
   return mocks as any;
 }
 
@@ -70,7 +72,7 @@ describe("IdentityService", () => {
     const wallets = new Map([
       ["pid_01HASH", { id: "wallet-1", chain: "solana", address: "addr-1", status: "active" }],
     ]);
-    const prisma = {
+    const prisma: Record<string, any> = {
       identityCredential: {
         findFirst: jest.fn(async ({ where }: { where: { id: string; pid: string } }) =>
           [...creds.values()].find((c) => c.id === where.id && c.pid === where.pid) ?? null,
@@ -87,6 +89,8 @@ describe("IdentityService", () => {
         findUnique: jest.fn(async ({ where }: { where: { pid: string } }) => wallets.get(where.pid) ?? null),
         create: jest.fn(async () => ({})),
       },
+      $transaction: jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
+      $executeRaw: jest.fn(async () => 1),
     };
     const service = new IdentityService(prisma as never);
 

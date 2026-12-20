@@ -46,6 +46,7 @@ export function verifyThrottleToken(token: string, secret: string | undefined): 
   if (!token || !secret) return null;
   try {
     const payload = verify(token, secret, {
+      algorithms: ["HS256"],
       issuer: JWT_ISSUER,
       audience: [...JWT_ACCESS_AUDIENCES],
     }) as { sub?: unknown; type?: unknown } | string;
@@ -93,3 +94,25 @@ export function userThrottleTracker(req: Record<string, unknown>): string {
 
 /** Per-user bucket: 1500/min for verified sessions, skipped for anonymous. */
 export const USER_THROTTLER = { name: "user", ttl: 60000, limit: 1500 } as const;
+
+/**
+ * M2: dedicated non-skippable auth abuse tier. `skipIfAuthed` skips the
+ * `default` bucket on a valid session/app token, so an unrelated authenticated
+ * caller could otherwise dodge the per-route auth/OTP limits. This tier is
+ * never skipped by authentication and is keyed by IP (classes opt in via
+ * `AUTH_THROTTLE_METADATA`; per-route limits override `auth` alongside
+ * `default`).
+ */
+export const AUTH_THROTTLE_METADATA = "pid:auth-throttle";
+export const AUTH_THROTTLER = { name: "auth", ttl: 60000, limit: 300 } as const;
+
+/** Skip the auth tier on every controller that did not opt in. */
+export function skipUnlessAuthThrottle(context: ExecutionContext): boolean {
+  return Reflect.getMetadata(AUTH_THROTTLE_METADATA, context.getClass()) !== true;
+}
+
+/** IP-keyed tracker: independent of any authenticated session/token. */
+export function authThrottleTracker(req: Record<string, unknown>): string {
+  const ip = (req as { ip?: unknown }).ip;
+  return `auth:ip:${typeof ip === "string" && ip ? ip : "unknown"}`;
+}

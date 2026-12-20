@@ -30,6 +30,13 @@ function setup() {
     pidVerificationAudit: {
       create: jest.fn(async ({ data }: any) => { audits.push(data); return data; }),
     },
+    ssoGrant: { findMany: jest.fn(async () => [] as Array<{ origin: string }>) },
+    session: {
+      findMany: jest.fn(async () => [] as Array<{ device: { pid: string } }>),
+      updateMany: jest.fn(async () => ({ count: 0 })),
+    },
+    $transaction: jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
+    $executeRaw: jest.fn(async () => 1),
   };
   const config: any = { get: (k: string, d?: string) => d ?? "" };
   const logs: any[] = [];

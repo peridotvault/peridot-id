@@ -8,6 +8,7 @@ import { CLAIM_COOKIE } from "../../../../shared/cookies";
 import { AuthenticatedUser, CurrentUser } from "../../../../shared/current-user.decorator";
 import { AdminGuard } from "../../../../shared/admin.guard";
 import { JwtAuthGuard } from "../../../../shared/jwt-auth.guard";
+import { CsrfOriginGuard } from "../../../../shared/csrf-origin.guard";
 import { UserTokenGuard } from "../../../../shared/user-token.guard";
 import { ClaimPidDto, CreateReportDto, DecideReportDto } from "../../schemas/pids/dto/pids.dto";
 import { PidsService } from "../../services/pids/pids.service";
@@ -25,6 +26,7 @@ export class PidsController {
   @Post("claim")
   @HttpCode(HttpStatus.CREATED)
   @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @UseGuards(CsrfOriginGuard)
   async claim(
     @Req() req: Request,
     @Res({ passthrough: true }) _res: Response,

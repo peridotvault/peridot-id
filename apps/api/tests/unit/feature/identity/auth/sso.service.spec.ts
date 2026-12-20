@@ -23,7 +23,7 @@ function setup(apps?: {
   const devices = new Map<string, Record<string, unknown>>();
   const sessions = new Map<string, Record<string, unknown>>();
   const grantKey = (pid: string, origin: string) => `${pid}|${origin}`;
-  const prisma = {
+  const prisma: Record<string, any> = {
     device: {
       create: jest.fn(async ({ data }: { data: Record<string, unknown> }) => {
         const row = { id: `dev_${devices.size + 1}`, authMethod: null, ...data };
@@ -50,15 +50,18 @@ function setup(apps?: {
         return sessions.get(where.id);
       }),
       updateMany: jest.fn(
-        async ({ where, data }: { where: { deviceId?: string; device?: { pid: string }; scope?: string; revokedAt?: null }; data: Record<string, unknown> }) => {
+        async ({ where, data }: { where: { id?: string; deviceId?: string; device?: { pid: string }; scope?: string | { in: string[] }; revokedAt?: null; expiresAt?: { gt: Date } }; data: Record<string, unknown> }) => {
           let count = 0;
-          for (const s of sessions.values()) {
+          for (const [id, s] of sessions.entries()) {
+            const matchesId = where.id ? id === where.id : true;
             const matchesDevice = where.deviceId ? s.deviceId === where.deviceId : true;
             const pid = (devices.get(s.deviceId as string) ?? {}).pid;
             const matchesPid = where.device ? pid === where.device.pid : true;
-            const matchesScope = where.scope ? s.scope === where.scope : true;
+            const matchesScope = typeof where.scope === "string" ? s.scope === where.scope
+              : where.scope && typeof where.scope === "object" ? where.scope.in.includes(s.scope as string) : true;
             const matchesRevoked = where.revokedAt === null ? s.revokedAt === null : true;
-            if (matchesDevice && matchesPid && matchesScope && matchesRevoked) {
+            const matchesExpiry = where.expiresAt ? (s.expiresAt as Date) > where.expiresAt.gt : true;
+            if (matchesId && matchesDevice && matchesPid && matchesScope && matchesRevoked && matchesExpiry) {
               Object.assign(s, data);
               count++;
             }
@@ -86,6 +89,11 @@ function setup(apps?: {
     },
     profile: { findUnique: jest.fn(async () => ({ displayName: "Peridot", avatarUrl: null })) },
     identityCredential: { findMany: jest.fn(async () => [{ provider: "google", email: "a@b.com" }]) },
+    pidApp: {
+      findUnique: jest.fn(async ({ where }: { where: { clientId: string } }) => ({ clientId: where.clientId, isActive: true })),
+    },
+    $transaction: jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
+    $executeRaw: jest.fn(async () => 1),
     ssoGrant: {
       upsert: jest.fn(
         async ({
@@ -207,7 +215,7 @@ describe("SsoService", () => {
 
   it("issues a single-use code and consumes it into an identity payload", async () => {
     const { service } = setup();
-    const code = await service.issue("pid_1", "https://live2dev.com/auth/callback");
+    const code = await service.issue("pid_1", "https://live2dev.com/auth/callback", { method: "google" });
     expect(code).toMatch(/^[A-Za-z0-9_-]{20,}$/);
 
     const identity = await service.consume(code, "https://live2dev.com/auth/callback");
@@ -217,6 +225,27 @@ describe("SsoService", () => {
     // RP backends need an app-scoped bearer for read APIs; TTL is seconds.
     expect(identity.accessToken).toBe("sso.jwt.token");
     expect(identity.expiresIn).toBeGreaterThan(0);
+  });
+
+  it("M3: exchange returns only the actual sign-in method credential, not every linked provider", async () => {
+    const { service } = setup();
+    const findMany = (service as unknown as { prisma: { identityCredential: { findMany: jest.Mock } } }).prisma.identityCredential.findMany;
+    findMany.mockReset();
+    findMany.mockImplementation(async ({ where }: { where: { provider: { in: string[] } } }) =>
+      where.provider.in.includes("google") ? [{ provider: "google", email: "a@b.com" }] : [],
+    );
+    const googleCode = await service.issue("pid_1", "https://live2dev.com/auth/callback", { method: "google" });
+    const googleIdentity = await service.consume(googleCode, "https://live2dev.com/auth/callback");
+    expect(findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ pid: "pid_1", provider: { in: ["google"] } }) }),
+    );
+    expect(googleIdentity.credentials).toEqual([{ provider: "google", email: "a@b.com" }]);
+
+    findMany.mockClear();
+    const passkeyCode = await service.issue("pid_1", "https://live2dev.com/auth/callback", { method: "passkey" });
+    const passkeyIdentity = await service.consume(passkeyCode, "https://live2dev.com/auth/callback");
+    expect(findMany).not.toHaveBeenCalled();
+    expect(passkeyIdentity.credentials).toEqual([]);
   });
 
   it("mints the exchange bearer with issuer + sso audience and a 24h TTL", async () => {

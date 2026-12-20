@@ -13,6 +13,8 @@ import { encryptSecret } from "../../../../shared/secret-crypto";
 import { proxyLogoUrl, WasabiStorageService, type UploadFile } from "../../../../shared/wasabi-storage";
 import { PrismaService } from "../../../../shared/db/prisma.service";
 import { SecurityEventService } from "../../../../shared/security/security-event.service";
+import { rpScope } from "../../../../shared/rp-scope";
+import { lockIdentityRow } from "../identity/identity.service";
 
 /**
  * Normalize a developer-supplied origin: strip trailing slashes, reject anything
@@ -189,19 +191,29 @@ export class PidAppsService {
       const available = await this.prisma.loginProvider.count({ where: { code: { in: methods }, isAvailable: true } });
       if (!methods.length || available !== methods.length) throw new BadRequestException("Select at least one available provider");
     }
-    const updated = await this.prisma.pidApp.update({
-      where: { id },
-      data: {
-        ...(safePatch.name !== undefined ? { name: safePatch.name } : {}),
-        ...(safePatch.logoUrl !== undefined ? { logoUrl: safePatch.logoUrl.trim() || null } : {}),
-        ...(safePatch.description !== undefined ? { description: safePatch.description.trim() || null } : {}),
-        ...(nextOrigins !== undefined ? { allowedOrigins: nextOrigins } : {}),
-        ...(safePatch.isActive !== undefined ? { isActive: safePatch.isActive } : {}),
-        ...(safePatch.loginMethods !== undefined ? { providerSettings: { deleteMany: {}, create: [...new Set(safePatch.loginMethods)].map(providerCode => ({ providerCode })) } } : {}),
-        ...(mustRevoke ? { isVerified: false } : {}),
-      },
-      omit: PidAppsService.PUBLIC_OMIT,
-      include: PROVIDER_INCLUDE,
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.pidApp.update({
+        where: { id },
+        data: {
+          ...(safePatch.name !== undefined ? { name: safePatch.name } : {}),
+          ...(safePatch.logoUrl !== undefined ? { logoUrl: safePatch.logoUrl.trim() || null } : {}),
+          ...(safePatch.description !== undefined ? { description: safePatch.description.trim() || null } : {}),
+          ...(nextOrigins !== undefined ? { allowedOrigins: nextOrigins } : {}),
+          ...(safePatch.isActive !== undefined ? { isActive: safePatch.isActive } : {}),
+          ...(safePatch.loginMethods !== undefined ? { providerSettings: { deleteMany: {}, create: [...new Set(safePatch.loginMethods)].map(providerCode => ({ providerCode })) } } : {}),
+          ...(mustRevoke ? { isVerified: false } : {}),
+        },
+        omit: PidAppsService.PUBLIC_OMIT,
+        include: PROVIDER_INCLUDE,
+      });
+      // M4: disabling an app ends its RP refresh/session authority immediately.
+      if (safePatch.isActive === false) {
+        await this.revokeAppRpSessions(tx, (app as { clientId: string }).clientId, [
+          ...(nextOrigins ?? (app.allowedOrigins as string[] | undefined) ?? []),
+          ...(app.allowedOrigins as string[] | undefined) ?? [],
+        ]);
+      }
+      return row;
     });
     if (mustRevoke) {
       await this.auditVerification({
@@ -215,6 +227,39 @@ export class PidAppsService {
       }).catch(() => null);
     }
     return withLoginMethods(updated);
+  }
+
+  /**
+   * M4: revoke every RP session family for the app's origins. Locks the owning
+   * identities (same lock as rotation) before sweeping so an in-flight refresh
+   * either committed its successor (swept here) or runs after and sees the app
+   * inactive. Also covers origins recorded in grants (an app may have changed
+   * its allowed origins since the session was minted).
+   */
+  private async revokeAppRpSessions(
+    tx: Prisma.TransactionClient,
+    clientId: string,
+    origins: string[],
+  ): Promise<void> {
+    const grants = await tx.ssoGrant.findMany({
+      where: { clientId },
+      select: { origin: true },
+    });
+    const scopes = [...new Set([...origins, ...grants.map((g) => g.origin)].map(rpScope))];
+    if (scopes.length === 0) return;
+    // Include revoked rows: an in-flight rotation under the identity lock has
+    // already marked its old row revoked and is about to insert the successor,
+    // so its PID must still be discovered and locked before the sweep.
+    const rows = await tx.session.findMany({
+      where: { scope: { in: scopes } },
+      select: { device: { select: { pid: true } } },
+    });
+    const pids = [...new Set(rows.map((r) => r.device.pid))].sort();
+    for (const pid of pids) await lockIdentityRow(tx, pid);
+    await tx.session.updateMany({
+      where: { scope: { in: scopes }, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
   }
 
   /** Active app by client_id (null when unknown/disabled) — used by the SSO checks. */

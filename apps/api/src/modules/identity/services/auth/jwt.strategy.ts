@@ -4,7 +4,7 @@ import { PassportStrategy } from "@nestjs/passport";
 import { Request } from "express";
 import { ExtractJwt, Strategy } from "passport-jwt";
 import { cookieExtractor } from "../../../../shared/jwt-auth.guard";
-import { JWT_ACCESS_AUDIENCES, JWT_ISSUER, resolveServiceUrls } from "../../../../shared/app-config";
+import { JWT_ACCESS_AUDIENCES, JWT_AUD_SSO, JWT_ISSUER, resolveServiceUrls } from "../../../../shared/app-config";
 import { AuthenticatedUser } from "../../../../shared/current-user.decorator";
 import { PrismaService } from "../../../../shared/db/prisma.service";
 import { AccessTokenPayload } from "./auth.service";
@@ -33,6 +33,7 @@ export class JwtStrategy extends PassportStrategy(Strategy, "jwt") {
       // so a refresh/app/sso token can never validate as a session token.
       issuer: JWT_ISSUER,
       audience: [...JWT_ACCESS_AUDIENCES],
+      algorithms: ["HS256"],
     });
   }
 
@@ -50,11 +51,22 @@ export class JwtStrategy extends PassportStrategy(Strategy, "jwt") {
       select: { status: true },
     });
     if (!identity || identity.status !== "active") throw new UnauthorizedException("Identity is not active");
+    // M4: app-bound tokens die with the app — a disabled app's bearer (machine
+    // or SSO read) stops validating immediately, not after its TTL.
+    if (payload.app) {
+      const app = await this.prisma.pidApp.findUnique({
+        where: { clientId: payload.app },
+        select: { isActive: true },
+      });
+      if (!app || !app.isActive) throw new UnauthorizedException("App is not active");
+    }
     return {
       pid: payload.sub,
       ...(payload.app ? { app: payload.app } : {}),
       ...(payload.scope ? { scope: payload.scope } : {}),
       ...(payload.method ? { method: payload.method } : {}),
+      // M3: SSO (pid-sso) read tokens are default least-privilege.
+      ...(payload.aud === JWT_AUD_SSO ? { sso: true } : {}),
     };
   }
 }

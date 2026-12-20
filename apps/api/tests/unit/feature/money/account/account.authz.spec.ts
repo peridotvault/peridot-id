@@ -36,6 +36,7 @@ describe("Account authorization & abuse cases (routes)", () => {
           return status ? { status } : null;
         }),
       },
+      pidApp: { findUnique: jest.fn(async () => ({ isActive: true })) },
       chainAccount: {
         findFirst: jest.fn(async ({ where }: { where: { pid: string } }) => {
           const rows = [...state.chains.values()].filter((r) => r.pid === where.pid);

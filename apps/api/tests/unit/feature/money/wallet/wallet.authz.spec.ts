@@ -60,6 +60,7 @@ describe("Wallet authorization & abuse cases (routes)", () => {
           return status ? { status } : null;
         }),
       },
+      pidApp: { findUnique: jest.fn(async () => ({ isActive: true })) },
       pidAccount: {
         findFirst: jest.fn(async ({ where }: { where: { pid: string; status?: string } }) => {
           const row = state.wallets.get(where.pid);

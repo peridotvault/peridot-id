@@ -38,6 +38,7 @@ describe("LevelsController authorization (routes)", () => {
           return { status: "active" };
         }),
       },
+      pidApp: { findUnique: jest.fn(async () => ({ isActive: true })) },
     };
     const levels = {
       getLevelView: jest.fn(async (pid: string) => {

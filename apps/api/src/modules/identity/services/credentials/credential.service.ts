@@ -12,16 +12,19 @@ import {
   verifyRegistrationResponse,
   type WebAuthnCredential,
 } from "@simplewebauthn/server";
-import { Authority, AuthorityStatus } from "@prisma/client";
+import { Authority, AuthorityStatus, Prisma } from "@prisma/client";
 import { PrismaService } from "../../../../shared/db/prisma.service";
 import { SecurityEventService } from "../../../../shared/security/security-event.service";
 import { WEBAUTHN_RP_NAME, resolveServiceUrls, serviceOrigins, webauthnRpId } from "../../../../shared/app-config";
 import { FIRST_PARTY_ORIGINS, parseEnvOrigins } from "../../../../shared/cors";
 import { coseToCompressedBase64url } from "../../../../shared/cose";
 import { RevocationMonitor } from "../../../../shared/revocation-monitor.service";
+import { lockIdentityRow } from "../identity/identity.service";
 
 const SECP256R1_ALG = -7; // ES256 = ECDSA P-256 (secp256r1) — owner passkey alg
 const CHALLENGE_TTL_MS = 5 * 60 * 1000; // PRD_v4 §22: challenge TTL ≤ 5 min, single use
+
+type Db = PrismaService | Prisma.TransactionClient;
 
 // Structural subset of the simplewebauthn JSON types (matches the API DTO); the verification
 // library receives the full-typed object at the call site.
@@ -129,14 +132,30 @@ export class CredentialService {
     return this.prisma.authority.findMany({ where: { pid, status: "active" } });
   }
 
-  private async consumeChallenge(id: string, pid: string): Promise<{ challenge: string; approvalChallenge: string | null; isAdditional: boolean }> {
-    const pending = await this.prisma.credentialChallenge.findFirst({ where: { id, consumedAt: null } });
+  /**
+   * H3: a ceremony challenge is bound to its kind (registration vs
+   * authentication vs login) and consumed by a single conditional UPDATE
+   * (compare-and-set), so an authentication challenge ID can never satisfy
+   * registration and two concurrent consumers cannot both win.
+   */
+  private async consumeChallenge(
+    db: Db,
+    id: string,
+    pid: string,
+    kind: "registration" | "authentication",
+  ): Promise<{ challenge: string; approvalChallenge: string | null; isAdditional: boolean }> {
+    const pending = await db.credentialChallenge.findFirst({ where: { id, kind, consumedAt: null } });
     if (!pending || !pending.pid) throw new BadRequestException("Challenge not found or already used");
-    if (pending.expiresAt < new Date()) throw new BadRequestException("Tantangan sudah kedaluwarsa");
+    if (pending.expiresAt <= new Date()) throw new BadRequestException("Tantangan sudah kedaluwarsa");
 
     if (pending.pid !== pid) throw new NotFoundException("Account not found");
 
-    await this.prisma.credentialChallenge.update({ where: { id }, data: { consumedAt: new Date() } });
+    const now = new Date();
+    const consumed = await db.credentialChallenge.updateMany({
+      where: { id, pid, kind, consumedAt: null, expiresAt: { gt: now } },
+      data: { consumedAt: now },
+    });
+    if (consumed.count !== 1) throw new BadRequestException("Challenge not found or already used");
     return { challenge: pending.challenge, approvalChallenge: pending.approvalChallenge, isAdditional: pending.isAdditional };
   }
 
@@ -144,8 +163,12 @@ export class CredentialService {
   private async consumeLoginChallenge(id: string): Promise<{ challenge: string }> {
     const pending = await this.prisma.credentialChallenge.findFirst({ where: { id, consumedAt: null, kind: "login" } });
     if (!pending) throw new BadRequestException("Challenge not found or already used");
-    if (pending.expiresAt < new Date()) throw new BadRequestException("Tantangan sudah kedaluwarsa");
-    await this.prisma.credentialChallenge.update({ where: { id }, data: { consumedAt: new Date() } });
+    if (pending.expiresAt <= new Date()) throw new BadRequestException("Tantangan sudah kedaluwarsa");
+    const consumed = await this.prisma.credentialChallenge.updateMany({
+      where: { id, kind: "login", consumedAt: null, expiresAt: { gt: new Date() } },
+      data: { consumedAt: new Date() },
+    });
+    if (consumed.count !== 1) throw new BadRequestException("Challenge not found or already used");
     return { challenge: pending.challenge };
   }
 
@@ -213,77 +236,92 @@ export class CredentialService {
     approval?: AuthenticationInput;
   }): Promise<AuthorityView> {
     await this.resolveAccount(pid);
-    const pending = await this.consumeChallenge(dto.registrationId, pid);
+    // H3: consume atomically first (single-use even on a later verification
+    // failure), bound to kind "registration" + this PID + unexpired.
+    const pending = await this.consumeChallenge(this.prisma, dto.registrationId, pid, "registration");
 
-    const existing = await this.prisma.authority.findFirst({
-      where: { credentialId: dto.credential.id },
-    });
-    if (existing) {
-      await this.security.log(pid, "credential.register.rejected", { reason: "credential_id_exists" });
-      throw new BadRequestException("Credential already registered");
-    }
+    return this.prisma.$transaction(async (tx) => {
+      // H3/H4: serialize enrollment on the identity row and re-evaluate whether
+      // this is a first enrollment or an additional one under that lock. A
+      // challenge issued as "first" can never add a second key after another
+      // enrollment landed in between without a fresh approval.
+      await lockIdentityRow(tx, pid);
+      const identity = await tx.identity.findUnique({ where: { pid }, select: { status: true } });
+      if (!identity || identity.status !== "active") throw new NotFoundException("Account not found");
 
-    if (pending.isAdditional) {
-      if (!dto.approval || !pending.approvalChallenge) {
-        await this.security.log(pid, "credential.register.rejected", { reason: "missing_approval" });
-        throw new BadRequestException("Existing credential approval required");
-      }
-      // The approving credential must be one of this account's active authorities.
-      const approver = await this.prisma.authority.findFirst({
-        where: { pid, credentialId: dto.approval.id, status: "active" },
+      const existing = await tx.authority.findFirst({
+        where: { credentialId: dto.credential.id },
       });
-      if (!approver) {
-        await this.security.log(pid, "credential.register.rejected", { reason: "unknown_approver" });
-        throw new BadRequestException("Approval credential is invalid");
+      if (existing) {
+        await this.security.log(pid, "credential.register.rejected", { reason: "credential_id_exists" });
+        throw new BadRequestException("Credential already registered");
       }
+
+      const activeCount = await tx.authority.count({ where: { pid, status: "active" } });
+      if (activeCount > 0) {
+        if (!dto.approval || !pending.approvalChallenge) {
+          await this.security.log(pid, "credential.register.rejected", { reason: "missing_approval" });
+          throw new BadRequestException("Existing credential approval required");
+        }
+        // The approving credential must be one of this account's active authorities.
+        const approver = await tx.authority.findFirst({
+          where: { pid, credentialId: dto.approval.id, status: "active" },
+        });
+        if (!approver) {
+          await this.security.log(pid, "credential.register.rejected", { reason: "unknown_approver" });
+          throw new BadRequestException("Approval credential is invalid");
+        }
+        try {
+          const approval = await verifyAuthenticationResponse({
+            response: dto.approval as AuthenticationResponseJSON,
+            expectedChallenge: pending.approvalChallenge,
+            expectedOrigin: this.origins(),
+            expectedRPID: this.rpId(),
+            credential: toWebAuthnCredential(approver),
+          });
+          // H1: a resolved `{ verified: false }` is a failed approval.
+          if (approval?.verified !== true) throw new Error("verification returned verified=false");
+        } catch (err) {
+          const reason = (err as Error).message;
+          await this.security.log(pid, "credential.register.rejected", { reason: "approval_verification_failed", detail: reason });
+          this.logger.warn(`passkey approval verification failed: ${reason}`);
+          throw new BadRequestException("Credential approval failed verification");
+        }
+      }
+
+      let verification;
       try {
-        await verifyAuthenticationResponse({
-          response: dto.approval as AuthenticationResponseJSON,
-          expectedChallenge: pending.approvalChallenge,
+        verification = await verifyRegistrationResponse({
+          response: dto.credential as RegistrationResponseJSON,
+          expectedChallenge: pending.challenge,
           expectedOrigin: this.origins(),
           expectedRPID: this.rpId(),
-          credential: toWebAuthnCredential(approver),
+          requireUserVerification: true,
+          supportedAlgorithmIDs: [SECP256R1_ALG],
         });
       } catch (err) {
         const reason = (err as Error).message;
-        await this.security.log(pid, "credential.register.rejected", { reason: "approval_verification_failed", detail: reason });
-        this.logger.warn(`passkey approval verification failed: ${reason}`);
-        throw new BadRequestException("Credential approval failed verification");
+        await this.security.log(pid, "credential.register.rejected", { reason: "registration_verification_failed", detail: reason });
+        this.logger.warn(`passkey registration verification failed: ${reason}`);
+        throw new BadRequestException("Registration failed verification");
       }
-    }
+      if (verification.verified !== true || !verification.registrationInfo) {
+        await this.security.log(pid, "credential.register.rejected", { reason: "not_verified" });
+        throw new BadRequestException("Registration not verified");
+      }
 
-    let verification;
-    try {
-      verification = await verifyRegistrationResponse({
-        response: dto.credential as RegistrationResponseJSON,
-        expectedChallenge: pending.challenge,
-        expectedOrigin: this.origins(),
-        expectedRPID: this.rpId(),
-        requireUserVerification: true,
-        supportedAlgorithmIDs: [SECP256R1_ALG],
+      const authority = await tx.authority.create({
+        data: {
+          pid,
+          type: "secp256r1",
+          publicKey: Buffer.from(verification.registrationInfo.credential.publicKey),
+          credentialId: dto.credential.id,
+        },
       });
-    } catch (err) {
-      const reason = (err as Error).message;
-      await this.security.log(pid, "credential.register.rejected", { reason: "registration_verification_failed", detail: reason });
-      this.logger.warn(`passkey registration verification failed: ${reason}`);
-      throw new BadRequestException("Registration failed verification");
-    }
-    if (!verification.verified || !verification.registrationInfo) {
-      await this.security.log(pid, "credential.register.rejected", { reason: "not_verified" });
-      throw new BadRequestException("Registration not verified");
-    }
 
-    const authority = await this.prisma.authority.create({
-      data: {
-        pid,
-        type: "secp256r1",
-        publicKey: Buffer.from(verification.registrationInfo.credential.publicKey),
-        credentialId: dto.credential.id,
-      },
+      await this.security.log(pid, "credential.registered", { credentialId: authority.credentialId });
+      return toView(authority);
     });
-
-    await this.security.log(pid, "credential.registered", { credentialId: authority.credentialId });
-    return toView(authority);
   }
 
   async authenticateStart(pid: string): Promise<AuthenticateStartResult> {
@@ -314,7 +352,8 @@ export class CredentialService {
     credential: AuthenticationInput;
   }): Promise<{ ok: true }> {
     await this.resolveAccount(pid);
-    const pending = await this.consumeChallenge(dto.authenticationId, pid);
+    // H3: authentication finish only accepts an authentication-kind challenge.
+    const pending = await this.consumeChallenge(this.prisma, dto.authenticationId, pid, "authentication");
 
     const authority = await this.prisma.authority.findFirst({
       where: { pid, credentialId: dto.credential.id, status: "active" },
@@ -325,13 +364,15 @@ export class CredentialService {
     }
 
     try {
-      await verifyAuthenticationResponse({
+      const result = await verifyAuthenticationResponse({
         response: dto.credential as AuthenticationResponseJSON,
         expectedChallenge: pending.challenge,
         expectedOrigin: this.origins(),
         expectedRPID: this.rpId(),
         credential: toWebAuthnCredential(authority),
       });
+      // H1: resolved `{ verified: false }` is a failed authentication.
+      if (result?.verified !== true) throw new Error("verification returned verified=false");
     } catch (err) {
       const reason = (err as Error).message;
       await this.security.log(pid, "credential.authenticate.rejected", { reason: "verification_failed", detail: reason });
@@ -382,15 +423,20 @@ export class CredentialService {
     }
 
     try {
-      await verifyAuthenticationResponse({
+      const result = await verifyAuthenticationResponse({
         response: dto.credential as AuthenticationResponseJSON,
         expectedChallenge: pending.challenge,
         expectedOrigin: this.origins(),
         expectedRPID: this.rpId(),
         credential: toWebAuthnCredential(authority),
       });
-    } catch {
-      await this.security.log(authority.pid, "credential.login.rejected", { reason: "verification_failed" });
+      // H1: require verified === true before any session/log/authority side effect.
+      if (result?.verified !== true) throw new Error("verification returned verified=false");
+    } catch (err) {
+      await this.security.log(authority.pid, "credential.login.rejected", {
+        reason: "verification_failed",
+        detail: (err as Error).message,
+      });
       throw new BadRequestException("Authentication failed verification");
     }
 
@@ -401,24 +447,29 @@ export class CredentialService {
 
   async revoke(pid: string, authorityId: string): Promise<AuthorityView> {
     await this.resolveAccount(pid);
-    const authority = await this.prisma.authority.findFirst({
-      where: { id: authorityId, pid },
-    });
-    if (!authority) throw new NotFoundException("Credential not found");
+    // H4: count + revoke serialized on the identity row so two concurrent
+    // revocations of the last two authorities cannot both pass the guard.
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await lockIdentityRow(tx, pid);
+      const authority = await tx.authority.findFirst({
+        where: { id: authorityId, pid },
+      });
+      if (!authority) throw new NotFoundException("Credential not found");
 
-    const activeCount = await this.prisma.authority.count({ where: { pid, status: "active" } });
-    // Last-credential guard: the account must keep ≥1 valid authority (mirrors identity guard).
-    if (activeCount <= 1) throw new BadRequestException("The last credential cannot be revoked");
+      const activeCount = await tx.authority.count({ where: { pid, status: "active" } });
+      // Last-credential guard: the account must keep ≥1 valid authority (mirrors identity guard).
+      if (activeCount <= 1) throw new BadRequestException("The last credential cannot be revoked");
 
-    const updated = await this.prisma.authority.update({
-      where: { id: authority.id },
-      data: { status: "revoked" as AuthorityStatus },
+      return tx.authority.update({
+        where: { id: authority.id },
+        data: { status: "revoked" as AuthorityStatus },
+      });
     });
     await this.security.log(pid, "credential.revoked", {
       // H1.i: registry revokes are chain-agnostic (pid-level, not
       // chain-bound — explicit 'unknown' buckets them for the global count).
       chain: "unknown",
-      credentialId: authority.credentialId,
+      credentialId: updated.credentialId,
     });
     // H1.i: feed the revocation spike monitor under the "global" key.
     await this.revocations.recordRevocation(pid, "global").catch((err) =>

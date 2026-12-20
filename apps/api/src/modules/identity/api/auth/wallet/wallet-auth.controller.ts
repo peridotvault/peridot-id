@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Put, Query, Req, Res, UseGuards } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Put, Query, Req, Res, SetMetadata, UseGuards } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
 import { Request, Response } from "express";
@@ -8,6 +8,7 @@ import { extractRequestOrigin } from "../../../../../shared/csrf-origin.guard";
 import { CsrfOriginGuard } from "../../../../../shared/csrf-origin.guard";
 import { JwtAuthGuard } from "../../../../../shared/jwt-auth.guard";
 import { UserTokenGuard } from "../../../../../shared/user-token.guard";
+import { AUTH_THROTTLE_METADATA } from "../../../../../shared/user-throttle";
 import { AuthService } from "../../../services/auth/auth.service";
 import { WalletChallengeDto, WalletDeeplinkCallbackDto, WalletLinkDto, WalletVerifyDto } from "../../../schemas/auth/wallet/dto/wallet-auth.dto";
 import { LinkedWalletView, WalletAuthService, WalletChallengeView } from "../../../services/auth/wallet/wallet-auth.service";
@@ -19,6 +20,7 @@ import { WalletDeeplinkRelayService } from "../../../services/auth/wallet/wallet
  * verified challenge must have been issued FOR that pid.
  */
 @Controller("v1/auth/wallet")
+@SetMetadata(AUTH_THROTTLE_METADATA, true)
 @UseGuards(ThrottlerGuard, CsrfOriginGuard)
 export class WalletAuthController {
   constructor(
@@ -31,14 +33,14 @@ export class WalletAuthController {
   /** Mailbox for a mobile-wallet callback: create in the PWA, submit in the browser, poll in the PWA. */
   @Post("deeplink-callbacks")
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @Throttle({ default: { limit: 30, ttl: 60000 }, auth: { limit: 30, ttl: 60000 } })
   createDeeplinkCallback() {
     return this.relay.create();
   }
 
   @Put("deeplink-callbacks/:id")
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { limit: 60, ttl: 60000 } })
+  @Throttle({ default: { limit: 60, ttl: 60000 }, auth: { limit: 60, ttl: 60000 } })
   submitDeeplinkCallback(@Param("id") id: string, @Body() dto: WalletDeeplinkCallbackDto): { ok: true } {
     if (!/^[A-Za-z0-9_-]{16,64}$/.test(id)) throw new BadRequestException("Invalid callback id");
     const payload: Record<string, string> = {};
@@ -51,7 +53,7 @@ export class WalletAuthController {
   }
 
   @Get("deeplink-callbacks/:id")
-  @Throttle({ default: { limit: 180, ttl: 60000 } })
+  @Throttle({ default: { limit: 180, ttl: 60000 }, auth: { limit: 180, ttl: 60000 } })
   pollDeeplinkCallback(@Param("id") id: string, @Query("key") key: string) {
     if (!/^[A-Za-z0-9_-]{16,64}$/.test(id)) throw new BadRequestException("Invalid callback id");
     return this.relay.poll(id, typeof key === "string" ? key : "");
@@ -60,7 +62,7 @@ export class WalletAuthController {
   /** Issue a challenge for `action: "login"` (the default). */
   @Post("challenge")
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle({ default: { limit: 20, ttl: 60000 }, auth: { limit: 20, ttl: 60000 } })
   challenge(@Req() req: Request, @Body() dto: WalletChallengeDto): Promise<WalletChallengeView> {
     return this.wallet.challenge(
       {
@@ -83,7 +85,7 @@ export class WalletAuthController {
    */
   @Post("verify")
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle({ default: { limit: 20, ttl: 60000 }, auth: { limit: 20, ttl: 60000 } })
   async verify(
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
@@ -106,7 +108,7 @@ export class WalletAuthController {
   @Post("link/challenge")
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtAuthGuard, UserTokenGuard)
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle({ default: { limit: 20, ttl: 60000 }, auth: { limit: 20, ttl: 60000 } })
   linkChallenge(
     @Req() req: Request,
     @CurrentUser() user: AuthenticatedUser,
@@ -123,7 +125,7 @@ export class WalletAuthController {
   @Post("link")
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtAuthGuard, UserTokenGuard)
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle({ default: { limit: 20, ttl: 60000 }, auth: { limit: 20, ttl: 60000 } })
   link(
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: WalletLinkDto,
@@ -133,7 +135,7 @@ export class WalletAuthController {
 
   @Get()
   @UseGuards(JwtAuthGuard, UserTokenGuard)
-  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @Throttle({ default: { limit: 30, ttl: 60000 }, auth: { limit: 30, ttl: 60000 } })
   list(@CurrentUser() user: AuthenticatedUser): Promise<LinkedWalletView[]> {
     return this.wallet.list(user.pid);
   }
@@ -141,7 +143,7 @@ export class WalletAuthController {
   @Delete(":id")
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtAuthGuard, UserTokenGuard)
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Throttle({ default: { limit: 10, ttl: 60000 }, auth: { limit: 10, ttl: 60000 } })
   unlink(@CurrentUser() user: AuthenticatedUser, @Param("id", ParseUUIDPipe) id: string): Promise<{ ok: true }> {
     return this.wallet.unlink(user.pid, id);
   }

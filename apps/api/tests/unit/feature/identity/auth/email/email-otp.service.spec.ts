@@ -6,26 +6,63 @@ import { EMAIL_OTP_HKDF_INFO, EmailOtpService, emailOtpPepper } from "../../../.
 const PEPPER = "test-pepper";
 const hashOf = (code: string) => createHash("sha256").update(`${PEPPER}:${code}`).digest("hex");
 
+function matchWhere(row: Record<string, any>, where: Record<string, any>): boolean {
+  for (const [key, cond] of Object.entries(where)) {
+    const value = row[key];
+    if (cond && typeof cond === "object" && !(cond instanceof Date)) {
+      if ("gt" in cond && !(value > cond.gt)) return false;
+      if ("lt" in cond && !(value < cond.lt)) return false;
+      if ("gte" in cond && !(value >= cond.gte)) return false;
+      if ("in" in cond && !cond.in.includes(value)) return false;
+    } else if (value !== cond) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function applyData(row: Record<string, any>, data: Record<string, any>): void {
+  for (const [key, value] of Object.entries(data)) {
+    if (value && typeof value === "object" && "increment" in value) row[key] = (row[key] ?? 0) + value.increment;
+    else row[key] = value;
+  }
+}
+
 function setup(opts: { configured?: boolean; rows?: Record<string, any>[] } = {}) {
   const rows: Record<string, any>[] = opts.rows ?? [];
   const prisma: Record<string, any> = {
     emailOtp: {
-      findMany: jest.fn(async () => rows),
-      findFirst: jest.fn(async (args: { where: { email: string } }) =>
-        rows.find((r) => r.email === args.where.email && !r.consumedAt && r.expiresAt > new Date()) ?? null,
+      findMany: jest.fn(async ({ where }: any = {}) =>
+        rows.filter((r) => !where || matchWhere(r, where)),
       ),
+      findFirst: jest.fn(async (args: { where: Record<string, any> }) =>
+        rows.find((r) => matchWhere(r, args.where)) ?? null,
+      ),
+      findUnique: jest.fn(async ({ where }: { where: { id: string } }) => rows.find((r) => r.id === where.id) ?? null),
       create: jest.fn(async (args: { data: Record<string, unknown> }) => {
-        const row = { id: `otp_${rows.length}`, attempts: 0, consumedAt: null, ...args.data };
+        const row = { id: `otp_${rows.length}`, attempts: 0, consumedAt: null, createdAt: new Date(), ...args.data };
         rows.push(row);
         return row;
       }),
       update: jest.fn(async (args: { where: { id: string }; data: Record<string, unknown> }) => {
         const row = rows.find((r) => r.id === args.where.id);
         if (!row) throw new Error("row not found");
-        Object.assign(row, args.data);
+        applyData(row, args.data);
         return row;
       }),
+      updateMany: jest.fn(async (args: { where: Record<string, any>; data: Record<string, any> }) => {
+        let count = 0;
+        for (const row of rows) {
+          if (matchWhere(row, args.where)) {
+            applyData(row, args.data);
+            count++;
+          }
+        }
+        return { count };
+      }),
     },
+    $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma)),
+    $executeRaw: jest.fn(async () => 1),
   };
   const email = { sendOtp: jest.fn(async () => undefined), isConfigured: () => opts.configured ?? true };
   const config = { get: (k: string, d?: string) => (k === "EMAIL_OTP_PEPPER" ? PEPPER : (d ?? "")) };
@@ -72,9 +109,11 @@ describe("EmailOtpService", () => {
   });
 
   it("verifies the code once and consumes it", async () => {
-    const { service, prisma } = setup({ rows: [liveRow("428311")] });
+    const { service, rows } = setup({ rows: [liveRow("428311")] });
     await expect(service.verify("user@example.com", "428311")).resolves.toBe("user@example.com");
-    expect(prisma.emailOtp.update).toHaveBeenCalledWith({ where: { id: "otp_1" }, data: { consumedAt: expect.any(Date) } });
+    expect(rows[0].consumedAt).toBeInstanceOf(Date);
+    // Single-use: replaying the same correct code fails with the generic error.
+    await expect(service.verify("user@example.com", "428311")).rejects.toThrow("invalid or expired");
   });
 
   it("fails closed with the same message for wrong, missing, and expired codes", async () => {

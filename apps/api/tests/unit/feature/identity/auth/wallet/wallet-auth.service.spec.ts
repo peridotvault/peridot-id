@@ -33,7 +33,7 @@ function challengeRow(overrides: Record<string, unknown> = {}) {
 }
 
 function setup() {
-  const prisma = {
+  const prisma: Record<string, any> = {
     loginProvider: {
       findUnique: jest.fn(async () => ({ isAvailable: true, protocol: "wallet_signature" }) as any),
       findMany: jest.fn(async () => [{ code: "phantom" }, { code: "metamask" }] as any),
@@ -51,6 +51,8 @@ function setup() {
       count: jest.fn(async () => 2),
       delete: jest.fn(async () => ({}) as any),
     },
+    $transaction: jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
+    $executeRaw: jest.fn(async () => 1),
   };
   const security = { log: jest.fn(async () => undefined) };
   const claim = { mintCredential: jest.fn(async () => "ct_1") };
@@ -299,6 +301,20 @@ describe("link", () => {
     expect(security.log).toHaveBeenCalledWith("ifal@pid", "wallet.linked", expect.objectContaining({ movedFrom: "other@pid" }));
   });
 });
+
+  it("refuses to move the source identity's last remaining login method", async () => {
+    const { prisma, service } = setup();
+    verifyMock.mockResolvedValue(true);
+    prisma.walletAuthChallenge.findUnique.mockResolvedValue(
+      challengeRow({ action: "link", pid: "ifal@pid" }) as any,
+    );
+    prisma.identityCredential.findUnique.mockResolvedValue({
+      id: "cred-1", pid: "other@pid", provider: "solana", providerCode: "phantom", providerUserId: "SoLanaAddress",
+    } as any);
+    prisma.identityCredential.count.mockResolvedValue(1);
+    await expect(service.link("ch-1", "sig", "ifal@pid", true)).rejects.toBeInstanceOf(ConflictException);
+    expect(prisma.identityCredential.update).not.toHaveBeenCalled();
+  });
 
 describe("list", () => {
   it("returns the wallet brand so the app can label MetaMask", async () => {

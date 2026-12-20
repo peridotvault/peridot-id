@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, UnauthorizedException } from "@nestjs/common";
+import { Prisma } from "@prisma/client";
 import { ConfigService } from "@nestjs/config";
 import { JwtService } from "@nestjs/jwt";
 import { randomUUID } from "crypto";
@@ -34,6 +35,9 @@ import { firstPartyOriginsFor } from "../../../../shared/cors";
 import { extractRequestOrigin } from "../../../../shared/csrf-origin.guard";
 import { PrismaService } from "../../../../shared/db/prisma.service";
 import { SecurityEventService } from "../../../../shared/security/security-event.service";
+import { lockIdentityRow } from "../identity/identity.service";
+
+type Db = PrismaService | Prisma.TransactionClient;
 
 export interface AccessTokenPayload {
   sub: string;
@@ -179,6 +183,25 @@ export class AuthService {
     authMethod?: string,
     scope?: string | null,
   ): Promise<{ accessToken: string; refreshToken: string }> {
+    const tokens = await this.persistSession(this.prisma, pid, userAgent, rotatedFrom, authMethod, scope);
+    if (scope) {
+      // Client app gets its own session cookies, separate from the wallet's.
+      setScopedAuthCookies(res, this.config, scope, tokens.accessToken, tokens.refreshToken);
+    } else {
+      setAuthCookies(res, this.config, tokens.accessToken, tokens.refreshToken, pid);
+    }
+    return tokens;
+  }
+
+  /** Sign + persist one session row (optionally rotated from a device's previous row). */
+  private async persistSession(
+    db: Db,
+    pid: string,
+    userAgent: string | undefined,
+    rotatedFrom: string | undefined,
+    authMethod: string | undefined,
+    scope: string | null | undefined,
+  ): Promise<{ accessToken: string; refreshToken: string }> {
     // Defense-in-depth (ANT-307 F3): sole caller today is DTO-validated, but any
     // future caller must pass a cookie-namespace-safe scope — fail closed here.
     if (scope != null && !SCOPE_RE.test(scope)) throw new BadRequestException("invalid scope");
@@ -199,18 +222,18 @@ export class AuthService {
 
     let deviceId: string;
     if (rotatedFrom) {
-      const oldSession = await this.prisma.session.findUnique({ where: { id: rotatedFrom } });
+      const oldSession = await db.session.findUnique({ where: { id: rotatedFrom } });
       if (!oldSession) throw new UnauthorizedException("Session not found");
       deviceId = oldSession.deviceId;
-      await this.prisma.device.update({ where: { id: deviceId }, data: { lastSeenAt: new Date() } });
+      await db.device.update({ where: { id: deviceId }, data: { lastSeenAt: new Date() } });
     } else {
-      const device = await this.prisma.device.create({
+      const device = await db.device.create({
         data: { pid, userAgent: userAgent ?? null, authMethod: authMethod ?? null },
       });
       deviceId = device.id;
     }
 
-    await this.prisma.session.create({
+    await db.session.create({
       data: {
         id: jti,
         deviceId,
@@ -223,13 +246,6 @@ export class AuthService {
         expiresAt: new Date(Date.now() + parseTtlMs(refreshTtl, "REFRESH_TOKEN_TTL")),
       },
     });
-
-    if (scope) {
-      // Client app gets its own session cookies, separate from the wallet's.
-      setScopedAuthCookies(res, this.config, scope, accessToken, refreshToken);
-    } else {
-      setAuthCookies(res, this.config, accessToken, refreshToken, pid);
-    }
     return { accessToken, refreshToken };
   }
 
@@ -274,11 +290,12 @@ export class AuthService {
   }
 
   /** Verify options every refresh-token check must use (secret + iss + aud). */
-  private refreshVerifyOptions(): { secret: string; issuer: string; audience: string } {
+  private refreshVerifyOptions() {
     return {
       secret: this.config.getOrThrow<string>("JWT_REFRESH_SECRET"),
       issuer: JWT_ISSUER,
       audience: JWT_AUD_REFRESH,
+      algorithms: ["HS256" as const],
     };
   }
 
@@ -295,59 +312,114 @@ export class AuthService {
     }
     if (payload.type !== "refresh") throw new UnauthorizedException("Invalid refresh token");
 
-    const session = await this.prisma.session.findUnique({ where: { id: payload.jti }, include: { device: true } });
-    if (!session || session.revokedAt || session.expiresAt <= new Date()) {
-      // Fail-closed reuse detection (M2): a presented token whose session is
-      // already revoked means the token was replayed after rotation/logout —
-      // the classic stolen-refresh-token signal. Nuke the whole device family
-      // (all sessions on the compromised device), log the anomaly, and force
-      // a fresh login. No new tokens are minted on this path, ever.
-      // (Expired-but-never-revoked and unknown jtis are lifecycle noise, not
-      // theft signals: plain 401, no family revocation.)
-      if (session?.revokedAt && session.device) {
-        await this.prisma.session.updateMany({
-          where: { deviceId: session.deviceId },
-          data: { revokedAt: new Date() },
-        });
-        await this.security.log(session.device.pid, "refresh.reuse_detected", {
-          deviceId: session.deviceId,
-          jti: payload.jti,
+    // M1: consume the presented row and insert its sole successor in one
+    // transaction serialized on the identity row (shared with global revoke,
+    // logout and family revocation), so two concurrent rotations cannot both
+    // win and a concurrent revoke cannot miss the successor.
+    const outcome = await this.prisma.$transaction(async (tx): Promise<
+      | {
+          error: UnauthorizedException;
+          reuse?: { pid: string; deviceId: string; jti: string; revokedAgoMs: number; userAgent: string | null };
+        }
+      | { tokens: { accessToken: string; refreshToken: string } }
+    > => {
+      await lockIdentityRow(tx, payload.sub);
+      const session = await tx.session.findUnique({ where: { id: payload.jti }, include: { device: true } });
+      if (!session || session.revokedAt || session.expiresAt <= new Date()) {
+        // Fail-closed reuse detection (M2): a presented token whose session is
+        // already revoked means the token was replayed after rotation/logout —
+        // the classic stolen-refresh-token signal. Nuke the whole device family
+        // (all sessions on the compromised device), log the anomaly, and force
+        // a fresh login. No new tokens are minted on this path, ever.
+        // (Expired-but-never-revoked and unknown jtis are lifecycle noise, not
+        // theft signals: plain 401, no family revocation.)
+        if (session?.revokedAt && session.device) {
+          await tx.session.updateMany({
+            where: { deviceId: session.deviceId },
+            data: { revokedAt: new Date() },
+          });
+          return {
+            error: new UnauthorizedException("Session compromised — sign in again."),
+            reuse: {
+              pid: session.device.pid,
+              deviceId: session.deviceId,
+              jti: payload.jti,
+              revokedAgoMs: Date.now() - session.revokedAt.getTime(),
+              userAgent: req.headers["user-agent"] ?? null,
+            },
+          };
+        }
+        return { error: new UnauthorizedException("Refresh token revoked") };
+      }
+
+      // Absolute family cap: past it, only a fresh login (passkey-first UI)
+      // starts a new family. Checked before revoking so a rejected rotation
+      // never burns the still-TTL-valid token.
+      const method = session.device.authMethod ?? "google";
+      // Hardcoded constants, validated at import (ANT-227 item 4) — a typo
+      // breaks the build, it can never silently disable the cap.
+      const cap =
+        method === "passkey"
+          ? parseTtlMs(PASSKEY_FAMILY_MAX_AGE, "PASSKEY_FAMILY_MAX_AGE")
+          : parseTtlMs(GOOGLE_FAMILY_MAX_AGE, "GOOGLE_FAMILY_MAX_AGE");
+      if (Date.now() - session.device.createdAt.getTime() > cap) {
+        return {
+          error: new UnauthorizedException({
+            code: "step_up_required",
+            message: "Session expired — confirm with your passkey to continue.",
+          }),
+        };
+      }
+
+      const now = new Date();
+      const consumed = await tx.session.updateMany({
+        where: { id: payload.jti, revokedAt: null, expiresAt: { gt: now } },
+        data: { revokedAt: now },
+      });
+      if (consumed.count !== 1) {
+        // Lost the consume (defensive; the identity lock serializes rotations):
+        // treat as reuse/replay — kill the family, mint nothing.
+        await tx.session.updateMany({ where: { deviceId: session.deviceId }, data: { revokedAt: now } });
+        return {
+          error: new UnauthorizedException("Session compromised — sign in again."),
+          reuse: {
+            pid: session.device.pid,
+            deviceId: session.deviceId,
+            jti: payload.jti,
+            revokedAgoMs: 0,
+            userAgent: req.headers["user-agent"] ?? null,
+          },
+        };
+      }
+
+      const tokens = await this.persistSession(
+        tx,
+        payload.sub,
+        req.headers["user-agent"],
+        payload.jti,
+        session.device.authMethod ?? undefined,
+        scope,
+      );
+      return { tokens };
+    });
+
+    if ("error" in outcome) {
+      if (outcome.reuse) {
+        await this.security.log(outcome.reuse.pid, "refresh.reuse_detected", {
+          deviceId: outcome.reuse.deviceId,
+          jti: outcome.reuse.jti,
           // F4 SOC triage: a replay seconds after rotation from the same UA is
           // an organic multi-tab race; a replay long after rotation (or from a
           // UA that never matches the device) is the theft-driven signal. Both
           // fields make the alert query below able to tell them apart.
-          revokedAgoMs: Date.now() - session.revokedAt.getTime(),
-          userAgent: req.headers["user-agent"] ?? null,
+          revokedAgoMs: outcome.reuse.revokedAgoMs,
+          userAgent: outcome.reuse.userAgent,
         });
-        throw new UnauthorizedException("Session compromised — sign in again.");
       }
-      throw new UnauthorizedException("Refresh token revoked");
+      throw outcome.error;
     }
-
-    // Absolute family cap: past it, only a fresh login (passkey-first UI)
-    // starts a new family. Checked before revoking so a rejected rotation
-    // never burns the still-TTL-valid token.
-    const method = session.device.authMethod ?? "google";
-    // Hardcoded constants, validated at import (ANT-227 item 4) — a typo
-    // breaks the build, it can never silently disable the cap.
-    const cap =
-      method === "passkey"
-        ? parseTtlMs(PASSKEY_FAMILY_MAX_AGE, "PASSKEY_FAMILY_MAX_AGE")
-        : parseTtlMs(GOOGLE_FAMILY_MAX_AGE, "GOOGLE_FAMILY_MAX_AGE");
-    if (Date.now() - session.device.createdAt.getTime() > cap) {
-      throw new UnauthorizedException({
-        code: "step_up_required",
-        message: "Session expired — confirm with your passkey to continue.",
-      });
-    }
-
-    await this.prisma.session.update({ where: { id: payload.jti }, data: { revokedAt: new Date() } });
-
-    await this.issueSession(
-      res, payload.sub, req.headers["user-agent"], payload.jti,
-      session.device.authMethod ?? undefined,
-      scope,
-    );
+    if (scope) setScopedAuthCookies(res, this.config, scope, outcome.tokens.accessToken, outcome.tokens.refreshToken);
+    else setAuthCookies(res, this.config, outcome.tokens.accessToken, outcome.tokens.refreshToken, payload.sub);
   }
 
   async logout(req: Request, res: Response, scope: string | null = null): Promise<void> {
@@ -365,7 +437,17 @@ export class AuthService {
     if (token) {
       try {
         const payload = await this.jwt.verifyAsync(token, this.refreshVerifyOptions());
-        await this.prisma.session.updateMany({ where: { id: payload.jti }, data: { revokedAt: new Date() } });
+        // M1: under the identity lock, revoke the whole device family. If a
+        // rotation raced ahead of this logout, its successor shares the device
+        // and dies here too — no usable successor survives.
+        await this.prisma.$transaction(async (tx) => {
+          await lockIdentityRow(tx, payload.sub);
+          const session = await tx.session.findUnique({ where: { id: payload.jti }, select: { deviceId: true } });
+          await tx.session.updateMany({
+            where: session ? { deviceId: session.deviceId } : { id: payload.jti },
+            data: { revokedAt: new Date() },
+          });
+        });
         // Signing out the active identity also drops it from the account list.
         if (!scope) clearAccountRefreshCookie(res, this.config, payload.sub);
       } catch {
@@ -544,10 +626,15 @@ export class AuthService {
    * Returns the number of sessions revoked.
    */
   async revokeAllSessions(pid: string): Promise<{ revoked: number }> {
-    const res = await this.prisma.session.updateMany({
-      where: { device: { pid }, revokedAt: null },
-      data: { revokedAt: new Date() },
+    // M1: identity-locked sweep so an in-flight rotation (which holds the same
+    // lock) either commits first and is swept here, or runs after and fails.
+    return this.prisma.$transaction(async (tx) => {
+      await lockIdentityRow(tx, pid);
+      const res = await tx.session.updateMany({
+        where: { device: { pid }, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      return { revoked: res.count };
     });
-    return { revoked: res.count };
   }
 }

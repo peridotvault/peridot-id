@@ -88,6 +88,38 @@ describe("JwtAuthGuard read-scope", () => {
   });
 });
 
+describe("M3: SSO read-token resource allowlist", () => {
+  const guard = new JwtAuthGuard();
+  const sso = { pid: "a@pid", scope: "read", sso: true, app: "pidapp_x" };
+
+  it("allows identity + profile reads", () => {
+    for (const path of ["/v1/identity/me", "/v1/profile/me"]) {
+      expect(guard.handleRequest(null, sso, null, ctx("GET", path))).toMatchObject({ pid: "a@pid" });
+    }
+  });
+
+  it("denies financial, credential and other non-allowlisted reads", () => {
+    for (const path of [
+      "/v1/fiat/balance",
+      "/v1/fiat/ledger",
+      "/v1/identity/credentials",
+      "/v1/credentials",
+      "/v1/account/summary",
+      "/v1/agent-payments",
+      "/v1/auth/grants",
+    ]) {
+      expect(() => guard.handleRequest(null, sso, null, ctx("GET", path))).toThrow(ForbiddenException);
+    }
+  });
+
+  it("denies writes and even the read-scope deposit-sync exception", () => {
+    expect(() => guard.handleRequest(null, sso, null, ctx("POST", "/v1/fiat/deposits/abc-123/sync"))).toThrow(
+      ForbiddenException,
+    );
+    expect(() => guard.handleRequest(null, sso, null, ctx("PATCH", "/v1/profile"))).toThrow(ForbiddenException);
+  });
+});
+
 describe("JwtAuthGuard on the testnet stack", () => {
   const config = {
     get: (key: string, def?: string) =>

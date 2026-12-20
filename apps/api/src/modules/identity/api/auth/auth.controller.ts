@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Logger, Param, ParseUUIDPipe, Post, Req, Res, UseGuards } from "@nestjs/common";
+import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Logger, Param, ParseUUIDPipe, Post, Req, Res, SetMetadata, UseGuards } from "@nestjs/common";
 import { BadRequestException, NotFoundException, UnauthorizedException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { Throttle, ThrottlerGuard } from "@nestjs/throttler";
@@ -10,6 +10,7 @@ import { AuthenticateFinishDto } from "../../schemas/credentials/dto/credential.
 import { AuthenticateStartResult, CredentialService } from "../../services/credentials/credential.service";
 import { JwtAuthGuard } from "../../../../shared/jwt-auth.guard";
 import { CsrfOriginGuard } from "../../../../shared/csrf-origin.guard";
+import { AUTH_THROTTLE_METADATA } from "../../../../shared/user-throttle";
 import { UserTokenGuard } from "../../../../shared/user-token.guard";
 import { AuthService } from "../../services/auth/auth.service";
 import { isPidHandle, normalizePidHandle } from "../../../../shared/pid";
@@ -64,6 +65,7 @@ function authMethodFor(provider: string): "google" | "email" | "wallet" {
 }
 
 @Controller("v1/auth")
+@SetMetadata(AUTH_THROTTLE_METADATA, true)
 @UseGuards(ThrottlerGuard, CsrfOriginGuard)
 export class AuthController {
   private readonly logger = new Logger(AuthController.name);
@@ -90,11 +92,15 @@ export class AuthController {
    */
   @Post("token")
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle({ default: { limit: 20, ttl: 60000 }, auth: { limit: 20, ttl: 60000 } })
   async appToken(@Body() dto: AppTokenDto) {
+    // H2: confidential clients only. A public/secret-less app can never mint
+    // an owner-bound machine token (no secret to prove ownership). Missing
+    // presented secret or stored hash fails before hash/expiry/grace checks;
+    // every failure returns the same 401.
     const app = await this.apps.findActive(dto.clientId);
-    if (!app) throw new UnauthorizedException("Invalid client");
-    if (!this.apps.clientSecretValid(app, dto.clientSecret ?? "")) {
+    const secret = dto.clientSecret ?? "";
+    if (!app || !app.clientSecretHash || !secret || !this.apps.clientSecretValid(app, secret)) {
       throw new UnauthorizedException("Invalid client");
     }
     return this.authService.issueAppAccessToken(app.ownerPid, app.clientId, dto.scope);
@@ -102,7 +108,7 @@ export class AuthController {
 
   @Post("login")
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle({ default: { limit: 20, ttl: 60000 }, auth: { limit: 20, ttl: 60000 } })
   async login(@Req() req: Request, @Body() dto: LoginDto): Promise<LoginResponse> {
     const base = `${req.protocol}://${req.get("host")}`;
     let url = `${base}/v1/auth/google`;
@@ -123,7 +129,7 @@ export class AuthController {
   }
 
   @Get("pid/available")
-  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @Throttle({ default: { limit: 30, ttl: 60000 }, auth: { limit: 30, ttl: 60000 } })
   async pidAvailable(@Req() req: Request): Promise<{ available: boolean; pid: string | null }> {
     // Spec marks `handle` required with `^[a-z0-9_]{3,20}$`: a missing or
     // malformed handle is a 400 (not a 200 `available:false`, which would read
@@ -143,7 +149,7 @@ export class AuthController {
    * two fields. 404 for unknown/disabled apps.
    */
   @Get("app-info")
-  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @Throttle({ default: { limit: 30, ttl: 60000 }, auth: { limit: 30, ttl: 60000 } })
   async appInfo(@Req() req: Request): Promise<{ name: string; logoUrl: string | null; description: string | null; isVerified: boolean; loginMethods: string[] }> {
     const clientId = typeof req.query.clientId === "string" ? req.query.clientId : "";
     // `origin` is what the browser asserts; when present it must be one of the
@@ -162,7 +168,7 @@ export class AuthController {
 
   @Post("passkey/start")
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle({ default: { limit: 20, ttl: 60000 }, auth: { limit: 20, ttl: 60000 } })
   async passkeyStart(): Promise<AuthenticateStartResult> {
     await this.providers.assertUsable("passkey");
     return this.credentialService.loginStart();
@@ -170,7 +176,7 @@ export class AuthController {
 
   @Post("passkey/finish")
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle({ default: { limit: 20, ttl: 60000 }, auth: { limit: 20, ttl: 60000 } })
   async passkeyFinish(
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
@@ -216,7 +222,7 @@ export class AuthController {
 
   @Post("email/start")
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Throttle({ default: { limit: 10, ttl: 60000 }, auth: { limit: 10, ttl: 60000 } })
   async emailStart(@Req() req: Request, @Body() dto: EmailStartDto): Promise<{ ok: true }> {
     await this.providers.assertUsable("email");
     return this.emailOtp.request(dto.email, req.ip);
@@ -224,7 +230,7 @@ export class AuthController {
 
   @Post("email/verify")
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle({ default: { limit: 20, ttl: 60000 }, auth: { limit: 20, ttl: 60000 } })
   async emailVerify(
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
@@ -283,7 +289,7 @@ export class AuthController {
 
   @Post("exchange")
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle({ default: { limit: 20, ttl: 60000 }, auth: { limit: 20, ttl: 60000 } })
   async exchange(@Body() dto: ExchangeDto) {
     try {
       return await this.ssoService.consume(dto.code, dto.redirectUri, dto.clientId, dto.clientSecret, dto.codeVerifier);
@@ -313,7 +319,7 @@ export class AuthController {
    */
   @Post("rp/refresh")
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @Throttle({ default: { limit: 30, ttl: 60000 }, auth: { limit: 30, ttl: 60000 } })
   async rpRefresh(@Body() dto: RpRefreshDto) {
     return this.ssoService.refreshRpSession(dto.refreshToken);
   }
@@ -331,10 +337,10 @@ export class AuthController {
    */
   @Get("introspect")
   @UseGuards(JwtAuthGuard)
-  @Throttle({ default: { limit: 300, ttl: 60000 } })
+  @Throttle({ default: { limit: 300, ttl: 60000 }, auth: { limit: 300, ttl: 60000 } })
   async introspect(
     @CurrentUser() user: AuthenticatedUser,
-  ): Promise<{ pid: string; scope?: string; app?: string; role?: string }> {
+  ): Promise<{ pid: string; scope?: string; app?: string; sso?: boolean; role?: string }> {
     // The testnet stack keeps no identity tables of its own, so its AdminGuard
     // needs the role alongside the pid it just had verified here.
     const identity = await this.prisma.identity.findUnique({ where: { pid: user.pid }, select: { role: true } });
@@ -342,6 +348,7 @@ export class AuthController {
       pid: user.pid,
       ...(user.scope ? { scope: user.scope } : {}),
       ...(user.app ? { app: user.app } : {}),
+      ...(user.sso ? { sso: true } : {}),
       ...(identity?.role ? { role: identity.role } : {}),
     };
   }
@@ -349,7 +356,7 @@ export class AuthController {
   @Post("authorize")
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtAuthGuard, UserTokenGuard)
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle({ default: { limit: 20, ttl: 60000 }, auth: { limit: 20, ttl: 60000 } })
   async authorize(
     @CurrentUser() user: AuthenticatedUser,
     @Body() dto: AuthorizeDto,
@@ -384,7 +391,7 @@ export class AuthController {
 
   @Get("grants")
   @UseGuards(JwtAuthGuard, UserTokenGuard)
-  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @Throttle({ default: { limit: 30, ttl: 60000 }, auth: { limit: 30, ttl: 60000 } })
   async grants(@CurrentUser() user: AuthenticatedUser) {
     return this.ssoService.listGrants(user.pid);
   }
@@ -395,7 +402,7 @@ export class AuthController {
    * access token. Returns only identities this browser actually holds.
    */
   @Get("accounts")
-  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @Throttle({ default: { limit: 30, ttl: 60000 }, auth: { limit: 30, ttl: 60000 } })
   async accounts(@Req() req: Request) {
     return this.authService.listAccounts(req);
   }
@@ -403,7 +410,7 @@ export class AuthController {
   /** Make a linked identity active without re-authenticating (rotates the access cookie). */
   @Post("accounts/switch")
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle({ default: { limit: 20, ttl: 60000 }, auth: { limit: 20, ttl: 60000 } })
   async switchAccount(
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
@@ -416,7 +423,7 @@ export class AuthController {
   /** Forget one identity in this browser (revokes its session, leaves the rest). */
   @Post("accounts/signout")
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle({ default: { limit: 20, ttl: 60000 }, auth: { limit: 20, ttl: 60000 } })
   async signOutAccount(
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
@@ -429,7 +436,7 @@ export class AuthController {
   @Delete("grants/:id")
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtAuthGuard, UserTokenGuard)
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Throttle({ default: { limit: 10, ttl: 60000 }, auth: { limit: 10, ttl: 60000 } })
   async revokeGrant(
     @CurrentUser() user: AuthenticatedUser,
     @Param("id", ParseUUIDPipe) id: string,
@@ -549,7 +556,7 @@ export class AuthController {
   }
 
   @Get("claim/status")
-  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @Throttle({ default: { limit: 30, ttl: 60000 }, auth: { limit: 30, ttl: 60000 } })
   async claimStatus(@Req() req: Request): Promise<{ pending: boolean; email?: string | null; displayName?: string | null; avatarUrl?: string | null }> {
     const ticketId = (req as Request & { cookies?: Record<string, string> }).cookies?.[CLAIM_COOKIE];
     const ticket = await this.claimService.status(ticketId);
@@ -559,7 +566,7 @@ export class AuthController {
 
   @Post("claim")
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Throttle({ default: { limit: 10, ttl: 60000 }, auth: { limit: 10, ttl: 60000 } })
   async claim(
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
@@ -603,7 +610,7 @@ export class AuthController {
 
   @Delete("claim")
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Throttle({ default: { limit: 10, ttl: 60000 }, auth: { limit: 10, ttl: 60000 } })
   async abandonClaim(
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
@@ -616,7 +623,7 @@ export class AuthController {
 
   @Post("refresh")
   @HttpCode(HttpStatus.NO_CONTENT)
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Throttle({ default: { limit: 10, ttl: 60000 }, auth: { limit: 10, ttl: 60000 } })
   async refresh(@Req() req: Request, @Res({ passthrough: true }) res: Response): Promise<void> {
     const scope = normalizeScope(req.headers["x-pid-scope"]);
     const cookies = (req as Request & { cookies?: Record<string, string> }).cookies ?? {};
@@ -639,7 +646,7 @@ export class AuthController {
 
   @Post("logout")
   @HttpCode(HttpStatus.OK)
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle({ default: { limit: 20, ttl: 60000 }, auth: { limit: 20, ttl: 60000 } })
   async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response): Promise<void> {
     // A scoped client logs out only its own session — never the wallet's.
     await this.authService.logout(req, res, normalizeScope(req.headers["x-pid-scope"]));
@@ -657,7 +664,7 @@ export class AuthController {
   @Post("session/scope")
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtAuthGuard, UserTokenGuard)
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @Throttle({ default: { limit: 20, ttl: 60000 }, auth: { limit: 20, ttl: 60000 } })
   async grantScope(
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
@@ -680,7 +687,7 @@ export class AuthController {
 
   @Get("sessions")
   @UseGuards(JwtAuthGuard, UserTokenGuard)
-  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @Throttle({ default: { limit: 30, ttl: 60000 }, auth: { limit: 30, ttl: 60000 } })
   async sessions(
     @Req() req: Request,
     @CurrentUser() user: AuthenticatedUser,
@@ -700,7 +707,7 @@ export class AuthController {
   @Delete("sessions")
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtAuthGuard, UserTokenGuard)
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Throttle({ default: { limit: 10, ttl: 60000 }, auth: { limit: 10, ttl: 60000 } })
   async revokeAllSessions(@CurrentUser() user: AuthenticatedUser): Promise<{ ok: true; revoked: number }> {
     const { revoked } = await this.authService.revokeAllSessions(user.pid);
     return { ok: true, revoked };
@@ -709,7 +716,7 @@ export class AuthController {
   @Delete("sessions/revoke-others")
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtAuthGuard, UserTokenGuard)
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Throttle({ default: { limit: 10, ttl: 60000 }, auth: { limit: 10, ttl: 60000 } })
   async revokeOtherSessions(
     @Req() req: Request,
     @CurrentUser() user: AuthenticatedUser,
@@ -723,7 +730,7 @@ export class AuthController {
   @Delete("sessions/:id")
   @HttpCode(HttpStatus.OK)
   @UseGuards(JwtAuthGuard, UserTokenGuard)
-  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @Throttle({ default: { limit: 10, ttl: 60000 }, auth: { limit: 10, ttl: 60000 } })
   async revokeSession(
     @CurrentUser() user: AuthenticatedUser,
     @Param("id", ParseUUIDPipe) id: string,

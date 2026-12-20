@@ -166,6 +166,7 @@ function prismaMock() {
       },
     };
     mocks.$transaction = jest.fn(async (fn: (tx: unknown) => unknown) => fn(mocks));
+    mocks.$executeRaw = jest.fn(async () => 1);
     return mocks as any;
   }
 
@@ -349,6 +350,17 @@ describe("AuthService", () => {
     // No Set-Cookie on the fail-closed path: nothing new was issued.
     expect((res.cookie as jest.Mock).mock.calls.length).toBe(cookiesBefore);
     expect(security.log).toHaveBeenCalledWith("identity-1", "refresh.reuse_detected", expect.anything());
+  });
+
+  it("pins HS256 for refresh verification (an HS512 token with the same secret is rejected)", async () => {
+    const { service, res } = setup();
+    const { sign } = await import("jsonwebtoken");
+    const forged = sign(
+      { sub: "ifal@pid", jti: "jti-x", type: "refresh" },
+      "refresh-secret-test",
+      { issuer: "peridot-id", audience: "pid-refresh", algorithm: "HS512", expiresIn: "1h" },
+    );
+    await expect(service.rotateSession(reqWithToken(forged), res as never)).rejects.toThrow("Invalid refresh token");
   });
 
   it("rejects a forged refresh token", async () => {

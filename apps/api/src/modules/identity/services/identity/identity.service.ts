@@ -32,16 +32,21 @@ export class IdentityService {
   }
 
   async unlinkCredential(pid: string, credentialId: string): Promise<void> {
-    const credential = await this.prisma.identityCredential.findFirst({
-      where: { id: credentialId, pid },
-      select: { id: true },
+    // H4: count + delete under the shared identity-row lock so two concurrent
+    // unlinks cannot both pass the last-method guard and leave zero logins.
+    await this.prisma.$transaction(async (tx) => {
+      await lockIdentityRow(tx, pid);
+      const credential = await tx.identityCredential.findFirst({
+        where: { id: credentialId, pid },
+        select: { id: true },
+      });
+      if (!credential) throw new NotFoundException("Credential not found");
+
+      const count = await tx.identityCredential.count({ where: { pid } });
+      if (count <= 1) throw new BadRequestException("Kamu butuh minimal satu credential untuk login");
+
+      await tx.identityCredential.delete({ where: { id: credentialId } });
     });
-    if (!credential) throw new NotFoundException("Credential not found");
-
-    const count = await this.prisma.identityCredential.count({ where: { pid } });
-    if (count <= 1) throw new BadRequestException("Kamu butuh minimal satu credential untuk login");
-
-    await this.prisma.identityCredential.delete({ where: { id: credentialId } });
   }
 
   /**

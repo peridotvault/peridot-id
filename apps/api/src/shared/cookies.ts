@@ -41,8 +41,10 @@ export function accountRefreshCookieNames(cookies: Record<string, string> | unde
  *   cookies stay Lax until a CSRF guard lands.
  * - `__Host-` prefix considered and deliberately NOT adopted (ANT-228): it
  *   forbids the `Domain` attribute, which dual-serve needs when per-env
- *   cross-subdomain visibility is pinned. `Path=/` + `Secure` + `HttpOnly`
- *   gives equivalent fixation resistance without breaking dual-serve.
+ *   cross-subdomain visibility is pinned. `Secure` + `HttpOnly` + `Path=/`
+ *   are NOT equivalent fixation resistance: sibling hosts under a shared
+ *   `COOKIE_DOMAIN` (e.g. `.peridot.id`) can still set parent-domain cookies.
+ *   Sibling origins are trusted deployment boundaries, not cookie isolation.
  */
 function cookieAttrs(config: ConfigService): { secure: boolean; domain: string; sameSite: "lax" | "strict" | "none" } {
   const get = (key: string, def?: string): unknown => config.get(key, def);

@@ -40,6 +40,14 @@ const cookieExtractor = (req: Request, walletOrigin?: string | null): string | n
  */
 const READ_SCOPE_WRITE_ALLOW = [/^\/v1\/fiat\/deposits\/[^/]+\/sync\/?$/];
 
+/**
+ * M3: default `pid-sso` read tokens are least-privilege identity reads only —
+ * identity + profile + internal introspection. Balance, ledger, account, fiat,
+ * agent-payments, credential/passkey lists and every other resource are denied
+ * unless a separately named, explicitly consented permission is added later.
+ */
+const SSO_READ_ALLOW = [/^\/v1\/identity\/me\/?$/, /^\/v1\/profile(\/|$)/, /^\/v1\/auth\/introspect\/?$/];
+
 @Injectable()
 export class JwtAuthGuard extends AuthGuard("jwt") {
   private readonly logger = new Logger(JwtAuthGuard.name);
@@ -83,7 +91,7 @@ export class JwtAuthGuard extends AuthGuard("jwt") {
       // they can never be introspected on mainnet — verify the local signature
       // first. User sessions are never minted here, so a local pass is always
       // an app token.
-      const local = this.localAppToken(req);
+      const local = await this.localAppToken(req);
       if (local) {
         this.assertMethodAllowed(local, req);
         (req as Request & { user?: unknown }).user = local;
@@ -101,6 +109,7 @@ export class JwtAuthGuard extends AuthGuard("jwt") {
         ...(session.scope ? { scope: session.scope } : {}),
         ...(session.app ? { app: session.app } : {}),
         ...(session.role ? { role: session.role } : {}),
+        ...(session.sso ? { sso: true } : {}),
       };
       return true;
     }
@@ -111,11 +120,18 @@ export class JwtAuthGuard extends AuthGuard("jwt") {
    * Locally-signed app token for this testnet request, or null (then the guard
    * falls back to mainnet introspection). Only the `pid-app` audience passes.
    */
-  private localAppToken(req: Request): { pid: string; app: string; scope?: string } | null {
+  private async localAppToken(req: Request): Promise<{ pid: string; app: string; scope?: string } | null> {
     const token = sessionToken(req);
     const secret = this.config?.get<string>("JWT_ACCESS_SECRET");
     if (!token || !secret) return null;
-    return verifyLocalAppToken(token, secret);
+    const local = verifyLocalAppToken(token, secret);
+    if (!local) return null;
+    // M4: a disabled app's locally-minted machine token stops working too.
+    if (this.prisma) {
+      const app = await this.prisma.pidApp.findUnique({ where: { clientId: local.app }, select: { isActive: true } });
+      if (!app || !app.isActive) throw new UnauthorizedException("App is not active");
+    }
+    return local;
   }
 
   /**
@@ -123,8 +139,15 @@ export class JwtAuthGuard extends AuthGuard("jwt") {
    * (`handleRequest`) and the testnet introspection path so both deployments
    * enforce exactly the same limits.
    */
-  private assertMethodAllowed(auth: { app?: string; scope?: string } | null | undefined, req: Request): void {
+  private assertMethodAllowed(auth: { app?: string; scope?: string; sso?: boolean } | null | undefined, req: Request): void {
     if (!auth) return;
+    if (auth.sso) {
+      if (req.method !== "GET" && req.method !== "HEAD") throw new ForbiddenException("This token is read-only");
+      if (!SSO_READ_ALLOW.some((re) => re.test(req.path))) {
+        throw new ForbiddenException("This token is not authorized for this resource");
+      }
+      return;
+    }
     if (auth.scope === "read") {
       if (req.method !== "GET" && req.method !== "HEAD" && !READ_SCOPE_WRITE_ALLOW.some((re) => re.test(req.path))) {
         throw new ForbiddenException("This token is read-only");
@@ -156,7 +179,7 @@ export class JwtAuthGuard extends AuthGuard("jwt") {
     context: ExecutionContext,
   ): TUser {
     const authed = super.handleRequest(err, user, info, context, undefined);
-    this.assertMethodAllowed(authed as { app?: string; scope?: string } | null, context.switchToHttp().getRequest<Request>());
+    this.assertMethodAllowed(authed as { app?: string; scope?: string; sso?: boolean } | null, context.switchToHttp().getRequest<Request>());
     return authed;
   }
 }

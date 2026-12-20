@@ -6,6 +6,8 @@ export interface AuthenticatedUser {
   app?: string;
   /** "read" = token is limited to safe (GET) routes. */
   scope?: string;
+  /** SSO audience (`pid-sso`) read token — default identity/profile allowlist only. */
+  sso?: boolean;
   /** Provider that authenticated this browser session, when known. */
   method?: string;
   /** Identity role — set only on the testnet path, from mainnet introspection. */

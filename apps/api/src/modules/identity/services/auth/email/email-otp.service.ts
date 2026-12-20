@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, ServiceUnavailableException } from "@nestjs/common";
+import { Prisma } from "@prisma/client";
 import { ThrottlerException } from "@nestjs/throttler";
 import { ConfigService } from "@nestjs/config";
 import { createHash, hkdfSync, randomInt, timingSafeEqual } from "node:crypto";
@@ -70,36 +71,63 @@ export class EmailOtpService {
     return emailOtpPepper((key, def) => this.config.get(key, def));
   }
 
+  private normalizeEmail(email: string): string {
+    return email.trim().toLowerCase();
+  }
+
+  /**
+   * Serialize all OTP state transitions for one normalized email in a
+   * transaction with a Postgres advisory lock (M2). Concurrent wrong guesses,
+   * correct verifies, starts at cooldown/hourly boundaries, and resends then
+   * observe one ordered history — no lost attempt/budget increments.
+   */
+  private withEmailLock<T>(email: string, fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('email-otp'), hashtext(${`email-otp:${email}`}))`;
+      return fn(tx);
+    });
+  }
+
   /**
    * Issue a fresh code and send it. Always resolves { ok: true } — even for
    * unknown emails and even when the sender is unconfigured (dev fallback) —
    * so the response never reveals whether an address has an account.
    * Rate limits (cooldown + hourly cap) 429 regardless of account existence.
+   *
+   * Resend invalidation is explicit: issuing a new code supersedes (consumes)
+   * every older still-live code for the email, so only the newest code works.
    */
   async request(email: string, requestIp: string | undefined): Promise<{ ok: true }> {
+    const normalized = this.normalizeEmail(email);
     const now = new Date();
-    const recent = await this.prisma.emailOtp.findMany({
-      where: { email, createdAt: { gt: new Date(now.getTime() - 60 * 60 * 1000) } },
-      orderBy: { createdAt: "desc" },
-      select: { createdAt: true, consumedAt: true, expiresAt: true },
-    });
-    if (recent.length >= OTP_MAX_PER_HOUR) throw new ThrottlerException("Too many codes requested — try again later.");
-    const live = recent.find((r) => !r.consumedAt && r.expiresAt > now);
-    if (live && now.getTime() - live.createdAt.getTime() < OTP_RESEND_COOLDOWN_MS) {
-      throw new ThrottlerException("A code was just sent — wait a minute before requesting another.");
-    }
-
     const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
-    await this.prisma.emailOtp.create({
-      data: {
-        email,
-        codeHash: hashCode(code, this.pepper()),
-        expiresAt: new Date(now.getTime() + OTP_TTL_MS),
-        requestIp: requestIp ?? null,
-      },
+    await this.withEmailLock(normalized, async (tx) => {
+      const recent = await tx.emailOtp.findMany({
+        where: { email: normalized, createdAt: { gt: new Date(now.getTime() - 60 * 60 * 1000) } },
+        orderBy: { createdAt: "desc" },
+        select: { createdAt: true, consumedAt: true, expiresAt: true },
+      });
+      if (recent.length >= OTP_MAX_PER_HOUR) throw new ThrottlerException("Too many codes requested — try again later.");
+      const live = recent.find((r) => !r.consumedAt && r.expiresAt > now);
+      if (live && now.getTime() - live.createdAt.getTime() < OTP_RESEND_COOLDOWN_MS) {
+        throw new ThrottlerException("A code was just sent — wait a minute before requesting another.");
+      }
+      // A new code invalidates older live rows atomically in the same lock.
+      await tx.emailOtp.updateMany({
+        where: { email: normalized, consumedAt: null },
+        data: { consumedAt: now },
+      });
+      await tx.emailOtp.create({
+        data: {
+          email: normalized,
+          codeHash: hashCode(code, this.pepper()),
+          expiresAt: new Date(now.getTime() + OTP_TTL_MS),
+          requestIp: requestIp ?? null,
+        },
+      });
     });
     try {
-      await this.email.sendOtp(email, code);
+      await this.email.sendOtp(normalized, code);
     } catch (err) {
       if (err instanceof ServiceUnavailableException) throw err;
       throw new ServiceUnavailableException("Couldn't send the code — please try again.");
@@ -109,32 +137,46 @@ export class EmailOtpService {
 
   /**
    * Consume the latest live code for the email. Returns the verified email.
-   * Wrong codes increment attempts (5 strikes invalidates the row); every
-   * failure is the same generic message so guesses learn nothing.
+   * Wrong codes increment attempts atomically (5 strikes invalidates the row);
+   * consumption is a conditional update so only one parallel verify succeeds.
+   * Every failure is the same generic message so guesses learn nothing.
    */
   async verify(email: string, code: string): Promise<string> {
     if (!this.email.isConfigured()) {
       throw new ServiceUnavailableException("Email sign-in is not available right now — please try again later.");
     }
-    const now = new Date();
-    const row = await this.prisma.emailOtp.findFirst({
-      where: { email, consumedAt: null, expiresAt: { gt: now } },
-      orderBy: { createdAt: "desc" },
-    });
-    if (!row) throw new BadRequestException("That code is invalid or expired — request a new one.");
-    if (row.attempts >= OTP_MAX_ATTEMPTS) {
-      await this.prisma.emailOtp.update({ where: { id: row.id }, data: { consumedAt: now } });
-      throw new BadRequestException("That code is invalid or expired — request a new one.");
-    }
-    if (!codesEqual(hashCode(code, this.pepper()), row.codeHash)) {
-      const attempts = row.attempts + 1;
-      await this.prisma.emailOtp.update({
-        where: { id: row.id },
-        data: attempts >= OTP_MAX_ATTEMPTS ? { attempts, consumedAt: now } : { attempts },
+    const normalized = this.normalizeEmail(email);
+    const generic = () => new BadRequestException("That code is invalid or expired — request a new one.");
+    const outcome = await this.withEmailLock(normalized, async (tx) => {
+      const now = new Date();
+      const row = await tx.emailOtp.findFirst({
+        where: { email: normalized, consumedAt: null, expiresAt: { gt: now } },
+        orderBy: { createdAt: "desc" },
       });
-      throw new BadRequestException("That code is invalid or expired — request a new one.");
-    }
-    await this.prisma.emailOtp.update({ where: { id: row.id }, data: { consumedAt: now } });
-    return email;
+      if (!row) return { ok: false as const };
+      if (row.attempts >= OTP_MAX_ATTEMPTS) {
+        await tx.emailOtp.updateMany({ where: { id: row.id, consumedAt: null }, data: { consumedAt: now } });
+        return { ok: false as const };
+      }
+      if (!codesEqual(hashCode(code, this.pepper()), row.codeHash)) {
+        const incremented = await tx.emailOtp.updateMany({
+          where: { id: row.id, consumedAt: null, expiresAt: { gt: now }, attempts: { lt: OTP_MAX_ATTEMPTS } },
+          data: { attempts: { increment: 1 } },
+        });
+        if (incremented.count !== 1) return { ok: false as const };
+        await tx.emailOtp.updateMany({
+          where: { id: row.id, consumedAt: null, attempts: { gte: OTP_MAX_ATTEMPTS } },
+          data: { consumedAt: now },
+        });
+        return { ok: false as const };
+      }
+      const consumed = await tx.emailOtp.updateMany({
+        where: { id: row.id, consumedAt: null, expiresAt: { gt: now }, attempts: { lt: OTP_MAX_ATTEMPTS } },
+        data: { consumedAt: now },
+      });
+      return consumed.count === 1 ? { ok: true as const } : { ok: false as const };
+    });
+    if (!outcome.ok) throw generic();
+    return normalized;
   }
 }

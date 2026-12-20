@@ -4,6 +4,7 @@
 // sharing. Single-use, short TTL, bound to the issuing identity.
 
 import { BadRequestException, Injectable, Logger, UnauthorizedException } from "@nestjs/common";
+import { Prisma } from "@prisma/client";
 import { ConfigService } from "@nestjs/config";
 import { JwtService } from "@nestjs/jwt";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
@@ -21,6 +22,8 @@ import {
   ttlSeconds,
 } from "../../../../shared/app-config";
 import { PidAppsService } from "./apps.service";
+import { lockIdentityRow } from "../identity/identity.service";
+import { rpScope } from "../../../../shared/rp-scope";
 import { UsageService } from "../usage/usage.service";
 
 // Single-use SSO exchange code TTL (ANT-368: 60s, was 5min — bounds the
@@ -76,6 +79,7 @@ export interface SsoIdentity {
   /** @deprecated one-release shim for relying parties — identical to `pid`, removed next release. */
   identityId: string;
   profile: { displayName: string | null; avatarUrl: string | null };
+  /** Only the credential that actually signed in (M3: not every linked provider). */
   credentials: { provider: string; email: string | null }[];
   /**
    * App-scoped bearer token for the relying party's backend to call PeridotID
@@ -106,20 +110,7 @@ export interface SsoRefreshResult {
   refreshExpiresIn: number;
 }
 
-/**
- * Stable per-origin scope label for an RP session (`rp_live2dev_com`), within
- * SCOPE_RE. It is what Settings lists and what "Disconnect app" revokes.
- */
-export function rpScope(origin: string): string {
-  let host = "app";
-  try {
-    host = new URL(origin).hostname.toLowerCase();
-  } catch {
-    // unparseable origin — keep the generic label
-  }
-  const slug = host.replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 29);
-  return `rp_${slug || "app"}`;
-}
+export { rpScope };
 
 /** Validated cross-domain return target: where to redirect + which app asked.
  * `isVerified` mirrors the app's operator-verified flag (H4): auto-issue login
@@ -240,6 +231,25 @@ export function decodeState(state: string): { returnTo: string; clientId?: strin
     // not encoded — fall through to the legacy plain-returnTo form
   }
   return { returnTo: state };
+}
+
+/** IdentityCredential.provider values that can be the actual sign-in method. */
+function signInCredentialProviders(method: string | null): string[] {
+  switch (method) {
+    case "google":
+      return ["google"];
+    case "email":
+      return ["email"];
+    case "solana":
+    case "phantom":
+      return ["solana"];
+    case "evm":
+    case "metamask":
+      return ["evm"];
+    default:
+      // passkey (authority, not an IdentityCredential) or unknown: no linked email.
+      return [];
+  }
 }
 
 @Injectable()
@@ -500,15 +510,24 @@ export class SsoService {
       },
     });
 
+    // M3: the RP receives only the credential that actually authenticated this
+    // sign-in (its provider/email) — never every linked provider/email.
+    const signInProviders = signInCredentialProviders(row.providerCode);
     const [profile, credentials] = await Promise.all([
       this.prisma.profile.findUnique({ where: { pid: row.pid } }),
-      this.prisma.identityCredential.findMany({ where: { pid: row.pid }, select: { provider: true, email: true } }),
+      signInProviders.length
+        ? this.prisma.identityCredential.findMany({
+            where: { pid: row.pid, provider: { in: signInProviders } },
+            select: { provider: true, email: true },
+          })
+        : Promise.resolve([]),
     ]);
 
     await this.security.log(row.pid, "sso.code.consumed", {});
 
-    // App-scoped bearer for RP backend reads (balance/ledger). The RP keeps it
-    // server-side; the browser only ever sees the RP's own session.
+    // App-scoped bearer for the RP backend. M3 default least privilege:
+    // identity/profile only (no balance/ledger/credential reads). The RP keeps
+    // it server-side; the browser only ever sees the RP's own session.
     const access = await this.mintSsoAccess(row.pid, row.clientId);
     // Sliding refresh credential: the 24h bearer is renewed without the user
     // until the RP stops refreshing (or the owner disconnects the app).
@@ -542,6 +561,7 @@ export class SsoService {
         secret: this.config.getOrThrow<string>("JWT_REFRESH_SECRET"),
         issuer: JWT_ISSUER,
         audience: JWT_AUD_RP_REFRESH,
+        algorithms: ["HS256"],
       });
     } catch {
       throw new UnauthorizedException("Invalid refresh token");
@@ -549,53 +569,99 @@ export class SsoService {
     if (payload.type !== "refresh" || !payload.sub || !payload.jti) {
       throw new UnauthorizedException("Invalid refresh token");
     }
-    const session = await this.prisma.session.findUnique({
-      where: { id: payload.jti },
-      include: { device: true },
-    });
-    // Only RP sessions rotate here — a first-party cookie refresh token
-    // presented by mistake fails closed (it has no `rp_` scope).
-    if (!session || !session.scope?.startsWith("rp_")) throw new UnauthorizedException("Invalid refresh token");
-    if (session.revokedAt || session.expiresAt <= new Date()) {
+    const pid = payload.sub;
+    const jti = payload.jti;
+    const now = new Date();
+    // M1: rotation is one transaction serialized on the identity row, so a
+    // concurrent second rotation cannot mint a second live branch and a
+    // family/global revoke cannot miss an in-flight successor.
+    const outcome = await this.prisma.$transaction(async (tx): Promise<
+      | { error: UnauthorizedException; reuse?: { pid: string; deviceId: string; jti: string; scope: string } }
+      | { result: SsoRefreshResult }
+    > => {
+      await lockIdentityRow(tx, pid);
+      const session = await tx.session.findUnique({
+        where: { id: jti },
+        include: { device: true },
+      });
+      // Only RP sessions rotate here — a first-party cookie refresh token
+      // presented by mistake fails closed (it has no `rp_` scope).
+      if (!session || !session.scope?.startsWith("rp_")) throw new UnauthorizedException("Invalid refresh token");
+      const invalid = new UnauthorizedException("Refresh token revoked");
       if (session.revokedAt) {
-        // Replay of a rotated token: revoke the whole app session family, log it.
-        await this.prisma.session.updateMany({
+        // Replay of a rotated token: revoke the whole app session family.
+        await tx.session.updateMany({
           where: { deviceId: session.deviceId },
-          data: { revokedAt: new Date() },
+          data: { revokedAt: now },
         });
-        await this.security.log(session.device.pid, "refresh.reuse_detected", {
-          deviceId: session.deviceId,
-          jti: payload.jti,
-          scope: session.scope,
+        return { error: invalid, reuse: { pid: session.device.pid, deviceId: session.deviceId, jti, scope: session.scope } };
+      }
+      if (session.expiresAt <= now) return { error: invalid };
+
+      // M4: disabling an app ends its RP refresh authority immediately. Check
+      // live app state inside the lock before rotating.
+      if (payload.app) {
+        const app = await tx.pidApp.findUnique({ where: { clientId: payload.app }, select: { isActive: true } });
+        if (!app || !app.isActive) {
+          await tx.session.updateMany({
+            where: { deviceId: session.deviceId, revokedAt: null },
+            data: { revokedAt: now },
+          });
+          return { error: invalid };
+        }
+      }
+
+      const consumed = await tx.session.updateMany({
+        where: { id: jti, revokedAt: null, expiresAt: { gt: now } },
+        data: { revokedAt: now },
+      });
+      if (consumed.count !== 1) {
+        await tx.session.updateMany({
+          where: { deviceId: session.deviceId, revokedAt: null },
+          data: { revokedAt: now },
+        });
+        return { error: invalid, reuse: { pid: session.device.pid, deviceId: session.deviceId, jti, scope: session.scope } };
+      }
+
+      const access = await this.mintSsoAccess(pid, payload.app ?? null);
+      const next = await this.issueRpSession(
+        pid,
+        session.scope,
+        session.device.authMethod,
+        payload.app ?? null,
+        session.deviceId,
+        jti,
+        tx,
+      );
+      return {
+        result: {
+          pid,
+          identityId: pid,
+          accessToken: access.accessToken,
+          expiresIn: access.expiresIn,
+          refreshToken: next.refreshToken,
+          refreshExpiresIn: next.expiresIn,
+        },
+      };
+    });
+    if ("error" in outcome) {
+      if (outcome.reuse) {
+        await this.security.log(outcome.reuse.pid, "refresh.reuse_detected", {
+          deviceId: outcome.reuse.deviceId,
+          jti: outcome.reuse.jti,
+          scope: outcome.reuse.scope,
         });
       }
-      throw new UnauthorizedException("Refresh token revoked");
+      throw outcome.error;
     }
-
-    await this.prisma.session.update({ where: { id: payload.jti }, data: { revokedAt: new Date() } });
-    const access = await this.mintSsoAccess(payload.sub, payload.app ?? null);
-    const next = await this.issueRpSession(
-      payload.sub,
-      session.scope,
-      session.device.authMethod,
-      payload.app ?? null,
-      session.deviceId,
-      payload.jti,
-    );
-    return {
-      pid: payload.sub,
-      identityId: payload.sub,
-      accessToken: access.accessToken,
-      expiresIn: access.expiresIn,
-      refreshToken: next.refreshToken,
-      refreshExpiresIn: next.expiresIn,
-    };
+    return outcome.result;
   }
 
   private async mintSsoAccess(pid: string, clientId?: string | null): Promise<{ accessToken: string; expiresIn: number }> {
     const ttl = SSO_EXCHANGE_TOKEN_TTL;
     const accessToken = await this.jwt.signAsync(
-      // scope:"read" — the RP backend may only GET (balance/ledger), never write.
+      // scope:"read" — GET only, and JwtAuthGuard additionally restricts the
+      // SSO audience to the identity/profile allowlist (M3).
       { sub: pid, type: "access", scope: "read", ...(clientId ? { app: clientId } : {}) },
       {
         secret: this.config.getOrThrow<string>("JWT_ACCESS_SECRET"),
@@ -615,6 +681,7 @@ export class SsoService {
     clientId?: string | null,
     deviceId?: string,
     rotatedFrom?: string,
+    db: PrismaService | Prisma.TransactionClient = this.prisma,
   ): Promise<{ refreshToken: string; expiresIn: number }> {
     const jti = randomUUID();
     const refreshToken = await this.jwt.signAsync(
@@ -628,12 +695,12 @@ export class SsoService {
     );
     let device = deviceId;
     if (!device) {
-      const created = await this.prisma.device.create({ data: { pid, userAgent: null, authMethod } });
+      const created = await db.device.create({ data: { pid, userAgent: null, authMethod } });
       device = created.id;
     } else {
-      await this.prisma.device.update({ where: { id: device }, data: { lastSeenAt: new Date() } });
+      await db.device.update({ where: { id: device }, data: { lastSeenAt: new Date() } });
     }
-    await this.prisma.session.create({
+    await db.session.create({
       data: {
         id: jti,
         deviceId: device,
@@ -686,13 +753,18 @@ export class SsoService {
   async revokeGrant(pid: string, id: string): Promise<void> {
     const grant = await this.prisma.ssoGrant.findUnique({ where: { id } });
     if (!grant || grant.pid !== pid) return;
-    await this.prisma.ssoGrant.updateMany({
-      where: { id, pid },
-      data: { revokedAt: new Date() },
-    });
-    await this.prisma.session.updateMany({
-      where: { device: { pid }, scope: rpScope(grant.origin), revokedAt: null },
-      data: { revokedAt: new Date() },
+    // M1: lock the identity row so an in-flight rotation cannot mint a
+    // successor after this revoke's session sweep.
+    await this.prisma.$transaction(async (tx) => {
+      await lockIdentityRow(tx, pid);
+      await tx.ssoGrant.updateMany({
+        where: { id, pid },
+        data: { revokedAt: new Date() },
+      });
+      await tx.session.updateMany({
+        where: { device: { pid }, scope: rpScope(grant.origin), revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
     });
   }
 }

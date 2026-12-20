@@ -7,7 +7,7 @@ const TEST_ENC_KEY = "ab".repeat(32);
 
 function setup(encKey: string | null = TEST_ENC_KEY) {
   const rows = new Map<string, Record<string, unknown>>();
-  const prisma = {
+  const prisma: Record<string, any> = {
     pidApp: {
       create: jest.fn(async ({ data }: { data: Record<string, unknown> }) => {
         const row = { id: "app-1", isActive: true, ...data };
@@ -28,6 +28,13 @@ function setup(encKey: string | null = TEST_ENC_KEY) {
         return row;
       }),
     },
+    ssoGrant: { findMany: jest.fn(async () => [] as Array<{ origin: string }>) },
+    session: {
+      findMany: jest.fn(async () => [] as Array<{ device: { pid: string } }>),
+      updateMany: jest.fn(async () => ({ count: 0 })),
+    },
+    $transaction: jest.fn(async (fn: (tx: unknown) => unknown) => fn(prisma)),
+    $executeRaw: jest.fn(async () => 1),
   };
   const config = { get: (k: string, d?: string) => (k === "PID_SECRETS_ENC_KEY" ? (encKey ?? d ?? "") : (d ?? "")) };
   return { prisma, service: new PidAppsService(prisma as never, config as never) };

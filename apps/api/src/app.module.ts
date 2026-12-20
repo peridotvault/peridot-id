@@ -4,7 +4,7 @@ import { ConfigModule } from "@nestjs/config";
 import { APP_GUARD, APP_INTERCEPTOR } from "@nestjs/core";
 import { EtagInterceptor } from "./shared/etag.interceptor";
 import { ThrottlerGuard, ThrottlerModule } from "@nestjs/throttler";
-import { skipIfAnon, skipIfAuthed, USER_THROTTLER, userThrottleTracker } from "./shared/user-throttle";
+import { AUTH_THROTTLER, authThrottleTracker, skipIfAnon, skipIfAuthed, skipUnlessAuthThrottle, USER_THROTTLER, userThrottleTracker } from "./shared/user-throttle";
 import { AccountModule } from "./modules/money/api/account/account.module";
 import { AdminModule } from "./modules/money/api/admin/admin.module";
 import { AuthModule } from "./modules/identity/api/auth/auth.module";
@@ -32,6 +32,17 @@ import { AgentPaymentsModule } from "./modules/money/api/agent-payments/agent-pa
 import { AgentPaymentsService } from "./modules/money/services/agent-payments/agent-payments.service";
 import { AGENT_PAYMENTS_PORT } from "./shared/agent-payments";
 
+/** Global throttler tiers (exported so HTTP tests exercise the real policy). */
+export const THROTTLER_CONFIG = [
+  { name: "default", ttl: 60000, limit: 300, skipIf: skipIfAuthed },
+  { ...USER_THROTTLER, skipIf: skipIfAnon, getTracker: userThrottleTracker },
+  // M2: auth/OTP routes carry a dedicated tier that no authenticated session
+  // can skip (`skipIfAuthed` only governs the default tier).
+  { ...AUTH_THROTTLER, skipIf: skipUnlessAuthThrottle, getTracker: authThrottleTracker },
+  { ...XP_INTAKE_APP_THROTTLER, skipIf: skipUnlessIntake, getTracker: xpIntakeAppTracker },
+  { ...XP_INTAKE_APP_PID_THROTTLER, skipIf: skipUnlessIntake, getTracker: xpIntakeAppPidTracker },
+];
+
 /**
  * Composition-root wiring for the narrow Agent Payments seam (PRD §3):
  * identity MCP injects the shared token, money provides the implementation.
@@ -56,12 +67,7 @@ class AgentPaymentsBridgeModule {}
     // anonymous requests keep the per-IP 300/min bucket. Page-flipping while
     // logged in can never trip the anonymous budget, and a forged `sub`
     // falls back to the IP bucket (see user-throttle.ts).
-    ThrottlerModule.forRoot([
-      { name: "default", ttl: 60000, limit: 300, skipIf: skipIfAuthed },
-      { ...USER_THROTTLER, skipIf: skipIfAnon, getTracker: userThrottleTracker },
-      { ...XP_INTAKE_APP_THROTTLER, skipIf: skipUnlessIntake, getTracker: xpIntakeAppTracker },
-      { ...XP_INTAKE_APP_PID_THROTTLER, skipIf: skipUnlessIntake, getTracker: xpIntakeAppPidTracker },
-    ]),
+    ThrottlerModule.forRoot(THROTTLER_CONFIG),
     PrismaModule,
     MarketModule,
     HealthModule,

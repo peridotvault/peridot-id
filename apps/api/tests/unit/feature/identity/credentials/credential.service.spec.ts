@@ -36,7 +36,7 @@ function setup() {
     get: jest.fn((key: string) => (key === "WEBAUTHN_RP_ID" ? "localhost" : undefined)),
   };
   const security = mockSecurity();
-  const prisma = {
+  const prisma: Record<string, any> = {
     identity: {
       findUnique: jest.fn(async () => ({ status: "active" })),
     },
@@ -54,10 +54,13 @@ function setup() {
         ...args.data,
       })),
       update: jest.fn(async () => ({})),
+      updateMany: jest.fn(async () => ({ count: 1 })),
     },
     profile: {
       findUnique: jest.fn(async () => ({ displayName: "Peridot" })),
     },
+    $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(prisma)),
+    $executeRaw: jest.fn(async () => 1),
   };
   const service = new CredentialService(prisma as never, config as never, security as never, mockRevocations() as never);
   return { service, prisma, config, security };

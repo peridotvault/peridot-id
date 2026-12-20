@@ -21,6 +21,7 @@ import { SsoService } from "../sso.service";
 import { UsageService } from "../../usage/usage.service";
 import { normalizeWalletAddress, verifyWalletSignature, type WalletNamespace } from "./wallet-signature";
 import { isP2002 } from "../../../../../shared/db/prisma-error";
+import { lockIdentityRow } from "../../identity/identity.service";
 
 /** Proof-of-ownership challenges are short-lived on purpose. */
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
@@ -219,24 +220,49 @@ export class WalletAuthService {
     await this.markConsumed(challenge.id);
 
     if (existing) {
-      const row = await this.prisma.identityCredential.update({
-        where: { id: existing.id },
-        data: {
-          ...(existing.pid !== pid ? { pid } : {}),
-          lastLoginAt: new Date(),
-          ...(challenge.providerCode ? { providerCode: challenge.providerCode } : {}),
-        },
-      });
-      if (existing.pid !== pid) {
-        // The caller has an active session on `pid` AND signed a link challenge
-        // with this wallet, so both sides proved control. Move the credential;
-        // nothing else on the source identity is merged or deleted.
-        await this.security.log(pid, "wallet.linked", {
-          namespace: challenge.namespace,
-          address: challenge.address,
-          movedFrom: existing.pid,
+      if (existing.pid === pid) {
+        const row = await this.prisma.identityCredential.update({
+          where: { id: existing.id },
+          data: {
+            lastLoginAt: new Date(),
+            ...(challenge.providerCode ? { providerCode: challenge.providerCode } : {}),
+          },
         });
+        return toLinkedView(row);
       }
+      // H4: moving a credential removes it from the source identity — lock both
+      // identity rows (sorted, same order as every other identity-lock holder),
+      // recount source login methods under the lock, and never leave the source
+      // with zero ways to sign in.
+      const [firstPid, secondPid] = [existing.pid, pid].sort();
+      const row = await this.prisma.$transaction(async (tx) => {
+        await lockIdentityRow(tx, firstPid);
+        if (secondPid !== firstPid) await lockIdentityRow(tx, secondPid);
+        const current = await tx.identityCredential.findUnique({ where: { id: existing.id } });
+        if (!current || current.pid !== existing.pid) {
+          throw new ConflictException("This wallet is already linked to another PeridotID");
+        }
+        const sourceCount = await tx.identityCredential.count({ where: { pid: current.pid } });
+        if (sourceCount <= 1) {
+          throw new ConflictException("This is the source account's only login method — add another before moving this wallet.");
+        }
+        return tx.identityCredential.update({
+          where: { id: existing.id },
+          data: {
+            pid,
+            lastLoginAt: new Date(),
+            ...(challenge.providerCode ? { providerCode: challenge.providerCode } : {}),
+          },
+        });
+      });
+      // The caller has an active session on `pid` AND signed a link challenge
+      // with this wallet, so both sides proved control. Move the credential;
+      // nothing else on the source identity is merged or deleted.
+      await this.security.log(pid, "wallet.linked", {
+        namespace: challenge.namespace,
+        address: challenge.address,
+        movedFrom: existing.pid,
+      });
       return toLinkedView(row);
     }
 
@@ -303,15 +329,20 @@ export class WalletAuthService {
    * identity with no login method left would be unrecoverable.
    */
   async unlink(pid: string, credentialId: string): Promise<{ ok: true }> {
-    const row = await this.prisma.identityCredential.findUnique({ where: { id: credentialId } });
-    if (!row || row.pid !== pid || !["solana", "evm"].includes(row.provider)) {
-      throw new NotFoundException("Wallet not linked");
-    }
-    const total = await this.prisma.identityCredential.count({ where: { pid } });
-    if (total <= 1) {
-      throw new ConflictException("This is your only login method — add another before unlinking this wallet.");
-    }
-    await this.prisma.identityCredential.delete({ where: { id: row.id } });
+    // H4: same identity-row lock as IdentityService.unlinkCredential.
+    const row = await this.prisma.$transaction(async (tx) => {
+      await lockIdentityRow(tx, pid);
+      const found = await tx.identityCredential.findUnique({ where: { id: credentialId } });
+      if (!found || found.pid !== pid || !["solana", "evm"].includes(found.provider)) {
+        throw new NotFoundException("Wallet not linked");
+      }
+      const total = await tx.identityCredential.count({ where: { pid } });
+      if (total <= 1) {
+        throw new ConflictException("This is your only login method — add another before unlinking this wallet.");
+      }
+      await tx.identityCredential.delete({ where: { id: found.id } });
+      return found;
+    });
     await this.security.log(pid, "wallet.unlinked", { namespace: row.provider, address: row.providerUserId });
     return { ok: true };
   }
