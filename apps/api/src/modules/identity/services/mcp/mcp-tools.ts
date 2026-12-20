@@ -121,6 +121,158 @@ export const MCP_TOOLS: McpTool[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: "peridot.request_payment",
+    title: "Request a payment for user review",
+    description:
+      "Create a bounded payment request for the user to review and approve in PeridotID. Returns the review link and expiry only — never a signature, key or spending authority. The user must separately approve and sign; this tool cannot move funds.",
+    scope: "payments:request",
+    readOnly: false,
+    inputSchema: {
+      type: "object",
+      properties: {
+        idempotencyKey: {
+          type: "string",
+          description: "Caller-chosen unique key (8–128 chars) scoped to this PID, client and grant.",
+          pattern: "^[A-Za-z0-9._:-]{8,128}$",
+        },
+        sourceRef: {
+          type: "string",
+          description: "Owned payment source reference consented in this grant.",
+          pattern: "^[A-Za-z0-9._:-]{1,64}$",
+        },
+        sourceChain: {
+          type: "string",
+          description: "CAIP-2 source chain id.",
+          pattern: "^(eip155|solana):[A-Za-z0-9._-]{1,64}$",
+        },
+        sourceAsset: {
+          type: "string",
+          description: "Canonical source asset id (<chain>/<asset>).",
+          pattern: "^(eip155|solana):[A-Za-z0-9._-]{1,64}/[A-Za-z0-9:._-]{1,128}$",
+        },
+        amount: {
+          type: "string",
+          description: "Integer base units (never floats).",
+          pattern: "^[0-9]{1,30}$",
+        },
+        amountMode: {
+          type: "string",
+          description: "exact_in (debit amount) or exact_out (recipient amount).",
+          pattern: "^(exact_in|exact_out)$",
+        },
+        destinationChain: {
+          type: "string",
+          description: "CAIP-2 destination chain id.",
+          pattern: "^(eip155|solana):[A-Za-z0-9._-]{1,64}$",
+        },
+        destinationAsset: {
+          type: "string",
+          description: "Canonical destination asset id (<chain>/<asset>).",
+          pattern: "^(eip155|solana):[A-Za-z0-9._-]{1,64}/[A-Za-z0-9:._-]{1,128}$",
+        },
+        recipient: {
+          type: "string",
+          description: "Recipient address on the destination chain.",
+          pattern: "^[A-Za-z0-9:_/.-]{8,128}$",
+        },
+        purpose: {
+          type: "string",
+          description: "Bounded plain-text purpose shown to the user during review (max 280 chars).",
+          maxLength: 280,
+        },
+        privacyMode: {
+          type: "string",
+          description: "Requested privacy mode: public, basic or advanced (subject to route limits).",
+          pattern: "^(public|basic|advanced)$",
+        },
+        expiresInSeconds: {
+          type: "string",
+          description: "Optional requested review expiry in seconds (60–900, default 600).",
+          pattern: "^[0-9]{1,5}$",
+        },
+      },
+      required: [
+        "idempotencyKey",
+        "sourceRef",
+        "sourceChain",
+        "sourceAsset",
+        "amount",
+        "amountMode",
+        "destinationChain",
+        "destinationAsset",
+        "recipient",
+        "purpose",
+        "privacyMode",
+      ],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "peridot.get_payment",
+    title: "Get payment request status",
+    description:
+      "Read one payment request created through this connection: status, version, amounts, provider/privacy summary and expiry. Cannot approve, sign or move funds.",
+    scope: "payments:read",
+    readOnly: true,
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: {
+          type: "string",
+          description: "Payment request id.",
+          pattern: "^[0-9a-fA-F-]{36}$",
+        },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "peridot.list_payments",
+    title: "List payment requests",
+    description:
+      "List payment requests created through this connection, newest first, cursor-paginated. Bounded page size; cannot approve, sign or move funds.",
+    scope: "payments:read",
+    readOnly: true,
+    inputSchema: {
+      type: "object",
+      properties: {
+        cursor: {
+          type: "string",
+          description: "Opaque cursor from the previous page.",
+          pattern: "^[A-Za-z0-9._:-]{1,64}$",
+        },
+        limit: {
+          type: "string",
+          description: "Page size 1–50 (default 20).",
+          pattern: "^[0-9]{1,2}$",
+        },
+      },
+      required: [],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "peridot.get_payment_receipt",
+    title: "Get payment receipt",
+    description:
+      "Read the minimal corroborated receipt for a completed settlement or refund. Pending, unknown or fake transaction references never produce a receipt.",
+    scope: "payments:read",
+    readOnly: true,
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: {
+          type: "string",
+          description: "Payment request id.",
+          pattern: "^[0-9a-fA-F-]{36}$",
+        },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 /** Invalid arguments. A tool error (isError), never a protocol error. */

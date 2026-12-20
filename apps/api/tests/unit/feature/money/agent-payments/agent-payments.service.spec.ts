@@ -1,0 +1,1014 @@
+import { Prisma } from "@prisma/client";
+import type {
+  AgentPaymentCaller,
+  AgentPaymentRequestInput,
+} from "@peridotvault/pid-types";
+import { AgentPaymentsService } from "../../../../../src/modules/money/services/agent-payments/agent-payments.service";
+import { AgentPaymentError } from "../../../../../src/shared/agent-payments";
+import { MockPaymentProvider } from "../../../../../src/integrations/payments/mock-payment-provider";
+import { PaymentProviderError } from "../../../../../src/integrations/payments/payment-provider";
+import type {
+  AgentPaymentGrantRow,
+  AgentPaymentSourceRow,
+} from "../../../../../src/modules/money/repositories/agent-payments/agent-payments.repository";
+
+const PID = "ifal@pid";
+const OTHER_PID = "other@pid";
+const CLIENT = "claude";
+const GRANT = "11111111-1111-4111-8111-111111111111";
+const OTHER_GRANT = "33333333-3333-4333-8333-333333333333";
+const SOURCE_ID = "22222222-2222-4222-8222-222222222222";
+const UNGRANTED_SOURCE_ID = "44444444-4444-4444-8444-444444444444";
+const OTHER_SOURCE_ID = "55555555-5555-4555-8555-555555555555";
+const SOURCE_ADDRESS = `0x${"a".repeat(40)}`;
+const UNGRANTED_ADDRESS = `0x${"d".repeat(40)}`;
+const OTHER_ADDRESS = `0x${"e".repeat(40)}`;
+const RECIPIENT = `0x${"b".repeat(40)}`;
+const CHAIN = "eip155:56";
+const ASSET = "eip155:56/slip44:60";
+const RESOURCE = "https://api.peridot.id/mcp";
+
+type IntentRow = Record<string, any>;
+
+class P2002 extends Prisma.PrismaClientKnownRequestError {
+  constructor() {
+    super("Unique constraint failed", { code: "P2002", clientVersion: "test" });
+  }
+}
+
+class FakeRepo {
+  intents = new Map<string, IntentRow>();
+  attempts: Array<Record<string, any>> = [];
+  events: Array<Record<string, any>> = [];
+  identities = new Map<string, string>([[PID, "active"], [OTHER_PID, "active"]]);
+  grants = new Map<string, AgentPaymentGrantRow>();
+  sources = new Map<string, AgentPaymentSourceRow>();
+  private counter = 0;
+
+  nextId(prefix: string): string {
+    this.counter += 1;
+    return `${prefix}-${String(this.counter).padStart(4, "0")}`;
+  }
+
+  async findByIdempotency(scope: {
+    pid: string;
+    clientId: string;
+    grantId: string;
+    environment: string;
+    idempotencyKey: string;
+  }) {
+    for (const row of this.intents.values()) {
+      if (
+        row.pid === scope.pid &&
+        row.clientId === scope.clientId &&
+        row.grantId === scope.grantId &&
+        row.environment === scope.environment &&
+        row.idempotencyKey === scope.idempotencyKey
+      ) {
+        return structuredClone(row);
+      }
+    }
+    return null;
+  }
+
+  async createIntentWithEvent(data: Record<string, any>, event: Record<string, any>) {
+    for (const row of this.intents.values()) {
+      if (
+        row.pid === data.pid &&
+        row.clientId === data.clientId &&
+        row.grantId === data.grantId &&
+        row.environment === data.environment &&
+        row.idempotencyKey === data.idempotencyKey
+      ) {
+        throw new P2002();
+      }
+    }
+    const now = new Date();
+    const id = data.id ?? this.nextId("intent");
+    const row: IntentRow = {
+      providerQuoteId: null,
+      providerQuoteVersion: null,
+      providerRef: null,
+      quote: null,
+      depositAddress: null,
+      refundAddress: null,
+      feeAsset: null,
+      feeAmount: null,
+      maxFeeAmount: null,
+      sourceAmount: null,
+      destinationAmount: null,
+      destinationMinAmount: null,
+      approvalDigest: null,
+      fundingPlan: null,
+      dispatchClaimId: null,
+      signedOperationRef: null,
+      chainTxHash: null,
+      outcome: null,
+      quoteExpiresAt: null,
+      executionExpiresAt: null,
+      approvedAt: null,
+      rejectedAt: null,
+      cancelledAt: null,
+      completedAt: null,
+      refundedAt: null,
+      failedAt: null,
+      version: 1,
+      status: "preparing",
+      ...data,
+      id,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.intents.set(id, row);
+    this.events.push({
+      id: this.nextId("evt"),
+      intentId: id,
+      attemptId: null,
+      type: event.type,
+      actor: event.actor,
+      data: event.data,
+      createdAt: now,
+    });
+    return structuredClone(row);
+  }
+
+  async findById(id: string) {
+    const row = this.intents.get(id);
+    return row ? structuredClone(row) : null;
+  }
+
+  async findUserIntent(pid: string, id: string) {
+    const row = this.intents.get(id);
+    return row && row.pid === pid ? structuredClone(row) : null;
+  }
+
+  async findAgentIntent(pid: string, clientId: string, grantId: string, id: string) {
+    const row = this.intents.get(id);
+    return row && row.pid === pid && row.clientId === clientId && row.grantId === grantId
+      ? structuredClone(row)
+      : null;
+  }
+
+  async transitionIntent(args: Record<string, any>) {
+    const row = this.intents.get(args.id);
+    if (!row) return null;
+    if (args.pid !== undefined && row.pid !== args.pid) return null;
+    if (row.version !== args.expectedVersion) return null;
+    if (!args.from.includes(row.status)) return null;
+    const extra = args.extraWhere ?? {};
+    if (extra.dispatchClaimIdNull && row.dispatchClaimId !== null) return null;
+    if (extra.expiresAtGt && !(row.expiresAt.getTime() > extra.expiresAtGt.getTime())) return null;
+    if (
+      extra.executionExpiresAtGt &&
+      row.executionExpiresAt &&
+      !(row.executionExpiresAt.getTime() > extra.executionExpiresAtGt.getTime())
+    ) {
+      return null;
+    }
+    Object.assign(row, args.data);
+    row.version = row.version + 1;
+    row.updatedAt = new Date();
+    this.events.push({
+      id: this.nextId("evt"),
+      intentId: row.id,
+      attemptId: args.event.attemptId ?? null,
+      type: args.event.type,
+      actor: args.event.actor,
+      data: args.event.data,
+      createdAt: new Date(),
+    });
+    return structuredClone(row);
+  }
+
+  async claimDispatch(args: Record<string, any>) {
+    const row = this.intents.get(args.id);
+    if (!row) return null;
+    if (row.pid !== args.pid || row.status !== "approved" || row.version !== args.expectedVersion) return null;
+    if (row.dispatchClaimId !== null) return null;
+    if (!(row.expiresAt.getTime() > args.now.getTime())) return null;
+    if (row.executionExpiresAt && !(row.executionExpiresAt.getTime() > args.now.getTime())) return null;
+    row.status = "submitting";
+    row.version += 1;
+    row.dispatchClaimId = args.dispatchClaimId;
+    row.signedOperationRef = args.signedOperationRef;
+    row.chainTxHash = args.chainTxHash;
+    row.updatedAt = args.now;
+    const attemptNo =
+      Math.max(0, ...this.attempts.filter((a) => a.intentId === row.id).map((a) => a.attemptNo)) + 1;
+    const attempt = {
+      id: this.nextId("att"),
+      intentId: row.id,
+      attemptNo,
+      kind: "dispatch",
+      dispatchClaimId: args.dispatchClaimId,
+      status: "submitted",
+      chainTxHash: args.chainTxHash,
+      signedOperationRef: args.signedOperationRef,
+      providerRef: row.providerRef,
+      data: {},
+      createdAt: args.now,
+      updatedAt: args.now,
+    };
+    this.attempts.push(attempt);
+    this.events.push({
+      id: this.nextId("evt"),
+      intentId: row.id,
+      attemptId: attempt.id,
+      type: "dispatch_claimed",
+      actor: "user",
+      data: {},
+      createdAt: args.now,
+    });
+    return { intent: structuredClone(row), attempt: structuredClone(attempt) };
+  }
+
+  async recordReconciliationAttempt(args: Record<string, any>) {
+    const attemptNo =
+      Math.max(0, ...this.attempts.filter((a) => a.intentId === args.intentId).map((a) => a.attemptNo)) + 1;
+    const attempt = {
+      id: this.nextId("att"),
+      intentId: args.intentId,
+      attemptNo,
+      kind: args.kind,
+      dispatchClaimId: null,
+      status: args.status,
+      chainTxHash: args.chainTxHash ?? null,
+      signedOperationRef: null,
+      providerRef: args.providerRef ?? null,
+      data: args.data,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    this.attempts.push(attempt);
+    this.events.push({
+      id: this.nextId("evt"),
+      intentId: args.intentId,
+      attemptId: attempt.id,
+      type: args.event.type,
+      actor: args.event.actor,
+      data: args.event.data,
+      createdAt: new Date(),
+    });
+    return structuredClone(attempt);
+  }
+
+  async updateLatestDispatchAttempt(intentId: string, status: string) {
+    const matching = this.attempts
+      .filter((a) => a.intentId === intentId && a.kind === "dispatch")
+      .sort((a, b) => b.attemptNo - a.attemptNo);
+    if (matching[0]) matching[0].status = status;
+  }
+
+  async findAttempts(intentId: string) {
+    return this.attempts
+      .filter((a) => a.intentId === intentId)
+      .sort((a, b) => a.attemptNo - b.attemptNo)
+      .map((a) => structuredClone(a));
+  }
+
+  async latestEventByType(intentId: string, type: string) {
+    const matching = this.events.filter((e) => e.intentId === intentId && e.type === type);
+    return matching.length ? structuredClone(matching[matching.length - 1]) : null;
+  }
+
+  async listEvents(intentId: string, take = 200) {
+    return this.events
+      .filter((e) => e.intentId === intentId)
+      .slice(0, take)
+      .map((e) => structuredClone(e));
+  }
+
+  async findIdentityStatus(pid: string) {
+    return this.identities.get(pid) ?? null;
+  }
+
+  async findGrant(grantId: string) {
+    const grant = this.grants.get(grantId);
+    return grant ? structuredClone(grant) : null;
+  }
+
+  async findSourceAccount(pid: string, id: string) {
+    const source = this.sources.get(id);
+    return source && source.pid === pid ? structuredClone(source) : null;
+  }
+
+  async countOpenIntents(pid: string, clientId: string, statuses: string[]) {
+    return [...this.intents.values()].filter(
+      (r) => r.pid === pid && r.clientId === clientId && statuses.includes(r.status),
+    ).length;
+  }
+
+  async listUserIntents(pid: string, cursor: string | undefined, take: number) {
+    return this.listScoped({ pid }, cursor, take);
+  }
+
+  async listAgentIntents(pid: string, clientId: string, grantId: string, cursor: string | undefined, take: number) {
+    return this.listScoped({ pid, clientId, grantId }, cursor, take);
+  }
+
+  private async listScoped(
+    scope: { pid: string; clientId?: string; grantId?: string },
+    cursor: string | undefined,
+    take: number,
+  ) {
+    let rows = [...this.intents.values()].filter(
+      (r) =>
+        r.pid === scope.pid &&
+        (scope.clientId === undefined || r.clientId === scope.clientId) &&
+        (scope.grantId === undefined || r.grantId === scope.grantId),
+    );
+    rows.sort((a, b) => {
+      const diff = b.createdAt.getTime() - a.createdAt.getTime();
+      return diff !== 0 ? diff : b.id.localeCompare(a.id);
+    });
+    if (cursor) {
+      const anchor = rows.find((r) => r.id === cursor);
+      if (!anchor) return { rows: [], nextCursor: null };
+      const index = rows.indexOf(anchor);
+      rows = rows.slice(index + 1);
+    }
+    const page = rows.slice(0, take);
+    return {
+      rows: page.map((r) => structuredClone(r)),
+      nextCursor: rows.length > take ? page[page.length - 1].id : null,
+    };
+  }
+}
+
+function makeGrant(overrides: Partial<AgentPaymentGrantRow> = {}): AgentPaymentGrantRow {
+  return {
+    id: GRANT,
+    pid: PID,
+    clientId: CLIENT,
+    resource: RESOURCE,
+    scopes: ["wallet:read", "payments:read", "payments:request"],
+    accountIds: [SOURCE_ID],
+    status: "active",
+    ...overrides,
+  };
+}
+
+function makeSource(overrides: Partial<AgentPaymentSourceRow> = {}): AgentPaymentSourceRow {
+  return {
+    id: SOURCE_ID,
+    pid: PID,
+    chainId: "chain-bsc",
+    address: SOURCE_ADDRESS,
+    accountType: "smart_account",
+    status: "active",
+    chain: { namespace: "eip155", reference: "56", isActive: true },
+    ...overrides,
+  };
+}
+
+function setup(overrides: { provider?: MockPaymentProvider; config?: Record<string, string> } = {}) {
+  const repo = new FakeRepo();
+  repo.grants.set(GRANT, makeGrant());
+  repo.sources.set(SOURCE_ID, makeSource());
+  repo.sources.set(
+    UNGRANTED_SOURCE_ID,
+    makeSource({ id: UNGRANTED_SOURCE_ID, address: UNGRANTED_ADDRESS }),
+  );
+  repo.sources.set(
+    OTHER_SOURCE_ID,
+    makeSource({ id: OTHER_SOURCE_ID, pid: OTHER_PID, address: OTHER_ADDRESS }),
+  );
+  const provider = overrides.provider ?? new MockPaymentProvider();
+  const values: Record<string, string> = {
+    API_URL: "https://api.peridot.id",
+    WALLET_URL: "https://peridot.id",
+    PID_NETWORK: "mainnet",
+    ...overrides.config,
+  };
+  const config = {
+    get: jest.fn((key: string, def?: string) => (key in values ? values[key] : def)),
+  };
+  const security = { log: jest.fn(async () => undefined) };
+  const service = new AgentPaymentsService(
+    repo as any,
+    provider,
+    config as any,
+    security as any,
+  );
+  return { repo, provider, config, security, service, values };
+}
+
+const CALLER: AgentPaymentCaller = { pid: PID, clientId: CLIENT, grantId: GRANT };
+
+function requestInput(overrides: Partial<AgentPaymentRequestInput> = {}): AgentPaymentRequestInput {
+  return {
+    idempotencyKey: "idem-key-0001",
+    sourceRef: SOURCE_ID,
+    sourceChain: CHAIN,
+    sourceAsset: ASSET,
+    amount: "1000000000000000000",
+    amountMode: "exact_in",
+    destinationChain: CHAIN,
+    destinationAsset: ASSET,
+    recipient: RECIPIENT,
+    purpose: "Pay for RPC credits",
+    privacyMode: "basic",
+    expiresInSeconds: 600,
+    ...overrides,
+  };
+}
+
+async function pending(service: AgentPaymentsService, overrides: Partial<AgentPaymentRequestInput> = {}) {
+  return service.requestPayment(CALLER, requestInput(overrides));
+}
+
+async function approved(service: AgentPaymentsService, overrides: Partial<AgentPaymentRequestInput> = {}) {
+  const created = await pending(service, overrides);
+  const view = await service.getUserPayment(PID, created.id);
+  const approval = await service.approvePayment(PID, created.id, {
+    expectedVersion: view.version,
+    expectedDigest: view.approvalDigest as string,
+  });
+  return { id: created.id, view, approval, txHash: `0x${"c".repeat(64)}` };
+}
+
+async function expectPaymentError(
+  promise: Promise<unknown>,
+  code: string,
+  reason?: string,
+): Promise<AgentPaymentError> {
+  let caught: unknown;
+  try {
+    await promise;
+  } catch (err) {
+    caught = err;
+  }
+  expect(caught).toBeInstanceOf(AgentPaymentError);
+  const error = caught as AgentPaymentError;
+  expect(error.code).toBe(code);
+  if (reason !== undefined) expect(error.reason).toBe(reason);
+  return error;
+}
+
+describe("AgentPaymentsService lifecycle", () => {
+  it("quotes, approves, dispatches and returns a corroborated receipt only after provider settlement", async () => {
+    const { service, repo, provider } = setup();
+    const result = await pending(service);
+    expect(result.status).toBe("pending_approval");
+    expect(result.version).toBe(2);
+    expect(result.provider).toBe("mock");
+    expect(result.approvalUrl).toBe(`https://peridot.id/agent/payments/${result.id}`);
+
+    const view = await service.getUserPayment(PID, result.id);
+    expect(view.status).toBe("pending_approval");
+    expect(view.approvalDigest).toMatch(/^[0-9a-f]{64}$/);
+    expect(view.quote.depositAddress).toMatch(/^0x[0-9a-f]{40}$/);
+    expect(view.refundAddress).toBe(SOURCE_ADDRESS);
+    expect(view.fundingPlan).toBeNull();
+    expect(view.quote.destinationMinAmount).toBe("997500000000000000");
+
+    // Wrong digest and stale version never approve.
+    await expectPaymentError(
+      service.approvePayment(PID, result.id, { expectedVersion: view.version, expectedDigest: "0".repeat(64) }),
+      "conflict",
+      "digest_mismatch",
+    );
+    await expectPaymentError(
+      service.approvePayment(PID, result.id, {
+        expectedVersion: view.version - 1,
+        expectedDigest: view.approvalDigest as string,
+      }),
+      "conflict",
+      "stale_version",
+    );
+
+    const approval = await service.approvePayment(PID, result.id, {
+      expectedVersion: view.version,
+      expectedDigest: view.approvalDigest as string,
+    });
+    expect(approval.payment.status).toBe("approved");
+    expect(approval.signingPlan.version).toBe(3);
+    expect(approval.signingPlan.digest).toBe(view.approvalDigest);
+    expect(approval.signingPlan.depositAddress).toBe(view.quote.depositAddress);
+    expect(approval.signingPlan.sourceAmount).toBe("1000000000000000000");
+    expect(JSON.stringify(approval)).not.toMatch(/privateKey|secret|refresh_token|access_token/i);
+
+    const txHash = `0x${"c".repeat(64)}`;
+    provider.recordTransaction(txHash, { state: "settling" });
+    const submitted = await service.submitExecution(PID, result.id, {
+      expectedVersion: approval.signingPlan.version,
+      signedOperationRef: "signed-op-ref-0001",
+      chainTxHash: txHash,
+    });
+    expect(submitted.status).toBe("settling");
+    expect(submitted.chainTxHash).toBe(txHash);
+    expect(repo.attempts.filter((a) => a.intentId === result.id)).toHaveLength(1);
+    expect(repo.attempts[0].kind).toBe("dispatch");
+
+    // Duplicate submission with the same reference is idempotent, not a second debit.
+    const duplicate = await service.submitExecution(PID, result.id, {
+      expectedVersion: approval.signingPlan.version,
+      signedOperationRef: "signed-op-ref-0001",
+      chainTxHash: txHash,
+    });
+    expect(duplicate.status).toBe("settling");
+    expect(repo.attempts.filter((a) => a.kind === "dispatch")).toHaveLength(1);
+
+    // Pending settlement is not a receipt.
+    await expectPaymentError(service.getUserReceipt(PID, result.id), "conflict", "receipt_pending");
+
+    provider.recordTransaction(txHash, {
+      state: "completed",
+      deliveredAmount: "990000000000000000",
+      txRefs: [txHash],
+    });
+    const receipt = await service.getUserReceipt(PID, result.id);
+    expect(receipt.status).toBe("completed");
+    expect(receipt.deliveredAmount).toBe("990000000000000000");
+    expect(receipt.txRefs).toEqual([txHash]);
+    expect(receipt.approvalDigest).toBe(view.approvalDigest);
+    expect(receipt.recipient).toBe(RECIPIENT);
+
+    const mcpReceipt = await service.getPaymentReceipt(CALLER, result.id);
+    expect(mcpReceipt.status).toBe("completed");
+    const finalView = await service.getUserPayment(PID, result.id);
+    expect(finalView.status).toBe("completed");
+    expect(finalView.completedAt).not.toBeNull();
+  });
+
+  it("produces a separate refund receipt", async () => {
+    const { service, provider } = setup();
+    const { id, approval } = await approved(service);
+    const txHash = `0x${"d".repeat(64)}`;
+    provider.recordTransaction(txHash, { state: "refunded", refundedAmount: "1000000000000000000" });
+    const submitted = await service.submitExecution(PID, id, {
+      expectedVersion: approval.signingPlan.version,
+      signedOperationRef: "signed-op-ref-0002",
+      chainTxHash: txHash,
+    });
+    expect(submitted.status).toBe("refunded");
+    const receipt = await service.getUserReceipt(PID, id);
+    expect(receipt.status).toBe("refunded");
+    expect(receipt.refundedAmount).toBe("1000000000000000000");
+    expect(receipt.deliveredAmount).toBeNull();
+  });
+
+  it("is idempotent on retry, conflicts on changed terms and dedupes concurrent retries", async () => {
+    const { service, repo } = setup();
+    const first = await pending(service);
+    const second = await pending(service);
+    expect(second.id).toBe(first.id);
+    expect(repo.intents.size).toBe(1);
+
+    await expectPaymentError(
+      pending(service, { amount: "5000000000000000000" }),
+      "conflict",
+      "idempotency_mismatch",
+    );
+    expect(repo.intents.size).toBe(1);
+
+    const concurrentKey = { idempotencyKey: "idem-key-0002" };
+    const [a, b] = await Promise.all([
+      pending(service, concurrentKey),
+      pending(service, concurrentKey),
+    ]);
+    expect(a.id).toBe(b.id);
+    expect(repo.intents.size).toBe(2);
+  });
+
+  it("serializes concurrent approve/reject and duplicate approve on the version CAS", async () => {
+    const { service, repo } = setup();
+    const created = await pending(service);
+    const view = await service.getUserPayment(PID, created.id);
+
+    const settled = await Promise.allSettled([
+      service.approvePayment(PID, created.id, {
+        expectedVersion: view.version,
+        expectedDigest: view.approvalDigest as string,
+      }),
+      service.rejectPayment(PID, created.id, { expectedVersion: view.version }),
+    ]);
+    const fulfilled = settled.filter((s) => s.status === "fulfilled");
+    const rejected = settled.filter((s) => s.status === "rejected");
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(AgentPaymentError);
+    const finalRow = repo.intents.get(created.id) as IntentRow;
+    expect(["approved", "rejected"]).toContain(finalRow.status);
+    expect(repo.events.filter((e) => e.intentId === created.id && (e.type === "approved" || e.type === "rejected"))).toHaveLength(1);
+
+    const second = await pending(service, { idempotencyKey: "idem-key-concurrent-approve" });
+    const secondView = await service.getUserPayment(PID, second.id);
+    const attempts = await Promise.allSettled([
+      service.approvePayment(PID, second.id, {
+        expectedVersion: secondView.version,
+        expectedDigest: secondView.approvalDigest as string,
+      }),
+      service.approvePayment(PID, second.id, {
+        expectedVersion: secondView.version,
+        expectedDigest: secondView.approvalDigest as string,
+      }),
+    ]);
+    expect(attempts.filter((s) => s.status === "fulfilled")).toHaveLength(1);
+    const failure = attempts.find((s) => s.status === "rejected") as PromiseRejectedResult;
+    expect((failure.reason as AgentPaymentError).code).toBe("conflict");
+  });
+
+  it("rejects stale versions on approve, reject and submission", async () => {
+    const { service } = setup();
+    const created = await pending(service);
+    const view = await service.getUserPayment(PID, created.id);
+    await expectPaymentError(
+      service.rejectPayment(PID, created.id, { expectedVersion: view.version - 1 }),
+      "conflict",
+      "stale_version",
+    );
+    const { id, approval } = await approved(service, { idempotencyKey: "idem-key-stale-submit" });
+    await expectPaymentError(
+      service.submitExecution(PID, id, {
+        expectedVersion: approval.signingPlan.version - 1,
+        signedOperationRef: "signed-op-ref-0003",
+        chainTxHash: `0x${"e".repeat(64)}`,
+      }),
+      "conflict",
+      "stale_version",
+    );
+  });
+
+  it("hides another PID's or another connection's payment as a non-disclosing not-found", async () => {
+    const { service, repo } = setup();
+    const created = await pending(service);
+    const otherCaller = { pid: OTHER_PID, clientId: CLIENT, grantId: GRANT };
+    const otherGrantCaller = { pid: PID, clientId: CLIENT, grantId: OTHER_GRANT };
+    repo.grants.set(OTHER_GRANT, makeGrant({ id: OTHER_GRANT }));
+
+    await expectPaymentError(service.getPayment(otherCaller, created.id), "not_found");
+    await expectPaymentError(service.getPayment(otherGrantCaller, created.id), "not_found");
+    await expectPaymentError(service.getUserPayment(OTHER_PID, created.id), "not_found");
+    await expectPaymentError(service.getUserReceipt(OTHER_PID, created.id), "not_found");
+    await expectPaymentError(
+      service.approvePayment(OTHER_PID, created.id, {
+        expectedVersion: 2,
+        expectedDigest: "0".repeat(64),
+      }),
+      "not_found",
+    );
+
+    // Another identity's source is non-disclosing; an ungranted owned source is an explicit capability error.
+    await expectPaymentError(
+      pending(service, { idempotencyKey: "idem-other-source", sourceRef: OTHER_SOURCE_ID }),
+      "not_found",
+    );
+    await expectPaymentError(
+      pending(service, { idempotencyKey: "idem-ungranted", sourceRef: UNGRANTED_SOURCE_ID }),
+      "capability_error",
+      "source_not_granted",
+    );
+
+    // Bound to the connection: a different active grant sees none of this grant's intents.
+    const otherConnectionPage = await service.listPayments(otherGrantCaller);
+    expect(otherConnectionPage.items).toEqual([]);
+    const ownPage = await service.listPayments(CALLER);
+    expect(ownPage.items.map((i) => i.id)).toEqual([created.id]);
+  });
+
+  it("blocks requests/dispatch when the grant is revoked or narrowed", async () => {
+    const { service, repo } = setup();
+    const grant = repo.grants.get(GRANT) as AgentPaymentGrantRow;
+    grant.status = "revoked";
+    await expectPaymentError(pending(service), "capability_error", "grant_unavailable");
+    expect(repo.intents.size).toBe(0);
+    grant.status = "active";
+    grant.scopes = ["wallet:read", "payments:read"];
+    await expectPaymentError(pending(service), "capability_error", "grant_unavailable");
+    expect(repo.intents.size).toBe(0);
+
+    // Missing payments:read on a live grant also blocks agent reads.
+    grant.scopes = ["wallet:read", "payments:read", "payments:request"];
+    const created = await pending(service, { idempotencyKey: "idem-read-scope" });
+    grant.scopes = ["wallet:read", "payments:request"];
+    await expectPaymentError(service.getPayment(CALLER, created.id), "not_found");
+    grant.scopes = ["wallet:read", "payments:read", "payments:request"];
+
+    // Revoked after approval: dispatch is cancelled and no attempt is recorded.
+    const { id, approval } = await approved(service, { idempotencyKey: "idem-revoke-dispatch" });
+    grant.status = "revoked";
+    await expectPaymentError(
+      service.submitExecution(PID, id, {
+        expectedVersion: approval.signingPlan.version,
+        signedOperationRef: "signed-op-ref-0004",
+        chainTxHash: `0x${"f".repeat(64)}`,
+      }),
+      "capability_error",
+      "grant_unavailable",
+    );
+    const row = repo.intents.get(id) as IntentRow;
+    expect(row.status).toBe("cancelled");
+    expect(repo.attempts.filter((a) => a.intentId === id)).toHaveLength(0);
+
+    // Narrowed grant (source removed) cancels a pending approval as well.
+    grant.status = "active";
+    const pending2 = await pending(service, { idempotencyKey: "idem-narrow-approve" });
+    const view2 = await service.getUserPayment(PID, pending2.id);
+    grant.accountIds = [];
+    await expectPaymentError(
+      service.approvePayment(PID, pending2.id, {
+        expectedVersion: view2.version,
+        expectedDigest: view2.approvalDigest as string,
+      }),
+      "capability_error",
+      "grant_unavailable",
+    );
+    expect((repo.intents.get(pending2.id) as IntentRow).status).toBe("cancelled");
+  });
+
+  it("expires pending approval and approved intents past their deadlines", async () => {
+    const { service, repo } = setup();
+    const created = await pending(service);
+    const view = await service.getUserPayment(PID, created.id);
+    (repo.intents.get(created.id) as IntentRow).expiresAt = new Date(Date.now() - 1000);
+    await expectPaymentError(
+      service.approvePayment(PID, created.id, {
+        expectedVersion: view.version,
+        expectedDigest: view.approvalDigest as string,
+      }),
+      "conflict",
+      "expired",
+    );
+    expect((repo.intents.get(created.id) as IntentRow).status).toBe("expired");
+
+    const { id, approval } = await approved(service, { idempotencyKey: "idem-expire-approved" });
+    (repo.intents.get(id) as IntentRow).executionExpiresAt = new Date(Date.now() - 1000);
+    await expectPaymentError(
+      service.submitExecution(PID, id, {
+        expectedVersion: approval.signingPlan.version,
+        signedOperationRef: "signed-op-ref-0005",
+        chainTxHash: `0x${"1".repeat(64)}`,
+      }),
+      "conflict",
+      "expired",
+    );
+    expect((repo.intents.get(id) as IntentRow).status).toBe("expired");
+    expect(repo.attempts.filter((a) => a.intentId === id)).toHaveLength(0);
+  });
+
+  it("never turns an unknown/fake transaction hash into a receipt", async () => {
+    const { service, repo, provider } = setup();
+    const { id, approval } = await approved(service);
+    const fakeHash = `0x${"9".repeat(64)}`;
+    const submitted = await service.submitExecution(PID, id, {
+      expectedVersion: approval.signingPlan.version,
+      signedOperationRef: "signed-op-ref-0006",
+      chainTxHash: fakeHash,
+    });
+    expect(submitted.status).toBe("submitted");
+    expect((repo.intents.get(id) as IntentRow).outcome).toBeNull();
+    await expectPaymentError(service.getUserReceipt(PID, id), "conflict", "receipt_pending");
+
+    // Corroborated provider evidence for that hash is the only path to completed.
+    provider.recordTransaction(fakeHash, { state: "completed", deliveredAmount: "990000000000000000" });
+    const receipt = await service.getUserReceipt(PID, id);
+    expect(receipt.status).toBe("completed");
+  });
+
+  it("routes partial and late deposits into reconciliation without reviving approval", async () => {
+    const { service, repo, provider } = setup();
+    const { id, approval } = await approved(service);
+    const txHash = `0x${"2".repeat(64)}`;
+    provider.recordTransaction(txHash, { state: "partial", deliveredAmount: "500000000000000000" });
+    const partial = await service.submitExecution(PID, id, {
+      expectedVersion: approval.signingPlan.version,
+      signedOperationRef: "signed-op-ref-0007",
+      chainTxHash: txHash,
+    });
+    expect(partial.status).toBe("reconciliation_required");
+    const detail = await service.getUserPayment(PID, id);
+    expect(detail.reconciliationRequired).toBe(true);
+    expect(detail.attempts.some((a) => a.kind === "reconciliation")).toBe(true);
+    await expectPaymentError(service.getUserReceipt(PID, id), "conflict", "receipt_pending");
+
+    // Late deposit against an expired record creates a reconciliation attempt/event only.
+    const expired = await pending(service, { idempotencyKey: "idem-late-expired" });
+    const expiredView = await service.getUserPayment(PID, expired.id);
+    (repo.intents.get(expired.id) as IntentRow).expiresAt = new Date(Date.now() - 1000);
+    provider.recordDepositToAddress(expiredView.quote.depositAddress, {
+      state: "late",
+      deliveredAmount: "1000000000000000000",
+    });
+    const expiredDetail = await service.getUserPayment(PID, expired.id);
+    expect(expiredDetail.status).toBe("expired");
+    expect(expiredDetail.reconciliationRequired).toBe(true);
+    expect(expiredDetail.attempts.some((a) => a.kind === "reconciliation")).toBe(true);
+    expect(expiredDetail.events.some((e) => e.type === "late_deposit_reconciliation")).toBe(true);
+    const versionAfterReconcile = (repo.intents.get(expired.id) as IntentRow).version;
+    // Repeated reads dedupe the same evidence.
+    await service.getUserPayment(PID, expired.id);
+    expect((repo.intents.get(expired.id) as IntentRow).version).toBe(versionAfterReconcile);
+    expect((repo.intents.get(expired.id) as IntentRow).status).toBe("expired");
+    await expectPaymentError(
+      service.approvePayment(PID, expired.id, {
+        expectedVersion: expiredView.version,
+        expectedDigest: expiredView.approvalDigest as string,
+      }),
+      "conflict",
+      "expired",
+    );
+    expect((repo.intents.get(expired.id) as IntentRow).status).toBe("expired");
+
+    // Late deposit against a cancelled record likewise never revives it.
+    const cancelled = await approved(service, { idempotencyKey: "idem-late-cancelled" });
+    const cancelledDetail = await service.getUserPayment(PID, cancelled.id);
+    (repo.grants.get(GRANT) as AgentPaymentGrantRow).status = "revoked";
+    await expectPaymentError(
+      service.submitExecution(PID, cancelled.id, {
+        expectedVersion: cancelled.approval.signingPlan.version,
+        signedOperationRef: "signed-op-ref-0008",
+        chainTxHash: `0x${"3".repeat(64)}`,
+      }),
+      "capability_error",
+      "grant_unavailable",
+    );
+    expect((repo.intents.get(cancelled.id) as IntentRow).status).toBe("cancelled");
+    provider.recordDepositToAddress(cancelledDetail.quote.depositAddress, {
+      state: "funded",
+      deliveredAmount: "1000000000000000000",
+    });
+    const cancelledAfter = await service.getUserPayment(PID, cancelled.id);
+    expect(cancelledAfter.status).toBe("cancelled");
+    expect(cancelledAfter.attempts.some((a) => a.kind === "reconciliation")).toBe(true);
+    expect((repo.intents.get(cancelled.id) as IntentRow).status).toBe("cancelled");
+  });
+
+  it("kill switch blocks new requests and dispatch while reads keep working", async () => {
+    const { service, repo, values } = setup();
+    const { id, approval } = await approved(service);
+    values.PID_AGENT_PAYMENTS_ENABLED = "false";
+
+    await expectPaymentError(
+      pending(service, { idempotencyKey: "idem-kill-new" }),
+      "feature_disabled",
+      "kill_switch",
+    );
+    expect(repo.intents.size).toBe(1);
+    const read = await service.getUserPayment(PID, id);
+    expect(read.status).toBe("approved");
+    const agentRead = await service.getPayment(CALLER, id);
+    expect(agentRead.id).toBe(id);
+    expect((await service.listUserPayments(PID)).items).toHaveLength(1);
+    expect((await service.listPayments(CALLER)).items).toHaveLength(1);
+
+    await expectPaymentError(
+      service.submitExecution(PID, id, {
+        expectedVersion: approval.signingPlan.version,
+        signedOperationRef: "signed-op-ref-0009",
+        chainTxHash: `0x${"4".repeat(64)}`,
+      }),
+      "feature_disabled",
+      "kill_switch",
+    );
+    expect((repo.intents.get(id) as IntentRow).status).toBe("approved");
+    expect(repo.attempts.filter((a) => a.intentId === id)).toHaveLength(0);
+  });
+
+  it("supports exact_out quotes and rejects unsupported routes, bounds and malformed inputs", async () => {
+    const { service } = setup();
+    const exactOut = await pending(service, {
+      idempotencyKey: "idem-exact-out",
+      amountMode: "exact_out",
+      amount: "1000000000000000000",
+    });
+    const view = await service.getUserPayment(PID, exactOut.id);
+    expect(view.amounts.sourceAmount).toBe("1002500000000000000");
+    expect(view.amounts.destinationMinAmount).toBe("1000000000000000000");
+
+    const smallProvider = new MockPaymentProvider({ privacyModes: ["public"] });
+    const strict = setup({ provider: smallProvider }).service;
+    await expectPaymentError(
+      pending(strict, { idempotencyKey: "idem-privacy" }),
+      "capability_error",
+      "unsupported_privacy",
+    );
+    await expectPaymentError(
+      pending(strict, {
+        idempotencyKey: "idem-asset",
+        sourceAsset: `eip155:56/erc20:0x${"7".repeat(40)}`,
+      }),
+      "capability_error",
+      "unsupported_asset",
+    );
+    await expectPaymentError(
+      pending(strict, {
+        idempotencyKey: "idem-chain",
+        destinationChain: "eip155:1",
+        destinationAsset: "eip155:1/slip44:60",
+      }),
+      "capability_error",
+      "unsupported_chain",
+    );
+    await expectPaymentError(
+      pending(strict, {
+        idempotencyKey: "idem-source-chain",
+        sourceChain: "eip155:1",
+        sourceAsset: "eip155:1/slip44:60",
+      }),
+      "capability_error",
+      "source_chain_mismatch",
+    );
+    const tight = setup({ provider: new MockPaymentProvider({ minAmount: "100", maxAmount: "1000" }) }).service;
+    await expectPaymentError(
+      pending(tight, { idempotencyKey: "idem-too-large", amount: "1001" }),
+      "capability_error",
+      "amount_out_of_bounds",
+    );
+    await expectPaymentError(
+      pending(tight, { idempotencyKey: "idem-too-small", amount: "99" }),
+      "capability_error",
+      "amount_out_of_bounds",
+    );
+    await expectPaymentError(
+      pending(service, { idempotencyKey: "idem-purpose", purpose: "x".repeat(281) }),
+      "validation",
+    );
+    await expectPaymentError(
+      pending(service, { idempotencyKey: "idem-zero", amount: "0" }),
+      "validation",
+    );
+    await expectPaymentError(
+      pending(service, { idempotencyKey: "idem-recipient", recipient: "not-an-address" }),
+      "validation",
+    );
+    await expectPaymentError(
+      pending(service, { idempotencyKey: "short" }),
+      "validation",
+    );
+  });
+
+  it("keeps a transient quote failure recoverable from preparing on identical retry", async () => {
+    const { service, repo, provider } = setup();
+    const spy = jest
+      .spyOn(provider, "quote")
+      .mockRejectedValueOnce(new PaymentProviderError("timeout", "timeout", true));
+    await expectPaymentError(pending(service), "capability_error", "provider_unavailable");
+    expect(repo.intents.size).toBe(1);
+    const preparing = [...repo.intents.values()][0];
+    expect(preparing.status).toBe("preparing");
+    expect(preparing.version).toBe(1);
+    spy.mockRestore();
+    const result = await pending(service);
+    expect(result.id).toBe(preparing.id);
+    expect(result.status).toBe("pending_approval");
+    expect(repo.intents.size).toBe(1);
+  });
+
+  it("throttles excessive pending requests per PID + client with a retryable code", async () => {
+    const { service, repo } = setup();
+    for (let i = 0; i < 25; i += 1) {
+      await repo.createIntentWithEvent(
+        {
+          pid: PID,
+          clientId: CLIENT,
+          grantId: GRANT,
+          resource: RESOURCE,
+          environment: "mainnet",
+          apiOrigin: "https://api.peridot.id",
+          idempotencyKey: `idem-seed-${i}`,
+          requestHash: "x",
+          requestTerms: {},
+          status: "pending_approval",
+          sourceAccountId: SOURCE_ID,
+          sourceAddress: SOURCE_ADDRESS,
+          sourceChain: CHAIN,
+          sourceAsset: ASSET,
+          amount: 1n,
+          amountMode: "exact_in",
+          destinationChain: CHAIN,
+          destinationAsset: ASSET,
+          recipient: RECIPIENT,
+          purpose: "seed",
+          privacyMode: "public",
+          provider: "mock",
+          providerVersion: "1.0.0",
+          expiresAt: new Date(Date.now() + 60_000),
+        },
+        { type: "seed", actor: "test", data: {} },
+      );
+    }
+    await expectPaymentError(pending(service, { idempotencyKey: "idem-throttled" }), "throttled", "pending_limit");
+  });
+
+  it("paginates lists with opaque cursors", async () => {
+    const { service } = setup();
+    const keys = ["idem-page-0001", "idem-page-0002", "idem-page-0003"];
+    const ids: string[] = [];
+    for (const key of keys) {
+      const result = await pending(service, { idempotencyKey: key });
+      ids.push(result.id);
+    }
+    const page1 = await service.listUserPayments(PID, undefined, 2);
+    expect(page1.items).toHaveLength(2);
+    expect(page1.nextCursor).toBe(page1.items[1].id);
+    const page2 = await service.listUserPayments(PID, page1.nextCursor ?? undefined, 2);
+    expect(page2.items).toHaveLength(1);
+    expect(page2.nextCursor).toBeNull();
+    const seen = new Set([...page1.items, ...page2.items].map((i) => i.id));
+    expect(seen.size).toBe(3);
+    for (const id of ids) expect(seen.has(id)).toBe(true);
+    await expectPaymentError(service.listUserPayments(PID, undefined, 0), "validation");
+    await expectPaymentError(service.listPayments(CALLER, "bad cursor!"), "validation");
+  });
+});

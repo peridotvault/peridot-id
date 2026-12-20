@@ -1,0 +1,1405 @@
+import { Inject, Injectable, Logger } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
+import {
+  AgentPaymentStatus as PrismaAgentPaymentStatus,
+  Prisma,
+} from "@prisma/client";
+import type {
+  AgentPaymentCaller,
+  AgentPaymentDetailView,
+  AgentPaymentFundingPlan,
+  AgentPaymentPage,
+  AgentPaymentPrivacyMode,
+  AgentPaymentQuoteView,
+  AgentPaymentReceipt,
+  AgentPaymentRequestInput,
+  AgentPaymentRequestResult,
+  AgentPaymentSigningPlan,
+  AgentPaymentStatus,
+  AgentPaymentSummary,
+  AgentPaymentView,
+  ApproveAgentPaymentResponse,
+} from "@peridotvault/pid-types";
+import { randomUUID } from "node:crypto";
+import {
+  PaymentProviderError,
+  PAYMENT_PROVIDER,
+  type PaymentFundingPlan,
+  type PaymentProvider,
+  type PaymentProviderCapabilities,
+  type PaymentProviderStatus,
+  type PaymentQuoteRequest,
+} from "../../../../integrations/payments/payment-provider";
+import { resolveServiceUrls } from "../../../../shared/app-config";
+import { AgentPaymentError, type AgentPaymentsPort } from "../../../../shared/agent-payments";
+import { pidNetwork } from "../../../../shared/network";
+import { isP2002 } from "../../../../shared/db/prisma-error";
+import { SecurityEventService } from "../../../../shared/security/security-event.service";
+import {
+  AgentPaymentsRepository,
+  type AgentPaymentGrantRow,
+  type AgentPaymentIntentRow,
+  type AgentPaymentSourceRow,
+} from "../../repositories/agent-payments/agent-payments.repository";
+import {
+  AGENT_PAYMENT_DEFAULT_EXPIRY_SECONDS,
+  AGENT_PAYMENT_LIST_DEFAULT,
+  AGENT_PAYMENT_LIST_MAX,
+  AGENT_PAYMENT_MAX_OPEN_PER_CLIENT,
+  AGENT_PAYMENTS_ENABLED_KEY,
+  APPROVAL_DIGEST_RE,
+  CHAIN_TX_HASH_RE,
+  RequestValidationError,
+  SIGNED_OPERATION_REF_RE,
+  canonicalJson,
+  computeApprovalDigest,
+  isSaneTimestamp,
+  normalizeChain,
+  normalizeRequest,
+  parseUnits,
+  providerQuoteFromView,
+  quoteViewFromProvider,
+  type NormalizedRequest,
+} from "./agent-payments.helpers";
+import {
+  mapDetailView,
+  mapRequestResult,
+  mapSummary,
+  mapView,
+  type PaymentLinks,
+} from "./agent-payments.mapper";
+
+const OPEN_STATUSES: PrismaAgentPaymentStatus[] = [
+  "preparing",
+  "pending_approval",
+  "approved",
+  "submitting",
+];
+
+const TERMINAL_REVIEW_STATUSES: PrismaAgentPaymentStatus[] = [
+  "expired",
+  "cancelled",
+  "rejected",
+  "failed",
+];
+
+const TRACKED_STATUSES: PrismaAgentPaymentStatus[] = [
+  "submitting",
+  "submitted",
+  "settling",
+  "reconciliation_required",
+];
+
+const FAILED_STATUS_REASON: Record<string, string> = {
+  quote_expired: "expired",
+  quote_rejected: "failed",
+};
+
+function json(value: unknown): Prisma.InputJsonValue {
+  return value as Prisma.InputJsonValue;
+}
+
+@Injectable()
+export class AgentPaymentsService implements AgentPaymentsPort {
+  private readonly logger = new Logger(AgentPaymentsService.name);
+
+  constructor(
+    private readonly repo: AgentPaymentsRepository,
+    @Inject(PAYMENT_PROVIDER) private readonly provider: PaymentProvider,
+    private readonly config: ConfigService,
+    private readonly security: SecurityEventService,
+  ) {}
+
+  // ---- MCP seam (identity → shared contract) -----------------------------
+
+  async requestPayment(
+    caller: AgentPaymentCaller,
+    input: AgentPaymentRequestInput,
+  ): Promise<AgentPaymentRequestResult> {
+    this.assertEnabled();
+    let terms: NormalizedRequest;
+    try {
+      terms = normalizeRequest(input);
+    } catch (err) {
+      throw this.validationError(err);
+    }
+    await this.assertIdentityActiveForAgent(caller.pid);
+    const idempotencyScope = {
+      pid: caller.pid,
+      clientId: caller.clientId,
+      grantId: caller.grantId,
+      environment: this.environment(),
+      idempotencyKey: terms.idempotencyKey,
+    };
+    const existing = await this.repo.findByIdempotency(idempotencyScope);
+    if (existing) return this.replayOrResume(existing, terms);
+
+    const grant = await this.loadGrantOrThrow(caller, "payments:request");
+    const source = await this.loadRequestSource(caller.pid, terms, grant);
+    const caps = await this.provider.capabilities();
+    this.assertProviderSupports(caps, terms);
+    await this.assertOpenLimit(caller.pid, caller.clientId);
+
+    const now = new Date();
+    const requestedExpiry = new Date(now.getTime() + terms.expiresInSeconds * 1000);
+    let intent: AgentPaymentIntentRow;
+    try {
+      intent = await this.repo.createIntentWithEvent(
+        {
+          pid: caller.pid,
+          clientId: caller.clientId,
+          grantId: caller.grantId,
+          resource: this.mcpResource(),
+          environment: this.environment(),
+          apiOrigin: this.apiOrigin(),
+          idempotencyKey: terms.idempotencyKey,
+          requestHash: terms.requestHash,
+          requestTerms: json(terms.requestTerms),
+          status: "preparing",
+          version: 1,
+          sourceAccountId: source.id,
+          sourceAddress: source.address,
+          sourceChain: terms.sourceChain,
+          sourceAsset: terms.sourceAsset,
+          amount: BigInt(terms.amount),
+          amountMode: terms.amountMode,
+          destinationChain: terms.destinationChain,
+          destinationAsset: terms.destinationAsset,
+          recipient: terms.recipient,
+          purpose: terms.purpose,
+          privacyMode: terms.privacyMode,
+          provider: this.provider.name,
+          providerVersion: this.provider.version,
+          expiresAt: requestedExpiry,
+        },
+        {
+          type: "requested",
+          actor: "agent",
+          data: {
+            idempotencyKey: terms.idempotencyKey,
+            requestHash: terms.requestHash,
+            sourceChain: terms.sourceChain,
+            sourceAsset: terms.sourceAsset,
+            destinationChain: terms.destinationChain,
+            destinationAsset: terms.destinationAsset,
+            amount: terms.amount,
+            amountMode: terms.amountMode,
+            privacyMode: terms.privacyMode,
+          },
+        },
+      );
+    } catch (err) {
+      if (isP2002(err)) {
+        const raced = await this.repo.findByIdempotency(idempotencyScope);
+        if (raced) return this.replayOrResume(raced, terms);
+      }
+      throw err;
+    }
+    await this.security.log(caller.pid, "agent_payment.requested", {
+      intentId: intent.id,
+      clientId: caller.clientId,
+      grantId: caller.grantId,
+    });
+    return this.quoteIntent(intent, terms, requestedExpiry, source);
+  }
+
+  async getPayment(caller: AgentPaymentCaller, id: string): Promise<AgentPaymentSummary> {
+    await this.assertAgentRead(caller);
+    const intent = await this.repo.findAgentIntent(caller.pid, caller.clientId, caller.grantId, id);
+    if (!intent) throw this.notFound();
+    const synced = await this.syncIntent(intent);
+    return mapSummary(synced, this.links());
+  }
+
+  async listPayments(
+    caller: AgentPaymentCaller,
+    cursor?: string,
+    limit?: number,
+  ): Promise<AgentPaymentPage> {
+    await this.assertAgentRead(caller);
+    const page = await this.repo.listAgentIntents(
+      caller.pid,
+      caller.clientId,
+      caller.grantId,
+      this.validateCursor(cursor),
+      this.validateLimit(limit),
+    );
+    return { items: page.rows.map((row) => mapSummary(row, this.links())), nextCursor: page.nextCursor };
+  }
+
+  async getPaymentReceipt(caller: AgentPaymentCaller, id: string): Promise<AgentPaymentReceipt> {
+    await this.assertAgentRead(caller);
+    const intent = await this.repo.findAgentIntent(caller.pid, caller.clientId, caller.grantId, id);
+    if (!intent) throw this.notFound();
+    const synced = await this.syncIntent(intent);
+    return this.buildReceipt(synced);
+  }
+
+  // ---- first-party user REST --------------------------------------------
+
+  async listUserPayments(pid: string, cursor?: string, limit?: number): Promise<AgentPaymentPage> {
+    const page = await this.repo.listUserIntents(
+      pid,
+      this.validateCursor(cursor),
+      this.validateLimit(limit),
+    );
+    return { items: page.rows.map((row) => mapSummary(row, this.links())), nextCursor: page.nextCursor };
+  }
+
+  async getUserPayment(pid: string, id: string): Promise<AgentPaymentDetailView> {
+    const intent = await this.repo.findUserIntent(pid, id);
+    if (!intent) throw this.notFound();
+    const synced = await this.syncIntent(intent);
+    const [attempts, events] = await Promise.all([
+      this.repo.findAttempts(synced.id),
+      this.repo.listEvents(synced.id),
+    ]);
+    return mapDetailView(synced, attempts, events, this.links());
+  }
+
+  async approvePayment(
+    pid: string,
+    id: string,
+    input: { expectedVersion: number; expectedDigest: string },
+  ): Promise<ApproveAgentPaymentResponse> {
+    let intent = await this.repo.findUserIntent(pid, id);
+    if (!intent) throw this.notFound();
+    const now = new Date();
+    if (intent.status === "pending_approval" && intent.expiresAt.getTime() <= now.getTime()) {
+      intent = await this.expireIntent(intent, "pending_approval");
+      throw new AgentPaymentError("conflict", "Payment request has expired", "expired");
+    }
+    if (intent.status === "expired") {
+      throw new AgentPaymentError("conflict", "Payment request has expired", "expired");
+    }
+    if (intent.status !== "pending_approval") {
+      throw new AgentPaymentError("conflict", "Payment is not awaiting approval", `status_${intent.status}`);
+    }
+    if (intent.version !== input.expectedVersion) {
+      throw new AgentPaymentError("conflict", "Payment version is stale", "stale_version");
+    }
+    if (
+      !APPROVAL_DIGEST_RE.test(input.expectedDigest) ||
+      !intent.approvalDigest ||
+      intent.approvalDigest !== input.expectedDigest
+    ) {
+      throw new AgentPaymentError("conflict", "Payment terms changed; review again", "digest_mismatch");
+    }
+    if (intent.quoteExpiresAt && intent.quoteExpiresAt.getTime() <= now.getTime()) {
+      intent = await this.expireIntent(intent, "pending_approval");
+      throw new AgentPaymentError("conflict", "Payment quote has expired", "expired");
+    }
+    const quote = this.intentQuote(intent);
+    if (!quote || !intent.approvalDigest) {
+      throw new AgentPaymentError("conflict", "Payment terms changed; review again", "digest_mismatch");
+    }
+    if (this.digestForIntent(intent, quote) !== intent.approvalDigest) {
+      throw new AgentPaymentError("conflict", "Payment terms changed; review again", "digest_mismatch");
+    }
+
+    const authIssue = await this.authorizationIssue(intent);
+    if (authIssue) {
+      await this.cancelIntent(intent, "pending_approval", authIssue);
+      throw new AgentPaymentError(
+        "capability_error",
+        "Payment grant or source is no longer available",
+        authIssue,
+      );
+    }
+
+    let plan: PaymentFundingPlan;
+    try {
+      plan = await this.provider.prepareFunding(providerQuoteFromView(quote), intent.recipient);
+    } catch (err) {
+      if (err instanceof PaymentProviderError && err.retryable) {
+        if (err.code === "quote_expired") {
+          await this.expireIntent(intent, "pending_approval");
+          throw new AgentPaymentError("conflict", "Payment quote has expired", "expired");
+        }
+        throw new AgentPaymentError("capability_error", err.message, err.code);
+      }
+      const reason = err instanceof PaymentProviderError ? err.code : "prepare_failed";
+      await this.repo.transitionIntent({
+        id: intent.id,
+        pid: intent.pid,
+        from: ["pending_approval"],
+        expectedVersion: intent.version,
+        data: {
+          status: "failed",
+          failedAt: now,
+          outcome: json({ state: "failed", reason }),
+        },
+        event: { type: "prepare_failed", actor: "system", data: { reason } },
+      });
+      throw new AgentPaymentError(
+        "capability_error",
+        "Payment provider cannot prepare this funding",
+        reason,
+      );
+    }
+    if (!this.fundingPlanMatchesQuote(plan, quote)) {
+      await this.repo.transitionIntent({
+        id: intent.id,
+        pid: intent.pid,
+        from: ["pending_approval"],
+        expectedVersion: intent.version,
+        data: {
+          status: "failed",
+          failedAt: now,
+          outcome: json({ state: "failed", reason: "funding_plan_mismatch" }),
+        },
+        event: { type: "prepare_failed", actor: "system", data: { reason: "funding_plan_mismatch" } },
+      });
+      throw new AgentPaymentError(
+        "capability_error",
+        "Funding plan does not match the reviewed quote",
+        "funding_plan_mismatch",
+      );
+    }
+    const quoteDeadline = new Date(quote.quoteExpiresAt);
+    const planDeadline = plan.expiresAt instanceof Date && isSaneTimestamp(plan.expiresAt) ? plan.expiresAt : quoteDeadline;
+    const executionExpiresAt = new Date(
+      Math.min(intent.expiresAt.getTime(), quoteDeadline.getTime(), planDeadline.getTime()),
+    );
+    if (executionExpiresAt.getTime() <= now.getTime()) {
+      await this.expireIntent(intent, "pending_approval");
+      throw new AgentPaymentError("conflict", "Payment request has expired", "expired");
+    }
+    const fundingPlan: AgentPaymentFundingPlan = {
+      intentId: intent.id,
+      digest: intent.approvalDigest,
+      provider: intent.provider,
+      providerVersion: intent.providerVersion,
+      sourceChain: quote.sourceChain,
+      sourceAsset: quote.sourceAsset,
+      sourceAmount: quote.sourceAmount,
+      destinationChain: quote.destinationChain,
+      destinationAsset: quote.destinationAsset,
+      destinationAmount: quote.destinationAmount,
+      destinationMinAmount: quote.destinationMinAmount,
+      feeAsset: quote.feeAsset,
+      feeAmount: quote.feeAmount,
+      maxFeeAmount: quote.maxFeeAmount,
+      depositAddress: plan.depositAddress,
+      refundAddress: plan.refundAddress,
+      recipient: intent.recipient,
+      privacyMode: quote.privacyMode,
+      expiresAt: executionExpiresAt.toISOString(),
+    };
+    const updated = await this.repo.transitionIntent({
+      id: intent.id,
+      pid: intent.pid,
+      from: ["pending_approval"],
+      expectedVersion: intent.version,
+      extraWhere: { expiresAtGt: now },
+      data: {
+        status: "approved",
+        approvedAt: now,
+        executionExpiresAt,
+        fundingPlan: json(fundingPlan),
+      },
+      event: {
+        type: "approved",
+        actor: "user",
+        data: { approvalDigest: intent.approvalDigest, version: intent.version + 1 },
+      },
+    });
+    if (!updated) {
+      const latest = await this.repo.findById(intent.id);
+      if (!latest) throw this.notFound();
+      if (latest.version !== intent.version) {
+        throw new AgentPaymentError("conflict", "Payment version is stale", "stale_version");
+      }
+      if (latest.status === "expired") {
+        throw new AgentPaymentError("conflict", "Payment request has expired", "expired");
+      }
+      throw new AgentPaymentError("conflict", "Payment is not awaiting approval", `status_${latest.status}`);
+    }
+    await this.security.log(pid, "agent_payment.approved", {
+      intentId: intent.id,
+      clientId: intent.clientId,
+      grantId: intent.grantId,
+    });
+    const signingPlan: AgentPaymentSigningPlan = { ...fundingPlan, version: updated.version };
+    return { payment: mapView(updated, this.links()), signingPlan };
+  }
+
+  async rejectPayment(
+    pid: string,
+    id: string,
+    input: { expectedVersion: number },
+  ): Promise<AgentPaymentView> {
+    const intent = await this.repo.findUserIntent(pid, id);
+    if (!intent) throw this.notFound();
+    const now = new Date();
+    if (intent.status === "pending_approval" || intent.status === "approved") {
+      const deadline =
+        intent.status === "approved" && intent.executionExpiresAt
+          ? intent.executionExpiresAt
+          : intent.expiresAt;
+      if (deadline.getTime() <= now.getTime()) {
+        await this.expireIntent(intent, intent.status);
+        throw new AgentPaymentError("conflict", "Payment request has expired", "expired");
+      }
+      if (intent.version !== input.expectedVersion) {
+        throw new AgentPaymentError("conflict", "Payment version is stale", "stale_version");
+      }
+      const rejected = await this.repo.transitionIntent({
+        id: intent.id,
+        pid: intent.pid,
+        from: ["pending_approval", "approved"],
+        expectedVersion: input.expectedVersion,
+        extraWhere: { expiresAtGt: now },
+        data: { status: "rejected", rejectedAt: now },
+        event: { type: "rejected", actor: "user", data: { from: intent.status } },
+      });
+      if (!rejected) {
+        const latest = await this.repo.findById(intent.id);
+        if (!latest) throw this.notFound();
+        if (latest.version !== intent.version) {
+          throw new AgentPaymentError("conflict", "Payment version is stale", "stale_version");
+        }
+        throw new AgentPaymentError("conflict", "Payment cannot be rejected in its current state", `status_${latest.status}`);
+      }
+      await this.security.log(pid, "agent_payment.rejected", { intentId: intent.id });
+      return mapView(rejected, this.links());
+    }
+    throw new AgentPaymentError("conflict", "Payment cannot be rejected in its current state", `status_${intent.status}`);
+  }
+
+  async submitExecution(
+    pid: string,
+    id: string,
+    input: { expectedVersion: number; signedOperationRef: string; chainTxHash: string },
+  ): Promise<AgentPaymentView> {
+    if (!SIGNED_OPERATION_REF_RE.test(input.signedOperationRef ?? "")) {
+      throw new AgentPaymentError("validation", "signedOperationRef is invalid", "validation");
+    }
+    if (!CHAIN_TX_HASH_RE.test(input.chainTxHash ?? "")) {
+      throw new AgentPaymentError("validation", "chainTxHash is invalid", "validation");
+    }
+    this.assertEnabled();
+    const intent = await this.repo.findUserIntent(pid, id);
+    if (!intent) throw this.notFound();
+    if (
+      ["submitting", "submitted", "settling", "reconciliation_required", "completed", "refunded"].includes(
+        intent.status,
+      )
+    ) {
+      if (intent.chainTxHash === input.chainTxHash && intent.signedOperationRef === input.signedOperationRef) {
+        const current = await this.syncIntent(intent);
+        return mapView(current, this.links());
+      }
+      throw new AgentPaymentError("conflict", "Payment was already dispatched", "already_dispatched");
+    }
+    if (TERMINAL_REVIEW_STATUSES.includes(intent.status)) {
+      throw new AgentPaymentError("conflict", "Payment is no longer executable", `status_${intent.status}`);
+    }
+    if (intent.status !== "approved") {
+      throw new AgentPaymentError("conflict", "Payment is not approved", `status_${intent.status}`);
+    }
+    const now = new Date();
+    const deadline =
+      intent.executionExpiresAt && intent.executionExpiresAt < intent.expiresAt
+        ? intent.executionExpiresAt
+        : intent.expiresAt;
+    if (intent.expiresAt.getTime() <= now.getTime() || deadline.getTime() <= now.getTime()) {
+      await this.expireIntent(intent, "approved");
+      throw new AgentPaymentError("conflict", "Payment request has expired", "expired");
+    }
+    if (intent.version !== input.expectedVersion) {
+      throw new AgentPaymentError("conflict", "Payment version is stale", "stale_version");
+    }
+    if (!intent.fundingPlan || !intent.approvalDigest) {
+      throw new AgentPaymentError("conflict", "Payment has no bound funding plan", "missing_funding_plan");
+    }
+    const fundingPlan = intent.fundingPlan as unknown as AgentPaymentFundingPlan;
+    if (fundingPlan.digest !== intent.approvalDigest) {
+      throw new AgentPaymentError("conflict", "Payment funding plan is no longer bound", "digest_mismatch");
+    }
+    const authIssue = await this.authorizationIssue(intent);
+    if (authIssue) {
+      await this.cancelIntent(intent, "approved", authIssue);
+      throw new AgentPaymentError(
+        "capability_error",
+        "Payment grant or source is no longer available",
+        authIssue,
+      );
+    }
+    const dispatchClaimId = randomUUID();
+    const claimed = await this.repo.claimDispatch({
+      id: intent.id,
+      pid: intent.pid,
+      expectedVersion: intent.version,
+      dispatchClaimId,
+      signedOperationRef: input.signedOperationRef,
+      chainTxHash: input.chainTxHash,
+      now,
+    });
+    if (!claimed) {
+      const latest = await this.repo.findById(intent.id);
+      if (!latest) throw this.notFound();
+      if (latest.status === "approved") {
+        const latestDeadline =
+          latest.executionExpiresAt && latest.executionExpiresAt < latest.expiresAt
+            ? latest.executionExpiresAt
+            : latest.expiresAt;
+        if (latestDeadline.getTime() <= now.getTime()) {
+          await this.expireIntent(latest, "approved");
+          throw new AgentPaymentError("conflict", "Payment request has expired", "expired");
+        }
+      }
+      if (latest.status === "expired") {
+        throw new AgentPaymentError("conflict", "Payment request has expired", "expired");
+      }
+      if (latest.version !== intent.version) {
+        throw new AgentPaymentError("conflict", "Payment version is stale", "stale_version");
+      }
+      if (latest.dispatchClaimId) {
+        throw new AgentPaymentError("conflict", "Payment was already dispatched", "already_dispatched");
+      }
+      throw new AgentPaymentError("conflict", "Payment is not approved", `status_${latest.status}`);
+    }
+    await this.security.log(pid, "agent_payment.dispatch_claimed", {
+      intentId: intent.id,
+      dispatchClaimId,
+      chainTxHash: input.chainTxHash,
+    });
+    const synced = await this.syncIntent(claimed.intent);
+    return mapView(synced, this.links());
+  }
+
+  async getUserReceipt(pid: string, id: string): Promise<AgentPaymentReceipt> {
+    const intent = await this.repo.findUserIntent(pid, id);
+    if (!intent) throw this.notFound();
+    const synced = await this.syncIntent(intent);
+    return this.buildReceipt(synced);
+  }
+
+  // ---- internals: request + quote ---------------------------------------
+
+  private async replayOrResume(
+    intent: AgentPaymentIntentRow,
+    terms: NormalizedRequest,
+  ): Promise<AgentPaymentRequestResult> {
+    if (intent.requestHash !== terms.requestHash) {
+      throw new AgentPaymentError(
+        "conflict",
+        "Idempotency key was already used with different payment terms",
+        "idempotency_mismatch",
+      );
+    }
+    if (intent.status !== "preparing") {
+      return mapRequestResult(intent, this.links());
+    }
+    const now = new Date();
+    if (intent.expiresAt.getTime() <= now.getTime()) {
+      const failed = await this.repo.transitionIntent({
+        id: intent.id,
+        pid: intent.pid,
+        from: ["preparing"],
+        expectedVersion: intent.version,
+        data: { status: "failed", failedAt: now, outcome: json({ state: "failed", reason: "expired_before_quote" }) },
+        event: { type: "failed", actor: "system", data: { reason: "expired_before_quote" } },
+      });
+      if (failed) throw new AgentPaymentError("conflict", "Payment request has expired", "expired");
+      const latest = await this.repo.findById(intent.id);
+      if (latest) return mapRequestResult(latest, this.links());
+      throw this.notFound();
+    }
+    const caller = { pid: intent.pid, clientId: intent.clientId, grantId: intent.grantId };
+    const grant = await this.loadGrantOrThrow(caller, "payments:request");
+    const source = await this.loadRequestSource(intent.pid, terms, grant);
+    const caps = await this.provider.capabilities();
+    this.assertProviderSupports(caps, terms);
+    return this.quoteIntent(intent, terms, intent.expiresAt, source);
+  }
+
+  private async quoteIntent(
+    intent: AgentPaymentIntentRow,
+    terms: NormalizedRequest,
+    requestedExpiry: Date,
+    source: AgentPaymentSourceRow,
+  ): Promise<AgentPaymentRequestResult> {
+    const quoteRequest: PaymentQuoteRequest = {
+      sourceChain: terms.sourceChain,
+      sourceAsset: terms.sourceAsset,
+      sourceAddress: source.address,
+      destinationChain: terms.destinationChain,
+      destinationAsset: terms.destinationAsset,
+      recipient: terms.recipient,
+      amount: terms.amount,
+      amountMode: terms.amountMode,
+      privacyMode: terms.privacyMode,
+      refundAddress: source.address,
+    };
+    let quote;
+    try {
+      quote = await this.provider.quote(quoteRequest);
+    } catch (err) {
+      if (err instanceof PaymentProviderError && !err.retryable) {
+        await this.repo.transitionIntent({
+          id: intent.id,
+          pid: intent.pid,
+          from: ["preparing"],
+          expectedVersion: intent.version,
+          data: { status: "failed", failedAt: new Date(), outcome: json({ state: "failed", reason: err.code }) },
+          event: { type: "quote_rejected", actor: "system", data: { reason: err.code } },
+        });
+        throw new AgentPaymentError("capability_error", err.message, err.code);
+      }
+      // Transient/timeout: leave `preparing` so an identical retry can recover.
+      throw new AgentPaymentError("capability_error", "Payment quote is temporarily unavailable", "provider_unavailable");
+    }
+    const now = new Date();
+    try {
+      this.validateQuote(quote, terms, source, now);
+    } catch (err) {
+      const reason = err instanceof RequestValidationError ? err.message : "quote_rejected";
+      await this.repo.transitionIntent({
+        id: intent.id,
+        pid: intent.pid,
+        from: ["preparing"],
+        expectedVersion: intent.version,
+        data: { status: "failed", failedAt: now, outcome: json({ state: "failed", reason }) },
+        event: { type: "quote_rejected", actor: "system", data: { reason } },
+      });
+      throw new AgentPaymentError("capability_error", reason, "quote_rejected");
+    }
+    const expiresAt = new Date(Math.min(requestedExpiry.getTime(), quote.expiresAt.getTime()));
+    if (expiresAt.getTime() <= now.getTime()) {
+      await this.repo.transitionIntent({
+        id: intent.id,
+        pid: intent.pid,
+        from: ["preparing"],
+        expectedVersion: intent.version,
+        data: { status: "failed", failedAt: now, outcome: json({ state: "failed", reason: "quote_expired" }) },
+        event: { type: "quote_rejected", actor: "system", data: { reason: "quote_expired" } },
+      });
+      throw new AgentPaymentError("capability_error", "Payment quote is already expired", "quote_expired");
+    }
+    const quoteView = quoteViewFromProvider(quote, this.provider.name, this.provider.version);
+    const digest = this.digestFrom(intent, quoteView, expiresAt.toISOString());
+    const updated = await this.repo.transitionIntent({
+      id: intent.id,
+      pid: intent.pid,
+      from: ["preparing"],
+      expectedVersion: intent.version,
+      data: {
+        status: "pending_approval",
+        provider: this.provider.name,
+        providerVersion: this.provider.version,
+        providerQuoteId: quote.quoteId,
+        providerQuoteVersion: quote.quoteVersion,
+        providerRef: quote.providerRef,
+        quote: json(quoteView),
+        depositAddress: quote.depositAddress,
+        refundAddress: quote.refundAddress,
+        feeAsset: quote.feeAsset,
+        feeAmount: BigInt(quote.feeAmount),
+        maxFeeAmount: BigInt(quote.maxFeeAmount),
+        sourceAmount: BigInt(quote.sourceAmount),
+        destinationAmount: BigInt(quote.destinationAmount),
+        destinationMinAmount: BigInt(quote.destinationMinAmount),
+        approvalDigest: digest,
+        quoteExpiresAt: quote.expiresAt,
+        expiresAt,
+      },
+      event: {
+        type: "quote_accepted",
+        actor: "system",
+        data: {
+          provider: this.provider.name,
+          providerVersion: this.provider.version,
+          quoteVersion: quote.quoteVersion,
+          approvalDigest: digest,
+        },
+      },
+    });
+    if (updated) return mapRequestResult(updated, this.links());
+    const latest = await this.repo.findById(intent.id);
+    if (latest) return mapRequestResult(latest, this.links());
+    throw this.notFound();
+  }
+
+  private validateQuote(
+    quote: Awaited<ReturnType<PaymentProvider["quote"]>>,
+    terms: NormalizedRequest,
+    source: AgentPaymentSourceRow,
+    now: Date,
+  ): void {
+    if (
+      quote.sourceChain !== terms.sourceChain ||
+      quote.destinationChain !== terms.destinationChain ||
+      quote.sourceAsset !== terms.sourceAsset ||
+      quote.destinationAsset !== terms.destinationAsset ||
+      quote.privacyMode !== terms.privacyMode
+    ) {
+      throw new RequestValidationError("Quote does not match the requested route");
+    }
+    if (quote.refundAddress !== source.address) {
+      throw new RequestValidationError("Quote refund address does not match the owned source");
+    }
+    const sourceAmount = parseUnits(quote.sourceAmount, "quote.sourceAmount");
+    const destinationAmount = parseUnits(quote.destinationAmount, "quote.destinationAmount");
+    const destinationMinAmount = parseUnits(quote.destinationMinAmount, "quote.destinationMinAmount");
+    parseUnits(quote.feeAmount, "quote.feeAmount");
+    parseUnits(quote.maxFeeAmount, "quote.maxFeeAmount");
+    if (destinationMinAmount <= 0n || destinationAmount < destinationMinAmount) {
+      throw new RequestValidationError("Quote cannot guarantee a recipient amount");
+    }
+    const requested = BigInt(terms.amount);
+    if (terms.amountMode === "exact_in" && sourceAmount !== requested) {
+      throw new RequestValidationError("Quote source amount does not match the requested amount");
+    }
+    if (terms.amountMode === "exact_out" && destinationMinAmount < requested) {
+      throw new RequestValidationError("Quote cannot guarantee the requested recipient amount");
+    }
+    if (!isSaneTimestamp(quote.expiresAt) || quote.expiresAt.getTime() <= now.getTime()) {
+      throw new RequestValidationError("Quote is already expired");
+    }
+  }
+
+  private fundingPlanMatchesQuote(plan: PaymentFundingPlan, quote: AgentPaymentQuoteView): boolean {
+    return (
+      !!plan &&
+      plan.providerRef === quote.providerRef &&
+      plan.quoteId === quote.providerQuoteId &&
+      plan.sourceChain === quote.sourceChain &&
+      plan.sourceAsset === quote.sourceAsset &&
+      plan.sourceAmount === quote.sourceAmount &&
+      plan.destinationChain === quote.destinationChain &&
+      plan.destinationAsset === quote.destinationAsset &&
+      plan.destinationAmount === quote.destinationAmount &&
+      plan.destinationMinAmount === quote.destinationMinAmount &&
+      plan.feeAsset === quote.feeAsset &&
+      plan.feeAmount === quote.feeAmount &&
+      plan.maxFeeAmount === quote.maxFeeAmount &&
+      plan.depositAddress === quote.depositAddress &&
+      plan.refundAddress === quote.refundAddress
+    );
+  }
+
+  private intentQuote(intent: AgentPaymentIntentRow): AgentPaymentQuoteView | null {
+    if (!intent.quote || typeof intent.quote !== "object" || Array.isArray(intent.quote)) return null;
+    const quote = intent.quote as unknown as AgentPaymentQuoteView;
+    if (typeof quote.providerRef !== "string" || typeof quote.depositAddress !== "string") return null;
+    return quote;
+  }
+
+  private digestForIntent(intent: AgentPaymentIntentRow, quote: AgentPaymentQuoteView): string {
+    return this.digestFrom(intent, quote, intent.expiresAt.toISOString());
+  }
+
+  private digestFrom(
+    intent: AgentPaymentIntentRow,
+    quote: AgentPaymentQuoteView,
+    expiresAtIso: string,
+  ): string {
+    return computeApprovalDigest({
+      intentId: intent.id,
+      pid: intent.pid,
+      clientId: intent.clientId,
+      grantId: intent.grantId,
+      resource: intent.resource,
+      environment: intent.environment,
+      apiOrigin: intent.apiOrigin,
+      sourceAccountId: intent.sourceAccountId,
+      sourceAddress: intent.sourceAddress,
+      sourceChain: intent.sourceChain,
+      sourceAsset: intent.sourceAsset,
+      destinationChain: intent.destinationChain,
+      destinationAsset: intent.destinationAsset,
+      recipient: intent.recipient,
+      purpose: intent.purpose,
+      amountMode: intent.amountMode,
+      amount: intent.amount.toString(),
+      sourceAmount: quote.sourceAmount,
+      destinationAmount: quote.destinationAmount,
+      destinationMinAmount: quote.destinationMinAmount,
+      feeAsset: quote.feeAsset,
+      feeAmount: quote.feeAmount,
+      maxFeeAmount: quote.maxFeeAmount,
+      provider: intent.provider,
+      providerVersion: intent.providerVersion,
+      providerQuoteId: quote.providerQuoteId,
+      providerQuoteVersion: quote.quoteVersion,
+      providerRef: quote.providerRef,
+      depositAddress: quote.depositAddress,
+      refundAddress: quote.refundAddress,
+      privacyMode: quote.privacyMode,
+      quoteExpiresAt: quote.quoteExpiresAt,
+      expiresAt: expiresAtIso,
+    });
+  }
+
+  // ---- internals: authorization -----------------------------------------
+
+  private async assertIdentityActiveForAgent(pid: string): Promise<void> {
+    const status = await this.repo.findIdentityStatus(pid);
+    if (status !== "active") {
+      throw new AgentPaymentError("capability_error", "Identity is not active", "identity_inactive");
+    }
+  }
+
+  private async loadGrantOrThrow(
+    caller: AgentPaymentCaller,
+    requiredScope: "payments:request",
+  ): Promise<AgentPaymentGrantRow> {
+    const grant = await this.repo.findGrant(caller.grantId);
+    if (
+      !grant ||
+      grant.status !== "active" ||
+      grant.pid !== caller.pid ||
+      grant.clientId !== caller.clientId ||
+      grant.resource !== this.mcpResource() ||
+      !grant.scopes.includes(requiredScope)
+    ) {
+      throw new AgentPaymentError(
+        "capability_error",
+        "Payment grant is no longer active or sufficient",
+        "grant_unavailable",
+      );
+    }
+    return grant;
+  }
+
+  private async assertAgentRead(caller: AgentPaymentCaller): Promise<void> {
+    const status = await this.repo.findIdentityStatus(caller.pid);
+    const grant = await this.repo.findGrant(caller.grantId);
+    if (
+      status !== "active" ||
+      !grant ||
+      grant.status !== "active" ||
+      grant.pid !== caller.pid ||
+      grant.clientId !== caller.clientId ||
+      grant.resource !== this.mcpResource() ||
+      !grant.scopes.includes("payments:read")
+    ) {
+      // Non-disclosing: wrong owner/connection looks identical to a missing id.
+      throw this.notFound();
+    }
+  }
+
+  private async loadRequestSource(
+    pid: string,
+    terms: Pick<NormalizedRequest, "sourceRef" | "sourceChain">,
+    grant: AgentPaymentGrantRow,
+  ): Promise<AgentPaymentSourceRow> {
+    const source = await this.repo.findSourceAccount(pid, terms.sourceRef);
+    if (!source) throw new AgentPaymentError("not_found", "Payment source not found");
+    if (!grant.accountIds.includes(source.id)) {
+      throw new AgentPaymentError(
+        "capability_error",
+        "Payment source is not selected in this grant",
+        "source_not_granted",
+      );
+    }
+    if (source.status !== "active") {
+      throw new AgentPaymentError("capability_error", "Payment source is not active", "source_inactive");
+    }
+    if (!source.chain.isActive) {
+      throw new AgentPaymentError("capability_error", "Payment source chain is not active", "source_chain_inactive");
+    }
+    let chain: string;
+    try {
+      chain = normalizeChain(`${source.chain.namespace}:${source.chain.reference}`, "sourceChain");
+    } catch {
+      throw new AgentPaymentError("capability_error", "Payment source chain is invalid", "source_chain_invalid");
+    }
+    if (chain !== terms.sourceChain) {
+      throw new AgentPaymentError(
+        "capability_error",
+        "Source chain does not match the selected payment source",
+        "source_chain_mismatch",
+      );
+    }
+    return source;
+  }
+
+  private assertProviderSupports(caps: PaymentProviderCapabilities, terms: NormalizedRequest): void {
+    if (!caps.chains.includes(terms.sourceChain) || !caps.chains.includes(terms.destinationChain)) {
+      throw new AgentPaymentError("capability_error", "Chain is not supported by the payment provider", "unsupported_chain");
+    }
+    if (!caps.assets.includes(terms.sourceAsset) || !caps.assets.includes(terms.destinationAsset)) {
+      throw new AgentPaymentError("capability_error", "Asset is not supported by the payment provider", "unsupported_asset");
+    }
+    if (!caps.privacyModes.includes(terms.privacyMode)) {
+      throw new AgentPaymentError("capability_error", "Privacy mode is not supported by the payment provider", "unsupported_privacy");
+    }
+    const amount = BigInt(terms.amount);
+    if (amount < BigInt(caps.minAmount) || amount > BigInt(caps.maxAmount)) {
+      throw new AgentPaymentError("capability_error", "Amount is outside payment limits", "amount_out_of_bounds");
+    }
+  }
+
+  private async assertOpenLimit(pid: string, clientId: string): Promise<void> {
+    const open = await this.repo.countOpenIntents(pid, clientId, OPEN_STATUSES);
+    if (open >= AGENT_PAYMENT_MAX_OPEN_PER_CLIENT) {
+      throw new AgentPaymentError(
+        "throttled",
+        "Too many pending payment requests; retry after the current ones settle or expire",
+        "pending_limit",
+      );
+    }
+  }
+
+  /** Live recheck before approval/dispatch: identity, grant scope/source selection, source ownership. */
+  private async authorizationIssue(intent: AgentPaymentIntentRow): Promise<string | null> {
+    const status = await this.repo.findIdentityStatus(intent.pid);
+    if (status !== "active") return "identity_inactive";
+    const grant = await this.repo.findGrant(intent.grantId);
+    if (
+      !grant ||
+      grant.status !== "active" ||
+      grant.pid !== intent.pid ||
+      grant.clientId !== intent.clientId ||
+      grant.resource !== intent.resource ||
+      !grant.scopes.includes("payments:request") ||
+      !grant.accountIds.includes(intent.sourceAccountId)
+    ) {
+      return "grant_unavailable";
+    }
+    const source = await this.repo.findSourceAccount(intent.pid, intent.sourceAccountId);
+    if (!source || source.status !== "active" || !source.chain.isActive) return "source_unavailable";
+    try {
+      const chain = normalizeChain(`${source.chain.namespace}:${source.chain.reference}`, "sourceChain");
+      if (chain !== intent.sourceChain) return "source_unavailable";
+    } catch {
+      return "source_unavailable";
+    }
+    return null;
+  }
+
+  private async expireIntent(
+    intent: AgentPaymentIntentRow,
+    from: PrismaAgentPaymentStatus,
+  ): Promise<AgentPaymentIntentRow> {
+    const expired = await this.repo.transitionIntent({
+      id: intent.id,
+      pid: intent.pid,
+      from: [from],
+      expectedVersion: intent.version,
+      data: { status: "expired" },
+      event: { type: "expired", actor: "system", data: { from } },
+    });
+    if (expired) {
+      await this.security.log(intent.pid, "agent_payment.expired", { intentId: intent.id, from });
+      return expired;
+    }
+    const latest = await this.repo.findById(intent.id);
+    if (!latest) throw this.notFound();
+    return latest;
+  }
+
+  private async cancelIntent(
+    intent: AgentPaymentIntentRow,
+    from: PrismaAgentPaymentStatus,
+    reason: string,
+  ): Promise<void> {
+    const cancelled = await this.repo.transitionIntent({
+      id: intent.id,
+      pid: intent.pid,
+      from: [from],
+      expectedVersion: intent.version,
+      data: { status: "cancelled", cancelledAt: new Date() },
+      event: { type: "cancelled", actor: "system", data: { reason } },
+    });
+    if (cancelled) {
+      await this.security.log(intent.pid, "agent_payment.cancelled", { intentId: intent.id, reason });
+    }
+  }
+
+  // ---- internals: provider reconciliation --------------------------------
+
+  private async syncIntent(initial: AgentPaymentIntentRow): Promise<AgentPaymentIntentRow> {
+    let intent = initial;
+    const now = new Date();
+    if (intent.status === "pending_approval" || intent.status === "approved") {
+      const deadline =
+        intent.status === "approved" && intent.executionExpiresAt
+          ? new Date(Math.min(intent.executionExpiresAt.getTime(), intent.expiresAt.getTime()))
+          : intent.expiresAt;
+      if (deadline.getTime() <= now.getTime()) {
+        intent = await this.expireIntent(intent, intent.status);
+      }
+    }
+    if (intent.status === "submitting" && intent.chainTxHash) {
+      const submitted = await this.repo.transitionIntent({
+        id: intent.id,
+        pid: intent.pid,
+        from: ["submitting"],
+        expectedVersion: intent.version,
+        data: { status: "submitted" },
+        event: { type: "submitted", actor: "user", data: { chainTxHash: intent.chainTxHash } },
+      });
+      if (submitted) {
+        intent = submitted;
+        await this.repo.updateLatestDispatchAttempt(intent.id, "submitted");
+      } else {
+        const latest = await this.repo.findById(intent.id);
+        if (latest) intent = latest;
+      }
+    }
+    const tracked = TRACKED_STATUSES.includes(intent.status);
+    const terminalReview = TERMINAL_REVIEW_STATUSES.includes(intent.status);
+    if (!tracked && !terminalReview) return intent;
+    if (!intent.providerRef && !intent.providerQuoteId && !intent.depositAddress && !intent.chainTxHash) {
+      return intent;
+    }
+    let status: PaymentProviderStatus;
+    try {
+      status = await this.provider.getStatus({
+        providerRef: intent.providerRef,
+        quoteId: intent.providerQuoteId,
+        depositAddress: intent.depositAddress,
+        chainTxHash: intent.chainTxHash,
+        sourceChain: intent.sourceChain,
+        sourceAsset: intent.sourceAsset,
+        destinationChain: intent.destinationChain,
+        destinationAsset: intent.destinationAsset,
+      });
+    } catch (err) {
+      this.logger.warn(`provider status lookup failed for ${intent.id}: ${(err as Error)?.message ?? "unknown"}`);
+      return intent;
+    }
+    if (!status || status.state === "unknown") return intent;
+    if (terminalReview) {
+      if (
+        status.corroborated &&
+        ["funded", "settling", "completed", "refunded", "partial", "late"].includes(status.state)
+      ) {
+        await this.recordLateDeposit(intent, status);
+      }
+      return intent;
+    }
+    return this.applyProviderStatus(intent, status);
+  }
+
+  private async applyProviderStatus(
+    intent: AgentPaymentIntentRow,
+    status: PaymentProviderStatus,
+  ): Promise<AgentPaymentIntentRow> {
+    if (!status.corroborated) return intent;
+    // Lifecycle ordering: submitted → settling → completed/refunded.
+    if (
+      (status.state === "completed" || status.state === "refunded") &&
+      intent.status === "submitted"
+    ) {
+      const settling = await this.repo.transitionIntent({
+        id: intent.id,
+        pid: intent.pid,
+        from: ["submitted"],
+        expectedVersion: intent.version,
+        data: { status: "settling" },
+        event: {
+          type: "settling_started",
+          actor: "provider",
+          data: {
+            providerState: status.state,
+            corroborated: true,
+            observedAt: status.observedAt.toISOString(),
+          },
+        },
+      });
+      if (!settling) {
+        const latest = await this.repo.findById(intent.id);
+        return latest ?? intent;
+      }
+      await this.repo.updateLatestDispatchAttempt(intent.id, "settling");
+      intent = settling;
+    }
+    const now = new Date();
+    let next: PrismaAgentPaymentStatus | null = null;
+    let extra: Prisma.AgentPaymentIntentUpdateManyMutationInput = {};
+    let eventType = "";
+    let reconciliationStatus: PaymentProviderStatus | null = null;
+
+    if (status.state === "completed") {
+      let delivered: bigint;
+      try {
+        delivered = parseUnits(status.deliveredAmount ?? "", "deliveredAmount");
+      } catch {
+        return intent;
+      }
+      if (delivered <= 0n) return intent;
+      if (!["submitted", "settling", "reconciliation_required"].includes(intent.status)) return intent;
+      next = "completed";
+      extra = {
+        completedAt: now,
+        outcome: json(this.outcomeSnapshot(intent, status)),
+      };
+      eventType = "settled";
+    } else if (status.state === "refunded") {
+      const refundedRaw = status.refundedAmount ?? (intent.sourceAmount ?? 0n).toString();
+      let refunded: bigint;
+      try {
+        refunded = parseUnits(refundedRaw, "refundedAmount");
+      } catch {
+        return intent;
+      }
+      if (refunded <= 0n) return intent;
+      if (!["submitted", "settling", "reconciliation_required"].includes(intent.status)) return intent;
+      next = "refunded";
+      extra = {
+        refundedAt: now,
+        outcome: json(this.outcomeSnapshot(intent, { ...status, refundedAmount: refunded.toString() })),
+      };
+      eventType = "refunded";
+    } else if (status.state === "settling" || status.state === "funded") {
+      if (intent.status === "settling") return intent;
+      if (!["submitted", "reconciliation_required"].includes(intent.status)) return intent;
+      next = "settling";
+      eventType = "settling_started";
+    } else if (status.state === "partial" || status.state === "late") {
+      if (!["submitted", "settling"].includes(intent.status)) return intent;
+      next = "reconciliation_required";
+      extra = { outcome: json(this.outcomeSnapshot(intent, status)) };
+      eventType = "reconciliation_required";
+      reconciliationStatus = status;
+    } else if (status.state === "failed") {
+      if (!["submitting", "submitted"].includes(intent.status)) return intent;
+      next = "failed";
+      extra = {
+        failedAt: now,
+        outcome: json({
+          state: "failed",
+          corroborated: status.corroborated,
+          reason: status.reason ?? null,
+          observedAt: status.observedAt.toISOString(),
+          approvalDigest: intent.approvalDigest,
+        }),
+      };
+      eventType = "failed";
+    } else if (status.state === "pending") {
+      return intent;
+    }
+    if (!next) return intent;
+
+    const updated = await this.repo.transitionIntent({
+      id: intent.id,
+      pid: intent.pid,
+      from: [intent.status],
+      expectedVersion: intent.version,
+      data: { status: next, ...extra },
+      event: {
+        type: eventType,
+        actor: "provider",
+        data: {
+          providerState: status.state,
+          corroborated: status.corroborated,
+          observedAt: status.observedAt.toISOString(),
+        },
+      },
+    });
+    if (!updated) {
+      const latest = await this.repo.findById(intent.id);
+      return latest ?? intent;
+    }
+    await this.repo.updateLatestDispatchAttempt(intent.id, next);
+    if (next === "reconciliation_required" && reconciliationStatus) {
+      await this.repo.recordReconciliationAttempt({
+        intentId: intent.id,
+        kind: "reconciliation",
+        status: "reconciliation_required",
+        chainTxHash: reconciliationStatus.chainTxHash ?? intent.chainTxHash ?? null,
+        providerRef: intent.providerRef,
+        data: json(this.outcomeSnapshot(intent, reconciliationStatus)),
+        event: {
+          type: "reconciliation_recorded",
+          actor: "provider",
+          data: {
+            providerState: reconciliationStatus.state,
+            observedAt: reconciliationStatus.observedAt.toISOString(),
+          },
+        },
+      });
+    }
+    await this.security.log(intent.pid, `agent_payment.${next}`, {
+      intentId: intent.id,
+      providerState: status.state,
+    });
+    return updated;
+  }
+
+  /** Late deposit against a terminal record: record a reconciliation attempt, never revive approval. */
+  private async recordLateDeposit(
+    intent: AgentPaymentIntentRow,
+    status: PaymentProviderStatus,
+  ): Promise<void> {
+    const snapshot = this.outcomeSnapshot(intent, status);
+    const fingerprint = canonicalJson({
+      state: snapshot.state,
+      deliveredAmount: snapshot.deliveredAmount,
+      refundedAmount: snapshot.refundedAmount,
+      txRefs: [...snapshot.txRefs].sort(),
+    });
+    const last = await this.repo.latestEventByType(intent.id, "late_deposit_reconciliation");
+    const lastData = last ? (last.data as unknown as Record<string, unknown>) : null;
+    if (lastData && lastData.fingerprint === fingerprint) return;
+    await this.repo.recordReconciliationAttempt({
+      intentId: intent.id,
+      kind: "reconciliation",
+      status: "reconciliation_required",
+      chainTxHash: status.chainTxHash ?? intent.chainTxHash ?? null,
+      providerRef: intent.providerRef,
+      data: json({ ...snapshot, fingerprint }),
+      event: {
+        type: "late_deposit_reconciliation",
+        actor: "provider",
+        data: {
+          fingerprint,
+          providerState: status.state,
+          observedAt: status.observedAt.toISOString(),
+        },
+      },
+    });
+    await this.security.log(intent.pid, "agent_payment.late_deposit", {
+      intentId: intent.id,
+      providerState: status.state,
+    });
+  }
+
+  private outcomeSnapshot(intent: AgentPaymentIntentRow, status: PaymentProviderStatus) {
+    const txRefs =
+      status.txRefs && status.txRefs.length > 0
+        ? status.txRefs.filter((v): v is string => typeof v === "string")
+        : status.chainTxHash
+          ? [status.chainTxHash]
+          : intent.chainTxHash
+            ? [intent.chainTxHash]
+            : [];
+    return {
+      state: status.state,
+      corroborated: status.corroborated === true,
+      provider: intent.provider,
+      providerVersion: intent.providerVersion,
+      providerRef: status.providerRef ?? intent.providerRef,
+      chainTxHash: status.chainTxHash ?? intent.chainTxHash,
+      deliveredAmount: status.deliveredAmount ?? null,
+      refundedAmount: status.refundedAmount ?? null,
+      txRefs,
+      reason: status.reason ?? null,
+      observedAt: status.observedAt.toISOString(),
+      approvalDigest: intent.approvalDigest,
+    };
+  }
+
+  private buildReceipt(intent: AgentPaymentIntentRow): AgentPaymentReceipt {
+    if (intent.status !== "completed" && intent.status !== "refunded") {
+      throw new AgentPaymentError("conflict", "Receipt is not available yet", "receipt_pending");
+    }
+    if (!intent.approvalDigest) {
+      throw new AgentPaymentError("conflict", "Receipt is not available yet", "receipt_pending");
+    }
+    const outcome =
+      intent.outcome && typeof intent.outcome === "object" && !Array.isArray(intent.outcome)
+        ? (intent.outcome as Record<string, unknown>)
+        : null;
+    if (
+      !outcome ||
+      outcome.corroborated !== true ||
+      outcome.approvalDigest !== intent.approvalDigest ||
+      typeof outcome.observedAt !== "string"
+    ) {
+      throw new AgentPaymentError("conflict", "Receipt is not available yet", "receipt_pending");
+    }
+    const deliveredAmount = typeof outcome.deliveredAmount === "string" ? outcome.deliveredAmount : null;
+    const refundedAmount = typeof outcome.refundedAmount === "string" ? outcome.refundedAmount : null;
+    if (intent.status === "completed" && !deliveredAmount) {
+      throw new AgentPaymentError("conflict", "Receipt is not available yet", "receipt_pending");
+    }
+    if (intent.status === "refunded" && !refundedAmount) {
+      throw new AgentPaymentError("conflict", "Receipt is not available yet", "receipt_pending");
+    }
+    return {
+      id: intent.id,
+      status: intent.status,
+      provider: intent.provider,
+      providerVersion: intent.providerVersion,
+      privacyMode: intent.privacyMode as AgentPaymentPrivacyMode,
+      sourceChain: intent.sourceChain,
+      sourceAsset: intent.sourceAsset,
+      sourceAddress: intent.sourceAddress,
+      sourceAmount: (intent.sourceAmount ?? intent.amount).toString(),
+      destinationChain: intent.destinationChain,
+      destinationAsset: intent.destinationAsset,
+      recipient: intent.recipient,
+      deliveredAmount,
+      refundedAmount,
+      feeAsset: intent.feeAsset ?? intent.sourceAsset,
+      feeAmount: (intent.feeAmount ?? 0n).toString(),
+      maxFeeAmount: (intent.maxFeeAmount ?? 0n).toString(),
+      depositAddress: intent.depositAddress ?? "",
+      refundAddress: intent.refundAddress ?? "",
+      txRefs: Array.isArray(outcome.txRefs)
+        ? outcome.txRefs.filter((v): v is string => typeof v === "string")
+        : [],
+      approvalDigest: intent.approvalDigest,
+      corroboratedAt: outcome.observedAt,
+      createdAt: intent.createdAt.toISOString(),
+    };
+  }
+
+  // ---- internals: misc ---------------------------------------------------
+
+  private enabled(): boolean {
+    return this.config.get<string>(AGENT_PAYMENTS_ENABLED_KEY, "true") === "true";
+  }
+
+  private assertEnabled(): void {
+    if (!this.enabled()) {
+      throw new AgentPaymentError("feature_disabled", "Agent payments are disabled", "kill_switch");
+    }
+  }
+
+  private environment(): string {
+    return pidNetwork(this.config.get<string>("PID_NETWORK"));
+  }
+
+  private apiOrigin(): string {
+    return resolveServiceUrls((key, def) => this.config.get(key, def)).apiUrl.replace(/\/+$/, "");
+  }
+
+  private walletUrl(): string {
+    return resolveServiceUrls((key, def) => this.config.get(key, def)).walletUrl.replace(/\/+$/, "");
+  }
+
+  private mcpResource(): string {
+    const explicit = (this.config.get<string>("MCP_RESOURCE_URL") ?? "").trim();
+    return (explicit || `${this.apiOrigin()}/mcp`).replace(/\/+$/, "");
+  }
+
+  private links(): PaymentLinks {
+    const base = this.walletUrl();
+    return { approvalUrl: (id: string) => `${base}/agent/payments/${id}` };
+  }
+
+  private validateCursor(cursor?: string): string | undefined {
+    if (cursor === undefined) return undefined;
+    if (typeof cursor !== "string" || !/^[A-Za-z0-9._:-]{1,64}$/.test(cursor)) {
+      throw new AgentPaymentError("validation", "cursor is invalid", "validation");
+    }
+    return cursor;
+  }
+
+  private validateLimit(limit?: number): number {
+    if (limit === undefined) return AGENT_PAYMENT_LIST_DEFAULT;
+    if (!Number.isInteger(limit) || limit < 1 || limit > AGENT_PAYMENT_LIST_MAX) {
+      throw new AgentPaymentError("validation", `limit must be 1-${AGENT_PAYMENT_LIST_MAX}`, "validation");
+    }
+    return limit;
+  }
+
+  private validationError(err: unknown): AgentPaymentError {
+    if (err instanceof RequestValidationError) {
+      return new AgentPaymentError("validation", err.message, "validation");
+    }
+    if (err instanceof AgentPaymentError) return err;
+    return new AgentPaymentError("validation", "Invalid payment request", "validation");
+  }
+
+  private notFound(): AgentPaymentError {
+    return new AgentPaymentError("not_found", "Payment not found");
+  }
+}

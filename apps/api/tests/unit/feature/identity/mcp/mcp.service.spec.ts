@@ -31,8 +31,27 @@ function setup() {
       };
     })(),
   };
-  const service = new McpService(prisma as unknown as PrismaService);
-  return { service, prisma };
+  const payments = {
+    requestPayment: jest.fn(async () => ({
+      id: "pay-1",
+      status: "pending_approval",
+      version: 2,
+      expiresAt: new Date().toISOString(),
+      approvalUrl: "https://peridot.id/agent/payments/pay-1",
+      provider: "mock",
+      providerVersion: "1.0.0",
+      privacyMode: "basic",
+    })),
+    getPayment: jest.fn(async () => ({
+      id: "pay-1",
+      status: "pending_approval",
+      version: 2,
+    })),
+    listPayments: jest.fn(async () => ({ items: [], nextCursor: null })),
+    getPaymentReceipt: jest.fn(async () => ({ id: "pay-1", status: "completed" })),
+  };
+  const service = new McpService(prisma as unknown as PrismaService, payments as any);
+  return { service, prisma, payments };
 }
 
 function rpc(method: string, params?: unknown, id: string | number | null = 1): Record<string, unknown> {
@@ -65,8 +84,20 @@ describe("McpService", () => {
     const { service } = setup();
     const out = await service.handle(rpc("tools/list"), AUTH);
     const tools = (out.body as any).result.tools as Array<Record<string, any>>;
-    expect(tools.map((t) => t.name)).toEqual(["peridot.get_identity", "peridot.get_class_recommendations", "peridot.get_risk_profile", "peridot.set_risk_profile", "peridot.get_rebalance_preferences", "peridot.set_rebalance_preferences"]);
+    expect(tools.map((t) => t.name)).toEqual([
+      "peridot.get_identity",
+      "peridot.get_class_recommendations",
+      "peridot.get_risk_profile",
+      "peridot.set_risk_profile",
+      "peridot.get_rebalance_preferences",
+      "peridot.set_rebalance_preferences",
+      "peridot.request_payment",
+      "peridot.get_payment",
+      "peridot.list_payments",
+      "peridot.get_payment_receipt",
+    ]);
     expect(tools[0].annotations.readOnlyHint).toBe(true);
+    expect(tools.find((t) => t.name === "peridot.request_payment")?.annotations.readOnlyHint).toBe(false);
     expect(tools.every((t) => t.inputSchema.additionalProperties === false)).toBe(true);
   });
 

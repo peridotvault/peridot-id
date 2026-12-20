@@ -7,8 +7,22 @@
 import { isLoopbackReturnTo } from "../auth/sso.service";
 
 /** Everything an MCP client may ask for. Nothing outside this list is grantable. */
-export const MCP_SCOPES = ["wallet:read", "payments:read", "rebalance:write", "risk:write"] as const;
+export const MCP_SCOPES = [
+  "wallet:read",
+  "payments:read",
+  "payments:request",
+  "rebalance:write",
+  "risk:write",
+] as const;
 export type McpScope = (typeof MCP_SCOPES)[number];
+
+/**
+ * Scopes granted when an authorize request omits `scope` (legacy default).
+ * Payment scopes are deliberately excluded: `payments:request` and
+ * `payments:read` require explicit consent, and existing grants never gain
+ * them automatically.
+ */
+const DEFAULT_SCOPES: readonly McpScope[] = MCP_SCOPES.filter((s) => !s.startsWith("payments:"));
 
 export interface McpOAuthClient {
   clientId: string;
@@ -76,13 +90,13 @@ export function parseMcpClients(raw: string | undefined): McpOAuthClient[] {
   return out;
 }
 
-/** Space-delimited scope string → validated, deduped scopes. Empty = all. */
+/** Space-delimited scope string → validated, deduped scopes. Empty = non-payment defaults only. */
 export function parseScope(scope: string | undefined): McpScope[] {
   const requested = (scope ?? "")
     .split(/\s+/)
     .map((s) => s.trim())
     .filter(Boolean);
-  if (requested.length === 0) return [...MCP_SCOPES];
+  if (requested.length === 0) return [...DEFAULT_SCOPES];
   const unknown = requested.filter((s) => !(MCP_SCOPES as readonly string[]).includes(s));
   if (unknown.length > 0) throw new Error(`unknown_scope:${unknown.join(",")}`);
   return [...new Set(requested)] as McpScope[];

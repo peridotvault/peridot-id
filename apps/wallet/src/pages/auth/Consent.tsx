@@ -12,6 +12,7 @@ import { ConsentShell } from "../../feat/auth/components/ConsentShell";
 const SCOPE_LABEL: Record<string, string> = {
   "wallet:read": "Read your balances and activity",
   "payments:read": "Read the payment requests it prepares",
+  "payments:request": "Request payments for your review in PeridotID",
   "rebalance:write": "Read and update your rebalance plan preferences",
   "risk:write": "Read and update your risk profile",
 };

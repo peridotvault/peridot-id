@@ -1,5 +1,5 @@
 import { MarketModule } from "./modules/money/api/market/market.module";
-import { Module } from "@nestjs/common";
+import { Global, Module } from "@nestjs/common";
 import { ConfigModule } from "@nestjs/config";
 import { APP_GUARD, APP_INTERCEPTOR } from "@nestjs/core";
 import { EtagInterceptor } from "./shared/etag.interceptor";
@@ -28,6 +28,22 @@ import { WalletModule } from "./modules/money/api/wallet/wallet.module";
 import { HealthModule } from "./modules/platform/api/health/health.module";
 import { McpModule } from "./modules/identity/api/mcp/mcp.module";
 import { OAuthModule } from "./modules/identity/api/oauth/oauth.module";
+import { AgentPaymentsModule } from "./modules/money/api/agent-payments/agent-payments.module";
+import { AgentPaymentsService } from "./modules/money/services/agent-payments/agent-payments.service";
+import { AGENT_PAYMENTS_PORT } from "./shared/agent-payments";
+
+/**
+ * Composition-root wiring for the narrow Agent Payments seam (PRD §3):
+ * identity MCP injects the shared token, money provides the implementation.
+ * Neither module imports the other.
+ */
+@Global()
+@Module({
+  imports: [AgentPaymentsModule],
+  providers: [{ provide: AGENT_PAYMENTS_PORT, useExisting: AgentPaymentsService }],
+  exports: [AGENT_PAYMENTS_PORT],
+})
+class AgentPaymentsBridgeModule {}
 
 @Module({
   imports: [
@@ -69,6 +85,7 @@ import { OAuthModule } from "./modules/identity/api/oauth/oauth.module";
     OpenApiModule,
     OAuthModule,
     McpModule,
+    AgentPaymentsBridgeModule,
   ],
   providers: [
     // ANT-285(a): the ThrottlerModule limit (300/min default) is inert without

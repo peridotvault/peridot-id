@@ -7,15 +7,20 @@
 //
 // A tool's declared scope is checked per call. The token says what the owner
 // consented to; the grant is the live truth; neither replaces the check.
-import { Injectable, Logger } from "@nestjs/common";
+import { Inject, Injectable, Logger } from "@nestjs/common";
 import { PrismaService } from "../../../../shared/db/prisma.service";
+import {
+  AGENT_PAYMENTS_PORT,
+  AgentPaymentError,
+  type AgentPaymentsPort,
+} from "../../../../shared/agent-payments";
 import type { McpAuth } from "./mcp-auth.types";
 import { MCP_TOOLS, ToolInputError, validateToolArgs, type McpTool } from "./mcp-tools";
 
 const SUPPORTED_VERSIONS = ["2025-03-26", "2025-06-18", "2025-11-25"];
 const SERVER_INFO = { name: "peridot-mcp", version: "0.1.0" };
 const INSTRUCTIONS =
-  "PeridotID wallet access for this identity. Read your identity and Asset Classification research; recommend tokens and link the user to the wallet to review a rebalance plan. Nothing here can move funds or sign a transaction.";
+  "PeridotID wallet access for this identity. Read your identity and Asset Classification research; recommend tokens and link the user to the wallet to review a rebalance plan. Payment tools may request a payment for the user's review and read its status/receipt, but nothing here can approve, sign or move funds.";
 
 export interface McpOutcome {
   status: number;
@@ -29,7 +34,10 @@ type RpcId = string | number | null;
 export class McpService {
   private readonly logger = new Logger(McpService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Inject(AGENT_PAYMENTS_PORT) private readonly payments: AgentPaymentsPort,
+  ) {}
 
   async handle(raw: unknown, auth: McpAuth): Promise<McpOutcome> {
     if (Array.isArray(raw)) return this.error(null, -32600, "Invalid Request", "batch_not_supported");
@@ -97,6 +105,19 @@ export class McpService {
     try {
       return this.toolResult(id, JSON.stringify(await this.run(tool, args, auth)), false);
     } catch (err) {
+      if (err instanceof AgentPaymentError) {
+        return this.toolResult(
+          id,
+          JSON.stringify({
+            error: {
+              code: err.code,
+              message: err.message,
+              ...(err.reason ? { reason: err.reason } : {}),
+            },
+          }),
+          true,
+        );
+      }
       // Anything unexpected is logged and answered generically so an internal
       // error can't leak.
       this.logger.warn(`tool ${tool.name} failed: ${(err as Error)?.message ?? "unknown"}`);
@@ -118,9 +139,45 @@ export class McpService {
         return this.getRebalance(auth.pid);
       case "peridot.set_rebalance_preferences":
         return this.setRebalance(auth.pid, args);
+      case "peridot.request_payment":
+        return this.requestPayment(auth, args);
+      case "peridot.get_payment":
+        return this.payments.getPayment(this.caller(auth), args.id);
+      case "peridot.list_payments":
+        return this.listPayments(auth, args);
+      case "peridot.get_payment_receipt":
+        return this.payments.getPaymentReceipt(this.caller(auth), args.id);
       default:
         throw new ToolInputError("unknown tool");
     }
+  }
+
+  private caller(auth: McpAuth) {
+    return { pid: auth.pid, clientId: auth.clientId, grantId: auth.grantId };
+  }
+
+  private requestPayment(auth: McpAuth, args: Record<string, string>) {
+    const expiresInSeconds =
+      args.expiresInSeconds === undefined ? undefined : Number.parseInt(args.expiresInSeconds, 10);
+    return this.payments.requestPayment(this.caller(auth), {
+      idempotencyKey: args.idempotencyKey,
+      sourceRef: args.sourceRef,
+      sourceChain: args.sourceChain,
+      sourceAsset: args.sourceAsset,
+      amount: args.amount,
+      amountMode: args.amountMode as "exact_in" | "exact_out",
+      destinationChain: args.destinationChain,
+      destinationAsset: args.destinationAsset,
+      recipient: args.recipient,
+      purpose: args.purpose,
+      privacyMode: args.privacyMode as "public" | "basic" | "advanced",
+      ...(expiresInSeconds === undefined ? {} : { expiresInSeconds }),
+    });
+  }
+
+  private listPayments(auth: McpAuth, args: Record<string, string>) {
+    const limit = args.limit === undefined ? undefined : Number.parseInt(args.limit, 10);
+    return this.payments.listPayments(this.caller(auth), args.cursor, limit);
   }
 
   /** Read-only research catalog + top tokens per class. No portfolio data. */
