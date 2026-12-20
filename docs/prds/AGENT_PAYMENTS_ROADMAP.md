@@ -61,11 +61,16 @@ Report `/tmp/mcp-security-audit.md`. Verdict: **NOT SAFE for unrestricted produc
 - Also noted: `apps/docs/insight.mdx` stale (payment tools/scopes missing, TTL env mentions wrong), `MCP_RESOURCE_URL` boot validation hardening, process-local throttles, provider txRefs unbounded before future live adapter.
 - Recommended next: fix M1/M3 + L1–L4, and either block testnet MCP/OAuth or add authoritative mainnet status contract (M2); keep payment flags off; then independent re-review.
 
-### Fix wave 17 (in progress)
+### Fix wave 17–20 result (final, `107f273f`)
+
+Independent re-review 2 (`/tmp/mcp-audit-rereview2.md`): **N1 and O1 fixed; all regressions intact; docs fixed with scope qualifications; no new confirmed security findings.** Verdict: controlled **mainnet-only pilot** is security-reasonable on source review. Testnet MCP/OAuth/agent-payment routes are disabled by design (404) until an authoritative mainnet status contract exists. Remaining manual/runtime items: all-login Google + fresh-claim/setup browser/mounted acceptance, real Postgres migration + concurrency verification (migrations incl. `20261223000000_mcp_oauth_consent_binding` unapplied), provider live gates/mock default off, edge/distributed throttling + resource-URL config validation.
 
 | Wave | Work | Executor | Worktree / branch | State |
 |---|---|---|---|---|
-| 17 — MCP audit fixes | M1 active identity at MCP auth/exchange/refresh + delete revokes grants/codes/refresh; M2 disable MCP/OAuth/agent-payment routes on testnet (single-stack MVP); M3 live enabled-client check on bearer + refresh; L1 bind consent view to viewing PID; L2 bounded urlencoded parser for `/oauth/token` + HTTP test; L3 Google login resume for `/consent?request=`; L4 `env` param in consent/payment links; docs/insight + consent copy corrections | Claude Code (`mcp-hardening`, `t4c`) | `peridot-id-wt/mcp-hardening` / `fix/mcp-audit-hardening` | running |
+| 17 — MCP audit fixes | M1 active identity at MCP auth/exchange/refresh + delete revokes grants/codes/refresh; M2 disable MCP/OAuth/agent-payment routes on testnet (single-stack MVP); M3 live enabled-client check on bearer + refresh; L1 bind consent view to viewing PID; L2 bounded urlencoded parser for `/oauth/token` + HTTP test; L3 Google login resume for `/consent?request=`; L4 `env` param in consent/payment links; docs/insight + consent copy corrections | Claude Code (`mcp-hardening`, `t4c`) | merged in `dev` (`80eebec6`, rebased on top of newer dev commits) | done — API 14 MCP/OAuth suites/135 tests, wallet 352, sdk 120, solana 22, validators pass; new migration `20261223000000_mcp_oauth_consent_binding` unapplied |
+| 18 — MCP audit fix verification | Independent re-review of M1–M3 + L1–L4 + regressions | Codex (`mcp-rereview`, `t4g`) | worktree removed | done — M2/M3/L1/L2/L4 fixed; M1 partial (O1 concurrent issuance), L3 partial (N1 Google resume URL overwritten) |
+| 19 — MCP residual fixes | N1 (consent resume URL ownership/address-bar race + regression test), O1 (serialize identity cleanup with code exchange/refresh/consent issuance via identity row FOR UPDATE/transaction), docs claims | Claude Code (`mcp-hardening-2`, `t4j`) | merged in `dev` (`107f273f`) | done — API OAuth/MCP/identity suites 82 tests, wallet 356, validators pass |
+| 20 — MCP residual verification | Independent re-review of N1/O1 + regressions | Codex (`mcp-rereview-2`, `t4m`) | worktree removed | done — N1/O1 fixed, regressions intact, no new confirmed security findings; controlled mainnet-only pilot security-reasonable on source review |
 
 ## Final verification status (2026-12-20, after `1743cd9c`)
 
