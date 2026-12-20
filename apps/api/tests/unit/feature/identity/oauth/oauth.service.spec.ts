@@ -38,7 +38,7 @@ function pendingRequest(overrides: Record<string, unknown> = {}) {
 }
 
 function setup(opts: { clients?: string } = {}) {
-  const prisma = {
+  const prisma: any = {
     identity: {
       findUnique: jest.fn(async () => ({ status: "active" }) as any),
     },
@@ -66,6 +66,8 @@ function setup(opts: { clients?: string } = {}) {
     chainAccount: {
       findMany: jest.fn(async () => [{ id: "acc-1" }] as any),
     },
+    $executeRaw: jest.fn(async () => 1),
+    $transaction: jest.fn(async (fn: (tx: any) => any) => fn(prisma)),
   };
   const config = {
     get: jest.fn((key: string, def?: unknown) => {

@@ -11,8 +11,10 @@
 import { BadRequestException, ConflictException, ForbiddenException, HttpException, Injectable, Logger, NotFoundException } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { JwtService } from "@nestjs/jwt";
+import { Prisma } from "@prisma/client";
 import { createHash, randomBytes } from "node:crypto";
 import { pkceVerifyS256 } from "../auth/sso.service";
+import { lockIdentityRow } from "../identity/identity.service";
 import { JWT_ISSUER, MCP_ACCESS_TTL, MCP_CODE_TTL, MCP_CONSENT_TTL, MCP_REFRESH_TTL, parseTtlMs, resolveServiceUrls, ttlSeconds } from "../../../../shared/app-config";
 import { PrismaService } from "../../../../shared/db/prisma.service";
 import { pidNetwork, type PidNetwork } from "../../../../shared/network";
@@ -248,49 +250,62 @@ export class OAuthService {
     decision: "approve" | "deny",
     accountIds: string[] = [],
   ): Promise<{ redirectTo: string }> {
-    const request = await this.prisma.mcpOAuthRequest.findUnique({ where: { id: requestId } });
-    if (!request) throw new NotFoundException("Authorization request not found");
-    if (request.status !== "pending" || request.consumedAt || request.expiresAt <= new Date()) {
-      throw new ForbiddenException("Authorization request is no longer pending");
-    }
-    // L1: consent must come from the PID that actually viewed the request.
-    if (request.viewedPid !== pid) {
-      throw new ConflictException(
-        "This authorization request was not opened under the current account; reload the consent screen",
-      );
-    }
-    const selected = decision === "approve" ? await this.ownedAccounts(pid, accountIds) : [];
+    // O1: lock the identity row and run request CAS + code insert in one
+    // transaction, so deletion cannot commit between consent and code creation.
+    const result = await this.prisma.$transaction(async (tx) => {
+      await lockIdentityRow(tx, pid);
+      if (!(await this.identityActive(tx, pid))) {
+        throw new ForbiddenException("Identity is not active");
+      }
+      const request = await tx.mcpOAuthRequest.findUnique({ where: { id: requestId } });
+      if (!request) throw new NotFoundException("Authorization request not found");
+      if (request.status !== "pending" || request.consumedAt || request.expiresAt <= new Date()) {
+        throw new ForbiddenException("Authorization request is no longer pending");
+      }
+      // L1: consent must come from the PID that actually viewed the request.
+      if (request.viewedPid !== pid) {
+        throw new ConflictException(
+          "This authorization request was not opened under the current account; reload the consent screen",
+        );
+      }
+      const selected = decision === "approve" ? await this.ownedAccounts(tx, pid, accountIds) : [];
 
-    const consumed = await this.prisma.mcpOAuthRequest.updateMany({
-      where: { id: request.id, status: "pending", viewedPid: pid, consumedAt: null, expiresAt: { gt: new Date() } },
-      data: { status: decision === "approve" ? "approved" : "denied", consumedAt: new Date() },
-    });
-    if (consumed.count === 0) throw new ForbiddenException("Authorization request is no longer pending");
-
-    const redirect = new URL(request.redirectUri);
-    if (decision === "deny") {
-      redirect.searchParams.set("error", "access_denied");
-    } else {
-      const code = randomBytes(32).toString("base64url");
-      await this.prisma.mcpOAuthCode.create({
-        data: {
-          codeHash: sha256(code),
-          pid,
-          clientId: request.clientId,
-          redirectUri: request.redirectUri,
-          resource: request.resource,
-          scopes: request.scopes,
-          accountIds: selected,
-          codeChallenge: request.codeChallenge,
-          expiresAt: new Date(Date.now() + parseTtlMs(MCP_CODE_TTL, "MCP_CODE_TTL")),
-        },
+      const consumed = await tx.mcpOAuthRequest.updateMany({
+        where: { id: request.id, status: "pending", viewedPid: pid, consumedAt: null, expiresAt: { gt: new Date() } },
+        data: { status: decision === "approve" ? "approved" : "denied", consumedAt: new Date() },
       });
-      redirect.searchParams.set("code", code);
-      await this.security.log(pid, "oauth.code.issued", { clientId: request.clientId });
+      if (consumed.count === 0) throw new ForbiddenException("Authorization request is no longer pending");
+
+      const redirect = new URL(request.redirectUri);
+      let issuedFor: string | null = null;
+      if (decision === "deny") {
+        redirect.searchParams.set("error", "access_denied");
+      } else {
+        const code = randomBytes(32).toString("base64url");
+        await tx.mcpOAuthCode.create({
+          data: {
+            codeHash: sha256(code),
+            pid,
+            clientId: request.clientId,
+            redirectUri: request.redirectUri,
+            resource: request.resource,
+            scopes: request.scopes,
+            accountIds: selected,
+            codeChallenge: request.codeChallenge,
+            expiresAt: new Date(Date.now() + parseTtlMs(MCP_CODE_TTL, "MCP_CODE_TTL")),
+          },
+        });
+        redirect.searchParams.set("code", code);
+        issuedFor = request.clientId;
+      }
+      if (request.state) redirect.searchParams.set("state", request.state);
+      redirect.searchParams.set("iss", this.issuerUrl());
+      return { redirectTo: redirect.toString(), issuedFor };
+    });
+    if (result.issuedFor !== null) {
+      await this.security.log(pid, "oauth.code.issued", { clientId: result.issuedFor });
     }
-    if (request.state) redirect.searchParams.set("state", request.state);
-    redirect.searchParams.set("iss", this.issuerUrl());
-    return { redirectTo: redirect.toString() };
+    return { redirectTo: result.redirectTo };
   }
 
   /** `POST /oauth/token` — authorization_code and refresh_token grants only. */
@@ -350,27 +365,30 @@ export class OAuthService {
       throw new OAuthError("invalid_grant", "Code is not valid");
     }
     if (!pkceVerifyS256(verifier, row.codeChallenge)) throw new OAuthError("invalid_grant", "Code is not valid");
-    // M1: a code issued under an identity that was later deleted/suspended
-    // must not mint a grant, even if the code row was not invalidated.
-    if (!(await this.identityActive(row.pid))) throw new OAuthError("invalid_grant", "Code is not valid");
-
-    const consumed = await this.prisma.mcpOAuthCode.updateMany({
-      where: { id: row.id, consumedAt: null, expiresAt: { gt: new Date() } },
-      data: { consumedAt: new Date() },
+    // M1 + O1: lock the identity row and check live status inside the same
+    // transaction that consumes the code and creates the grant/refresh rows.
+    const outcome = await this.prisma.$transaction(async (tx) => {
+      await lockIdentityRow(tx, row.pid);
+      if (!(await this.identityActive(tx, row.pid))) return null;
+      const consumed = await tx.mcpOAuthCode.updateMany({
+        where: { id: row.id, consumedAt: null, expiresAt: { gt: new Date() } },
+        data: { consumedAt: new Date() },
+      });
+      if (consumed.count === 0) return null;
+      const grant = await tx.mcpOAuthGrant.create({
+        data: {
+          pid: row.pid,
+          clientId: row.clientId,
+          resource: row.resource,
+          scopes: row.scopes,
+          accountIds: row.accountIds,
+        },
+      });
+      return { grant, tokens: await this.mint(grant, grant.scopes as McpScope[], tx) };
     });
-    if (consumed.count === 0) throw new OAuthError("invalid_grant", "Code is not valid");
-
-    const grant = await this.prisma.mcpOAuthGrant.create({
-      data: {
-        pid: row.pid,
-        clientId: row.clientId,
-        resource: row.resource,
-        scopes: row.scopes,
-        accountIds: row.accountIds,
-      },
-    });
-    await this.security.log(row.pid, "oauth.grant.issued", { grantId: grant.id, clientId: grant.clientId });
-    return this.mint(grant, grant.scopes as McpScope[]);
+    if (!outcome) throw new OAuthError("invalid_grant", "Code is not valid");
+    await this.security.log(row.pid, "oauth.grant.issued", { grantId: outcome.grant.id, clientId: outcome.grant.clientId });
+    return outcome.tokens;
   }
 
   /**
@@ -381,72 +399,102 @@ export class OAuthService {
   private async rotate(body: Record<string, string | undefined>): Promise<McpTokenResponse> {
     const rawToken = body.refresh_token;
     if (!rawToken) throw new OAuthError("invalid_request", "refresh_token is required");
-    const row = await this.prisma.mcpOAuthRefreshToken.findUnique({
-      where: { tokenHash: sha256(rawToken) },
+    const tokenHash = sha256(rawToken);
+    const known = await this.prisma.mcpOAuthRefreshToken.findUnique({
+      where: { tokenHash },
       include: { grant: true },
     });
-    if (!row) throw new OAuthError("invalid_grant", "Refresh token is not valid");
-    if (row.rotatedAt || row.revokedAt) {
-      await this.revokeGrant(row.grant.pid, row.grantId);
-      await this.security.log(row.grant.pid, "oauth.grant.replay", { grantId: row.grantId });
-      throw new OAuthError("invalid_grant", "Refresh token is not valid");
-    }
-    if (row.expiresAt <= new Date() || row.grant.status !== "active" || row.grant.resource !== this.resource) {
-      throw new OAuthError("invalid_grant", "Refresh token is not valid");
-    }
-    // M3: deregistering the client ends its refresh family fail-safe — the grant
-    // is revoked so a later re-registration cannot revive old credentials.
-    if (!this.isClientEnabled(row.grant.clientId)) {
-      await this.revokeGrant(row.grant.pid, row.grantId);
-      throw new OAuthError("invalid_grant", "Refresh token is not valid");
-    }
-    // M1: a deleted/suspended identity cannot keep rotating its refresh family.
-    if (!(await this.identityActive(row.grant.pid))) {
-      await this.revokeGrant(row.grant.pid, row.grantId);
-      throw new OAuthError("invalid_grant", "Refresh token is not valid");
-    }
-    // Caller-supplied bindings must agree with the grant; never silently ignore.
-    if (body.client_id !== undefined && body.client_id !== row.grant.clientId) {
-      throw new OAuthError("invalid_grant", "Refresh token is not valid");
-    }
-    if (body.resource !== undefined && body.resource.replace(/\/+$/, "") !== this.resource) {
-      throw new OAuthError("invalid_grant", "Refresh token is not valid");
-    }
-    let scopes = row.grant.scopes as McpScope[];
-    const requestedScope = body.scope?.trim();
-    if (requestedScope) {
-      let narrowed: McpScope[];
-      try {
-        narrowed = parseScope(requestedScope);
-      } catch {
-        throw new OAuthError("invalid_scope", "Requested scope is not valid");
+    if (!known) throw new OAuthError("invalid_grant", "Refresh token is not valid");
+
+    // O1: lock the identity row and perform status check, rotation and refresh
+    // creation in one transaction. Errors that revoke a grant commit the
+    // revocation and are rethrown after the transaction returns.
+    const outcome = await this.prisma.$transaction(async (tx): Promise<RotateOutcome> => {
+      await lockIdentityRow(tx, known.grant.pid);
+      const row = await tx.mcpOAuthRefreshToken.findUnique({
+        where: { tokenHash },
+        include: { grant: true },
+      });
+      if (!row) return { kind: "error", error: new OAuthError("invalid_grant", "Refresh token is not valid") };
+      const invalid = new OAuthError("invalid_grant", "Refresh token is not valid");
+      if (row.rotatedAt || row.revokedAt) {
+        await this.revokeGrantTx(tx, row.grantId);
+        return { kind: "error", error: invalid, replay: { pid: row.grant.pid, grantId: row.grantId } };
       }
-      if (narrowed.some((scope) => !scopes.includes(scope))) {
-        throw new OAuthError("invalid_scope", "Requested scope exceeds the grant");
+      if (row.expiresAt <= new Date() || row.grant.status !== "active" || row.grant.resource !== this.resource) {
+        return { kind: "error", error: invalid };
       }
-      scopes = narrowed;
-    }
-    const rotated = await this.prisma.mcpOAuthRefreshToken.updateMany({
-      where: { id: row.id, rotatedAt: null, revokedAt: null },
-      data: { rotatedAt: new Date() },
+      // M3: deregistering the client ends its refresh family fail-safe — the grant
+      // is revoked so a later re-registration cannot revive old credentials.
+      if (!this.isClientEnabled(row.grant.clientId)) {
+        await this.revokeGrantTx(tx, row.grantId);
+        return { kind: "error", error: invalid };
+      }
+      // M1: a deleted/suspended identity cannot keep rotating its refresh family.
+      if (!(await this.identityActive(tx, row.grant.pid))) {
+        await this.revokeGrantTx(tx, row.grantId);
+        return { kind: "error", error: invalid };
+      }
+      // Caller-supplied bindings must agree with the grant; never silently ignore.
+      if (body.client_id !== undefined && body.client_id !== row.grant.clientId) {
+        return { kind: "error", error: invalid };
+      }
+      if (body.resource !== undefined && body.resource.replace(/\/+$/, "") !== this.resource) {
+        return { kind: "error", error: invalid };
+      }
+      let scopes = row.grant.scopes as McpScope[];
+      const requestedScope = body.scope?.trim();
+      if (requestedScope) {
+        let narrowed: McpScope[];
+        try {
+          narrowed = parseScope(requestedScope);
+        } catch {
+          return { kind: "error", error: new OAuthError("invalid_scope", "Requested scope is not valid") };
+        }
+        if (narrowed.some((scope) => !scopes.includes(scope))) {
+          return { kind: "error", error: new OAuthError("invalid_scope", "Requested scope exceeds the grant") };
+        }
+        scopes = narrowed;
+      }
+      const rotated = await tx.mcpOAuthRefreshToken.updateMany({
+        where: { id: row.id, rotatedAt: null, revokedAt: null },
+        data: { rotatedAt: new Date() },
+      });
+      if (rotated.count === 0) {
+        await this.revokeGrantTx(tx, row.grantId);
+        return { kind: "error", error: invalid, replay: { pid: row.grant.pid, grantId: row.grantId } };
+      }
+      // The grant is the live truth: revoking or narrowing it applies to the next token.
+      return { kind: "ok", tokens: await this.mint(row.grant, scopes, tx) };
     });
-    if (rotated.count === 0) {
-      await this.revokeGrant(row.grant.pid, row.grantId);
-      await this.security.log(row.grant.pid, "oauth.grant.replay", { grantId: row.grantId });
-      throw new OAuthError("invalid_grant", "Refresh token is not valid");
+
+    if (outcome.kind === "error") {
+      if (outcome.replay) {
+        await this.security.log(outcome.replay.pid, "oauth.grant.replay", { grantId: outcome.replay.grantId });
+      }
+      throw outcome.error;
     }
-    // The grant is the live truth: revoking or narrowing it applies to the next token.
-    return this.mint(row.grant, scopes);
+    return outcome.tokens;
   }
 
-  private async identityActive(pid: string): Promise<boolean> {
-    const identity = await this.prisma.identity.findUnique({ where: { pid }, select: { status: true } });
+  private async identityActive(tx: Prisma.TransactionClient, pid: string): Promise<boolean> {
+    const identity = await tx.identity.findUnique({ where: { pid }, select: { status: true } });
     return identity?.status === "active";
+  }
+
+  private async revokeGrantTx(tx: Prisma.TransactionClient, grantId: string): Promise<void> {
+    const now = new Date();
+    await tx.mcpOAuthGrant.update({ where: { id: grantId }, data: { status: "revoked", revokedAt: now } });
+    await tx.mcpOAuthRefreshToken.updateMany({
+      where: { grantId, revokedAt: null },
+      data: { revokedAt: now },
+    });
   }
 
   private async mint(
     grant: { id: string; pid: string; clientId: string; resource: string; accountIds: string[] },
     scopes: McpScope[],
+    tx: Prisma.TransactionClient,
   ): Promise<McpTokenResponse> {
     const accessToken = await this.jwt.signAsync(
       {
@@ -466,7 +514,7 @@ export class OAuthService {
       },
     );
     const refreshToken = randomBytes(32).toString("base64url");
-    await this.prisma.mcpOAuthRefreshToken.create({
+    await tx.mcpOAuthRefreshToken.create({
       data: {
         tokenHash: sha256(refreshToken),
         grantId: grant.id,
@@ -483,10 +531,10 @@ export class OAuthService {
   }
 
   /** Account ids must belong to the consenting PID and be EVM accounts. */
-  private async ownedAccounts(pid: string, ids: string[]): Promise<string[]> {
+  private async ownedAccounts(tx: Prisma.TransactionClient, pid: string, ids: string[]): Promise<string[]> {
     if (ids.length === 0) return [];
     const unique = [...new Set(ids)];
-    const found = await this.prisma.chainAccount.findMany({
+    const found = await tx.chainAccount.findMany({
       where: { pid, id: { in: unique }, chain: { namespace: "eip155" } },
       select: { id: true },
     });
@@ -494,4 +542,8 @@ export class OAuthService {
     return unique;
   }
 }
+
+type RotateOutcome =
+  | { kind: "ok"; tokens: McpTokenResponse }
+  | { kind: "error"; error: OAuthError; replay?: { pid: string; grantId: string } };
 

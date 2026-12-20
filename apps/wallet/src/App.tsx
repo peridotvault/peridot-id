@@ -4,7 +4,7 @@ import { Peridot, BrowserPasskeySigner } from "@peridotvault/pid-sdk-js";
 import { readPopupParams } from "@peridotvault/pid-sdk-js";
 import { API_BASE_URL, BOOT_NETWORK_MODE } from "./shared/app/config";
 import { clearAgentPaymentLink, resolveAgentPaymentLink } from "./shared/app/agentPaymentResume";
-import { consentPath, resolveConsentLink } from "./shared/app/consentResume";
+import { consentOwnsAddressBar, consentResumeStep, resolveConsentLink } from "./shared/app/consentResume";
 import { historyStore } from "./shared/data/historyStore";
 import { forgetApiCache, peekCached, writeCached } from "./shared/data/apiCache";
 import { AppContext } from "./shared/app/AppContext";
@@ -236,17 +236,22 @@ export default function App() {
   useEffect(() => {
     if (deepApplied.current || !session.authed) return;
     if (consentRequestId) {
-      if (screen !== "home") {
-        if (screen === "consent") deepApplied.current = true;
-        return;
+      const step = consentResumeStep({
+        consentRequestId,
+        screen,
+        authed: session.authed,
+        applied: deepApplied.current,
+        mode: BOOT_NETWORK_MODE,
+      });
+      if (step.action === "mark") {
+        deepApplied.current = true;
+      } else if (step.action === "apply") {
+        if (window.location.pathname + window.location.search !== step.target) {
+          window.history.replaceState({}, "", step.target);
+        }
+        setStack([]);
+        setScreen("consent");
       }
-      deepApplied.current = true;
-      const target = consentPath(consentRequestId, BOOT_NETWORK_MODE);
-      if (target && window.location.pathname + window.location.search !== target) {
-        window.history.replaceState({}, "", target);
-      }
-      setStack([]);
-      setScreen("consent");
       return;
     }
     if (agentRoute) {
@@ -390,6 +395,7 @@ export default function App() {
   // rewritten in place, so Back never returns to a screen with no payload.
   useEffect(() => {
     if (!urlOwned || session.bootstrapping || !session.authed) return;
+    if (consentOwnsAddressBar({ consentRequestId, consentApplied: deepApplied.current, screen })) return;
     const top = stack[stack.length - 1];
     const isCoin = top === "coin-detail" && coin !== null;
     const isCoinHistory = top === "coin-history" && coin !== null;
@@ -435,7 +441,7 @@ export default function App() {
     if (window.location.pathname === path) return;
     if (ownEntry) window.history.pushState({ screen }, "", path);
     else window.history.replaceState({ screen }, "", path);
-  }, [agentPaymentId, agentRoute, coin, pendingCoinScreen, pendingCoinSlug, screen, session.authed, session.bootstrapping, stack, urlOwned]);
+  }, [agentPaymentId, agentRoute, coin, consentRequestId, pendingCoinScreen, pendingCoinSlug, screen, session.authed, session.bootstrapping, stack, urlOwned]);
 
   // Persistent shell chrome (top bar + tab bar/sidebar) mounts on tab roots
   // only — pushes render chromeless, as before.

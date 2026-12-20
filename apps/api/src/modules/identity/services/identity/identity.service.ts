@@ -1,6 +1,16 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
-import { Identity } from "@prisma/client";
+import { Identity, Prisma } from "@prisma/client";
 import { PrismaService } from "../../../../shared/db/prisma.service";
+
+/**
+ * O1: lock the identity row FOR UPDATE inside a transaction. Lifecycle cleanup
+ * and every identity-bound credential write take this lock first (always
+ * identity first), so cleanup either sees the newly written grant/refresh/code
+ * or issuance sees the non-active status and rolls back.
+ */
+export async function lockIdentityRow(tx: Prisma.TransactionClient, pid: string): Promise<void> {
+  await tx.$executeRaw`SELECT 1 FROM identities WHERE pid = ${pid} FOR UPDATE`;
+}
 
 @Injectable()
 export class IdentityService {
@@ -41,12 +51,15 @@ export class IdentityService {
    * M1: a deleted identity must lose all MCP authority in the same transaction
    * — active grants revoked, every refresh-token family revoked, unredeemed
    * authorization codes consumed (unusable) and pending requests bound to this
-   * PID denied. The MCP guard and OAuth token endpoint also check live identity
-   * status as the final control.
+   * PID denied. Cleanup holds the identity row lock (O1) so concurrent code
+   * exchange, refresh rotation or consent code issuance cannot commit a new
+   * credential row after cleanup enumerates them. The MCP guard and OAuth
+   * token endpoint also check live identity status as the final control.
    */
   async deleteAccount(pid: string): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
       const now = new Date();
+      await lockIdentityRow(tx, pid);
       await tx.session.updateMany({
         where: { device: { pid } },
         data: { revokedAt: now },

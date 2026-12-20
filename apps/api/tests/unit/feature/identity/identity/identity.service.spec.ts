@@ -143,6 +143,7 @@ describe("IdentityService", () => {
           return { count: 1 };
         }),
       },
+      $executeRaw: jest.fn(async () => 1),
     };
     const service = new IdentityService(prisma as never);
 

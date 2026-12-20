@@ -92,7 +92,9 @@ default when `MCP_OAUTH_CLIENTS` is empty; set that variable to replace them wit
 your own list. The wallet must be signed in on the same browser to approve the
 consent screen; the connection then appears in **Settings → AI assistants**.
 Consent links survive login (including the Google OAuth round trip) in the same
-tab and carry `env=mainnet|testnet` so the wallet addresses the issuing stack.
+tab: after Google returns to `/`, the wallet restores the canonical
+`/consent?request=<uuid>&env=<mode>` address and reopens the consent screen. The
+link carries `env=mainnet|testnet` so the wallet addresses the issuing stack.
 
 There is deliberately no tool that reads RPC, builds calldata, fetches a URL,
 runs SQL or signs an arbitrary message. Tool results are bounded, and a scope the
@@ -107,8 +109,10 @@ grant, the live identity status (a deleted/suspended identity loses all MCP
 authority) and live client registration. Disconnecting a client in
 **Settings → AI assistants → Disconnect** kills its grant and refresh family
 immediately; a live access token stops working at the next request. Deleting the
-identity revokes all grants, refresh tokens, unredeemed codes and pending
-consents in the same transaction.
+identity locks the identity row and, in the same transaction, revokes all grants
+and refresh tokens, consumes unredeemed codes and denies pending consents. Code
+exchange, refresh rotation and consent code issuance take the same identity lock
+first, so no grant, refresh token or code can be created once deletion commits.
 
 Removing a client from `MCP_OAUTH_CLIENTS` (or setting `MCP_OAUTH_CLIENTS=[]`)
 is a live kill switch for that client: its existing access tokens are rejected

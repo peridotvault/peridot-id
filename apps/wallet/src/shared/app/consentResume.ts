@@ -6,6 +6,7 @@
 // the boot network mode — never an arbitrary URL — and is restored only onto
 // the canonical `/consent?request=<uuid>&env=<mode>` address.
 import type { NetworkMode } from "./bootMode.ts";
+import type { Screen } from "../hooks/useSessionBootstrap.ts";
 
 const KEY = "pid_pending_consent";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -98,4 +99,46 @@ export function clearConsentLink(storage: ConsentLinkStorage | null = defaultSto
   } catch {
     // non-fatal
   }
+}
+
+export type ConsentResumeStep =
+  | { action: "none" }
+  | { action: "wait" }
+  | { action: "mark" }
+  | { action: "apply"; target: string };
+
+/**
+ * Decision for the shell's deep-link effect on a pending consent request.
+ * "apply" restores the canonical address and switches to the consent screen;
+ * the guard is only burned ("mark") once the consent screen actually renders,
+ * so the address-bar effect on the applying render still knows it is pending.
+ */
+export function consentResumeStep(args: {
+  consentRequestId: string | null;
+  screen: Screen;
+  authed: boolean;
+  applied: boolean;
+  mode: NetworkMode;
+}): ConsentResumeStep {
+  const { consentRequestId, screen, authed, applied, mode } = args;
+  if (!consentRequestId || !authed || applied) return { action: "none" };
+  if (screen === "consent") return { action: "mark" };
+  if (screen !== "home") return { action: "wait" };
+  const target = consentPath(consentRequestId, mode);
+  if (!target) return { action: "wait" };
+  return { action: "apply", target };
+}
+
+/**
+ * Address-bar synchronization must leave the URL alone while a consent link
+ * owns it: the consent screen owns its canonical query, and a pending resume
+ * (e.g. Google return to `/`) is applied by the shell only after it runs.
+ */
+export function consentOwnsAddressBar(args: {
+  consentRequestId: string | null;
+  consentApplied: boolean;
+  screen: Screen;
+}): boolean {
+  const { consentRequestId, consentApplied, screen } = args;
+  return screen === "consent" || (consentRequestId !== null && !consentApplied);
 }

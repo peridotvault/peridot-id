@@ -31,7 +31,7 @@ function fakePrisma() {
   const codes = new Map<string, any>();
   const grants = new Map<string, any>();
   const refresh = new Map<string, any>();
-  const db = {
+  const db: any = {
     identity: {
       findUnique: async () => ({ status: "active" }),
     },
@@ -89,6 +89,8 @@ function fakePrisma() {
         return { count: 1 };
       },
     },
+    $executeRaw: async () => 1,
+    $transaction: async (fn: (tx: any) => any) => fn(db),
   };
   const seedCode = (overrides: Record<string, unknown> = {}) => {
     codes.set(hash(CODE), {
