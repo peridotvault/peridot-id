@@ -13,6 +13,8 @@ import {
 import { AgentPaymentError } from "../../../../../src/shared/agent-payments";
 import { MockPaymentProvider } from "../../../../../src/integrations/payments/mock-payment-provider";
 import { PaymentProviderError } from "../../../../../src/integrations/payments/payment-provider";
+import { readNearIntentsConfig } from "../../../../../src/integrations/payments/near-intents-config";
+import { NearIntentsPaymentProvider } from "../../../../../src/integrations/payments/near-intents-provider";
 import type {
   AgentPaymentGrantRow,
   AgentPaymentSourceRow,
@@ -975,6 +977,117 @@ describe("AgentPaymentsService lifecycle", () => {
     const finalView = await service.getUserPayment(PID, result.id);
     expect(finalView.status).toBe("completed");
     expect(finalView.completedAt).not.toBeNull();
+  });
+
+  it("integrates a live-capable NEAR Intents provider through the coordinator with mocked HTTP", async () => {
+    const depositAddress = `0x${"44".repeat(20)}`;
+    const correlationId = "corr-integration-1";
+    const txHash = `0x${"c".repeat(64)}`;
+    const delivered = "990000000000000000";
+    const minOut = "985000000000000000";
+    const responseJson = (body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    const nearConfig = readNearIntentsConfig((key) =>
+      key === "NEAR_INTENTS_API_KEY"
+        ? "test-key-integration"
+        : key === "NEAR_INTENTS_ASSETS"
+          ? "eip155:56/slip44:60"
+          : undefined,
+    );
+    const nearProvider = new NearIntentsPaymentProvider(nearConfig, {
+      fetchImpl: async (url) => {
+        if (url.endsWith("/v0/quote")) {
+          return responseJson({
+            correlationId,
+            timestamp: new Date().toISOString(),
+            signature: "sig",
+            quoteRequest: {
+              dry: false,
+              swapType: "EXACT_INPUT",
+              originAsset: "nep141:bnb.omdep.near",
+              depositType: "ORIGIN_CHAIN",
+              destinationAsset: "nep141:bnb.omdep.near",
+              amount: "1000000000000000000",
+              refundTo: SOURCE_ADDRESS,
+              refundType: "ORIGIN_CHAIN",
+              recipient: RECIPIENT,
+              recipientType: "DESTINATION_CHAIN",
+              deadline: new Date(Date.now() + 300_000).toISOString(),
+              confidentiality: "basic",
+            },
+            quote: {
+              depositAddress,
+              amountIn: "1000000000000000000",
+              minAmountIn: "1000000000000000000",
+              amountOut: delivered,
+              minAmountOut: minOut,
+              deadline: new Date(Date.now() + 240_000).toISOString(),
+              withdrawFee: "1000",
+            },
+          });
+        }
+        if (url.includes("/v0/status")) {
+          return responseJson({
+            correlationId,
+            updatedAt: new Date().toISOString(),
+            status: "SUCCESS",
+            quoteResponse: {
+              correlationId,
+              timestamp: new Date().toISOString(),
+              signature: "sig",
+              quoteRequest: {},
+              quote: { depositAddress },
+            },
+            swapDetails: {
+              intentHashes: [],
+              nearTxHashes: [],
+              originChainTxHashes: [{ hash: txHash }],
+              destinationChainTxHashes: [{ hash: `0x${"d".repeat(64)}` }],
+              amountOut: delivered,
+            },
+          });
+        }
+        throw new Error(`unexpected URL ${url}`);
+      },
+    });
+
+    const { service, repo } = setup({
+      provider: nearProvider as unknown as MockPaymentProvider,
+      // Live-capable provider: no mock-execution opt-in is needed.
+      config: { PID_AGENT_PAYMENTS_MOCK_EXECUTION: "false" },
+    });
+    const created = await pending(service);
+    expect(created.provider).toBe("near_intents");
+    expect(created.status).toBe("pending_approval");
+    const view = await service.getUserPayment(PID, created.id);
+    expect(view.quote.simulated).toBe(false);
+    expect(view.quote.sourceAmount).toBe("1000000000000000000");
+    expect(view.quote.destinationAmount).toBe(delivered);
+    expect(view.quote.destinationMinAmount).toBe(minOut);
+    expect(view.quote.depositAddress).toBe(depositAddress);
+
+    const approval = await service.approvePayment(PID, created.id, {
+      expectedVersion: view.version,
+      expectedDigest: view.approvalDigest as string,
+    });
+    expect(approval.signingPlan.simulated).toBe(false);
+    expect(approval.signingPlan.depositAddress).toBe(depositAddress);
+
+    const claim = await claimDispatch(service, created.id, approval);
+    const submitted = await service.submitExecution(PID, created.id, {
+      expectedVersion: claim.payment.version,
+      signedOperationRef: `evm:56:${txHash}`,
+      chainTxHash: txHash,
+    });
+    expect(submitted.status).toBe("completed");
+    const receipt = await service.getUserReceipt(PID, created.id);
+    expect(receipt.status).toBe("completed");
+    expect(receipt.deliveredAmount).toBe(delivered);
+    expect(receipt.provider).toBe("near_intents");
+    expect(repo.attempts.filter((a) => a.intentId === created.id)).toHaveLength(1);
   });
 
   it("produces a separate refund receipt", async () => {

@@ -92,6 +92,8 @@ export interface PaymentStatusRequest {
   providerRef: string | null;
   quoteId: string | null;
   depositAddress: string | null;
+  /** Deposit-side memo when the quote required one (1Click `depositMemo`). */
+  depositMemo?: string | null;
   chainTxHash: string | null;
   sourceChain: string;
   sourceAsset: string;
