@@ -773,6 +773,7 @@ export default function App() {
                         onGoHome={() => goTab("home")}
                         onOpenClassification={() => push("asset-classification")}
                         onSwap={openSwap}
+                        onOpenAiAssistants={() => push("ai-assistants")}
                       />
                     )}
                     {tab === "profile" && (

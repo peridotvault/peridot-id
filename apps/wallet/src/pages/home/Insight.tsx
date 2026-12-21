@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { IconButton } from "../../shared/components/ui/IconButton";
-import { ArrowDownUp, Bird, Cat, ChartLine, Check, ChevronRight, CircleHelp, Info, Minus, Plus, Rabbit, TriangleAlert, X } from "../../shared/components/icons";
+import { ArrowDownUp, Bird, Bot, Cat, ChartLine, Check, ChevronRight, CircleHelp, Info, Minus, Plus, Rabbit, TriangleAlert, X } from "../../shared/components/icons";
 import { Bar, BarChart, Cell, XAxis, type BarShapeProps } from "recharts";
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "../../shared/components/ui/chart";
 import { SkeletonBlock, SkeletonStatus } from "../../shared/components/ui/Skeleton";
@@ -324,6 +324,7 @@ export function Insight({
   onGoHome,
   onOpenClassification,
   onSwap,
+  onOpenAiAssistants,
 }: {
   /** Home's last portfolio (fresh, or restored from the device cache). */
   snapshot: InsightSnapshot | null;
@@ -332,6 +333,8 @@ export function Insight({
   onOpenClassification: () => void;
   /** Rebalance via the existing Swap flow, optionally with a token pair. */
   onSwap: (intent?: { sell?: string; buy?: string; amount?: string }) => void;
+  /** Open Settings → AI assistants (MCP connect shortcut). */
+  onOpenAiAssistants: () => void;
 }) {
   const { peridot } = usePeridot();
   const peridotRef = useRef(peridot);
@@ -894,6 +897,11 @@ export function Insight({
         onPress={() => setShowRisk(true)}
         actions={
           <div className="flex flex-row items-center gap-2">
+            <IconButton
+              label="Connect AI assistant"
+              icon={<Bot size={16} className="text-foreground" />}
+              onPress={onOpenAiAssistants}
+            />
             <IconButton
               label="Asset classification standards"
               icon={<Info size={16} className="text-foreground" />}

@@ -19,7 +19,12 @@ PID (switching accounts requires reloading the request).
 The API is an OAuth 2.1 authorization server and the MCP resource is
 `<API_URL>/mcp` (Streamable HTTP, JSON response mode, stateless). Add the
 connector in the assistant's settings, approve the consent screen, and it appears
-in **Settings → AI assistants**, where you can disconnect it. The MCP surface
+in **Settings → AI assistants**, where you can disconnect it. The wallet also
+offers a shortcut there: **Settings → AI assistants → Connect ChatGPT** (also
+`Connect Claude`) copies the MCP server URL and opens the assistant's connector
+settings; if that settings page doesn't open, add the URL under Settings →
+Connectors (or Apps & Connectors) → Add MCP server. The same shortcut is
+reachable from the Insight tab. The MCP surface
 exists on the mainnet stack only; the testnet stack answers `404` for `/mcp`,
 `/oauth/*`, `/.well-known/oauth-*` and `/v1/agent/*` (no shadow-identity
 authority).
@@ -91,6 +96,10 @@ These two public clients (PKCE `S256`, no client secret) are registered by
 default when `MCP_OAUTH_CLIENTS` is empty; set that variable to replace them with
 your own list. The wallet must be signed in on the same browser to approve the
 consent screen; the connection then appears in **Settings → AI assistants**.
+The wallet's **Settings → AI assistants → Connect ChatGPT** (or **Connect
+Claude**) shortcut copies the server URL and opens the connector settings for
+you. A local `http://localhost:3300/mcp` URL is shown with a warning: cloud
+connectors need a public HTTPS URL (tunnel the API and set `MCP_RESOURCE_URL`).
 Consent links survive login (including the Google OAuth round trip) in the same
 tab: after Google returns to `/`, the wallet restores the canonical
 `/consent?request=<uuid>&env=<mode>` address and reopens the consent screen. The
