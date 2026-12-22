@@ -21,6 +21,13 @@ pub const PROTOCOL_FEE_BPS_V1: u16 = 5000;
 pub const FEE_POLICY_V2: u16 = 2;
 /// Policy v2 protocol fee: 50% of the attested network fee (5000 bps).
 pub const PROTOCOL_FEE_BPS_V2: u16 = 5000;
+/// Fee-policy v3: EVM 10% of network fee (1000 bps); SVM flat per action.
+pub const FEE_POLICY_V3: u16 = 3;
+/// Policy v3 EVM percentage leg: 10% (1000 bps).
+pub const PROTOCOL_FEE_BPS_V3: u16 = 1000;
+/// Policy v3 SVM protocol fee: flat 10_000 lamports (0.00001 SOL) per
+/// sponsored action, independent of the relayer-attested network fee.
+pub const SVM_PROTOCOL_FEE_LAMPORTS: u64 = 10_000;
 /// Protocol-enforced maximum percentage any policy may carry.
 pub const MAX_PROTOCOL_FEE_BPS: u16 = 5000;
 
@@ -40,13 +47,13 @@ pub fn policy_protocol_bps(version: u16) -> Result<u16, ProgramError> {
 }
 
 /// Policy gate for the fee-capped V4 entrypoints (ANT-556 + ANT-747): accepts
-/// v1 and v2 — both settle the pure 50% percentage leg, so pre-ANT-747
-/// v2-signed intents keep settling at the identical price minus the removed
-/// floor leg. Unknown versions fail closed (safe before signature verification).
+/// v1/v2 (pure 50% percentage leg) and v3 (SVM flat fee, EVM 10%). Unknown
+/// versions fail closed (safe before signature verification).
 pub fn policy_protocol_bps_v4(version: u16) -> Result<u16, ProgramError> {
     let bps = match version {
         FEE_POLICY_V1 => PROTOCOL_FEE_BPS_V1,
         FEE_POLICY_V2 => PROTOCOL_FEE_BPS_V2,
+        FEE_POLICY_V3 => PROTOCOL_FEE_BPS_V3,
         _ => return Err(PeridotError::UnknownFeePolicy.into()),
     };
     if bps > MAX_PROTOCOL_FEE_BPS {
@@ -63,6 +70,18 @@ pub fn split_attested_fee(network_fee: u64, bps: u16) -> (u64, u64) {
     let protocol_fee =
         ((network_fee as u128 * bps as u128) / 10_000u128) as u64;
     (network_fee, protocol_fee)
+}
+
+/// Split an attested network fee for a signed policy version on SVM:
+/// v1/v2 settle the pure percentage leg (`split_attested_fee`), v3 settles the
+/// flat `SVM_PROTOCOL_FEE_LAMPORTS` regardless of network fee. Validates the
+/// version fail-closed.
+pub fn split_fee_v4(network_fee: u64, version: u16) -> Result<(u64, u64), ProgramError> {
+    let bps = policy_protocol_bps_v4(version)?;
+    if version == FEE_POLICY_V3 {
+        return Ok((network_fee, SVM_PROTOCOL_FEE_LAMPORTS));
+    }
+    Ok(split_attested_fee(network_fee, bps))
 }
 
 /// Total debit for a spend: `network_fee + protocol_fee`, saturating at u64::MAX
@@ -108,8 +127,9 @@ mod tests {
         // unknown versions still fail closed.
         assert!(policy_protocol_bps_v4(1).is_ok());
         assert!(policy_protocol_bps_v4(2).is_ok());
+        assert!(policy_protocol_bps_v4(3).is_ok());
         assert!(policy_protocol_bps_v4(0).is_err());
-        assert!(policy_protocol_bps_v4(3).is_err());
+        assert!(policy_protocol_bps_v4(4).is_err());
     }
 
     #[test]
@@ -117,6 +137,21 @@ mod tests {
         // v1 and v2 both resolve to 5000 bps — no floor leg anywhere.
         assert_eq!(policy_protocol_bps_v4(1).unwrap(), 5000);
         assert_eq!(policy_protocol_bps_v4(2).unwrap(), 5000);
+        assert_eq!(policy_protocol_bps_v4(3).unwrap(), 1000);
+    }
+
+    #[test]
+    fn policy_v3_svm_is_flat_per_action() {
+        // Flat 10_000 lamports regardless of attested network fee.
+        assert_eq!(split_fee_v4(0, 3).unwrap(), (0, 10_000));
+        assert_eq!(split_fee_v4(5_000, 3).unwrap(), (5_000, 10_000));
+        assert_eq!(split_fee_v4(1_000_000, 3).unwrap(), (1_000_000, 10_000));
+        // V1/V2 unchanged.
+        assert_eq!(split_fee_v4(5_000, 1).unwrap(), (5_000, 2_500));
+        assert_eq!(split_fee_v4(5_000, 2).unwrap(), (5_000, 2_500));
+        // Unknown policy fails closed.
+        assert!(split_fee_v4(5_000, 0).is_err());
+        assert!(split_fee_v4(5_000, 4).is_err());
     }
 
     #[test]

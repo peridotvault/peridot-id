@@ -17,7 +17,7 @@
 use crate::{
     auth,
     errors::PeridotError,
-    fee::{policy_protocol_bps_v4, split_attested_fee, total_fee},
+    fee::{split_fee_v4, total_fee},
     state::{verify_nonce, verify_pda, SmartAccount, SmartAccountMut},
     treasury::verify_treasury_pda,
 };
@@ -163,7 +163,7 @@ pub fn process(
     let bump = verify_pda(smart_account, program_id, account_id, key_hash)?;
 
     // Version gate before signature verification (safe pre-verify, mirrors V3).
-    let bps = policy_protocol_bps_v4(policy_version)?;
+    let (relayer_fee, protocol_fee) = split_fee_v4(network_fee, policy_version)?;
     let call_hash = auth::sha256(call_bytes);
     let payload = auth::payload_hash_v4(&[
         &[auth::OP_EXECUTE_V4],
@@ -177,8 +177,7 @@ pub fn process(
     auth::check_expiry(expiry)?;
     auth::verify_secp256r1_v2(instructions, &authority, client_json, &payload)?;
 
-    let (relayer_fee, protocol_fee) = split_attested_fee(network_fee, bps);
-    let total = total_fee(relayer_fee, protocol_fee);
+        let total = total_fee(relayer_fee, protocol_fee);
     // User-approved bound (ANT-544 B5): revert before the CPI when the attested
     // total exceeds what the passkey authorized.
     if total > max_total_fee {

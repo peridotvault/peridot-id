@@ -79,6 +79,9 @@ export function assertNonfinancialKind(kind: number): void {
  * percentage leg, identically to v1, on every chain. */
 export const EVM_FEE_POLICY_V2 = 2;
 export const EVM_PROTOCOL_FEE_BPS_V2 = 5000;
+/** EVM fee-policy v3: 10% of network fee (1000 bps). */
+export const EVM_FEE_POLICY_V3 = 3;
+export const EVM_PROTOCOL_FEE_BPS_V3 = 1000;
 /**
  * Historical v2 chain-minimum table (ANT-544 B2, native wei).
  * ANT-747 removed the floor leg on-chain (`_chainMinV2` deleted) — every row

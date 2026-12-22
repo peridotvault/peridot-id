@@ -3,8 +3,8 @@ pragma solidity ^0.8.20;
 
 import {Test} from "forge-std/Test.sol";
 import {Clones} from "@openzeppelin/contracts/proxy/Clones.sol";
-import {PeridotAccount} from "../src/PeridotAccount.sol";
-import {PeridotFactory} from "../src/PeridotFactory.sol";
+import {PeridotAccount} from "../../src/smart-account/PeridotAccount.sol";
+import {PeridotFactory} from "../../src/smart-account/PeridotFactory.sol";
 
 /// @notice ANT-866/B1 regression: PID-key binding on-chain.
 /// @dev Threat (ANT-860 PoC-E, PROVEN): salt = sha256(pid) is keyless, so an

@@ -28,7 +28,7 @@ import {
   exceedsMaxTotalFee,
   feePolicyVersion as configuredPolicyVersion,
   protocolFeeBps,
-  protocolFeeOf,
+  solanaProtocolFeeOf,
   exceedsDriftBound,
   QUOTE_TTL_SECS,
   relayerKeypair,
@@ -197,7 +197,7 @@ export class ActivationService implements OnModuleInit, OnModuleDestroy {
     const cost = await adapter.estimateActivationCost(0);
     const networkEst = cost.rentLamports + cost.feeLamports;
     const leg = await this.solanaFeeLeg(selection);
-    const protocolFee = protocolFeeOf(networkEst, leg.bps);
+    const protocolFee = solanaProtocolFeeOf(networkEst, leg.version);
     return { networkEst, protocolFee, total: networkEst + protocolFee, version: leg.version, bps: leg.bps, chainMin: leg.chainMin };
   }
 
@@ -516,7 +516,7 @@ export class ActivationService implements OnModuleInit, OnModuleDestroy {
         });
         return this.reject(user.pid, "drift", new ConflictException("Network fee moved — re-quote and try again"));
       }
-      const protocolFee = protocolFeeOf(networkFee, submitLeg.bps);
+      const protocolFee = solanaProtocolFeeOf(networkFee, submitLeg.version);
       const totalFee = networkFee + protocolFee;
 
       // V4 user bound (spec B5/B-AC5): `totalFee ≤ maxTotalFee` pre-broadcast.
@@ -796,7 +796,7 @@ export class ActivationService implements OnModuleInit, OnModuleDestroy {
     protocolFee: bigint,
     leg: { version: number; bps: number; chainMin: bigint },
   ): Promise<void> {
-    const expectedProtocol = protocolFeeOf(networkFee, leg.bps);
+    const expectedProtocol = solanaProtocolFeeOf(networkFee, leg.version);
     const formulaDiverged = protocolFee !== expectedProtocol;
     const parsed = await adapter.parseTransaction(signature).catch(() => null);
     const actual = parsed?.fee != null ? BigInt(parsed.fee) : null;

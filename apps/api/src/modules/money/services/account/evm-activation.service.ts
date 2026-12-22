@@ -322,7 +322,7 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
     const leg = await this.fees?.minFeeForVersion(EIP155_NAMESPACE, chainReference, version).catch(() => undefined);
     void chainReference;
     if (leg) return { serviceFee: protocolFeeOf(networkFee, leg.bps), chainMin: 0n, bps: leg.bps };
-    if (version === 1 || version === 2) {
+    if (version === 1 || version === 2 || version === 3) {
       const bps = protocolFeeBps(version);
       return { serviceFee: protocolFeeOf(networkFee, bps), chainMin: 0n, bps };
     }

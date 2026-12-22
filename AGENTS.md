@@ -73,9 +73,9 @@ cd contracts/svm # chain state lives here (test-ledger/), never at root
 solana-test-validator --reset > /tmp/validator.log 2>&1 &
 solana config set --url http://127.0.0.1:8899 && solana airdrop 5
 cd smart-account
-PID_TREASURY=<treasury-pubkey> cargo build-sbf # canonical vault baked in (build.rs); no BACKEND since ANT-612
-solana program deploy target/deploy/peridot_smart_account.so \
-  --program-id target/deploy/peridot_smart_account-keypair.json
+PID_TREASURY=<treasury-pubkey> cargo build-sbf # output: contracts/svm/target/deploy (workspace root)
+solana program deploy ../target/deploy/peridot_smart_account.so \
+  --program-id ../target/deploy/peridot_smart_account-keypair.json
 pnpm --filter @peridotvault/pid-api dev        # API on :3300
 cd apps/wallet && pnpm dev:web         # Vite dev server on :3302
 ```
@@ -172,6 +172,37 @@ not "simplify" them away:
 
 Details and rollout text: `docs/DATA_ARCHITECTURE.md` step 4.
 
+## Contracts layout (chain-first: products and shared)
+
+Applies to everything under `contracts/`. The Arctis `contracts` skill
+(`.agents/skills/contracts`) holds the detailed rules; load it before touching
+contracts. Non-negotiables:
+
+- Group by chain at the build root: `contracts/evm/` (one Foundry project),
+  `contracts/svm/` (one Cargo workspace, one crate per program),
+  `contracts/stellar/` (one crate per contract). Never product-first
+  (`contracts/<product>/<chain>`); never mix toolchains in one root.
+- Inside a chain root, `<product>/` holds only that product's contracts,
+  interfaces, libraries, and internal modules (`smart-account/`, `escrow/`
+  later). Products never import each other; no `utils/`, `common/`, or
+  `helpers/` folders inside a product tree.
+- `<chain>/shared/` exists only for code imported by at least two products in
+  that chain; single-consumer code stays in its product. `shared/` never
+  imports a product.
+- Cross-chain constants, signed-payload domains, ABIs, and generated clients
+  live in `packages/core`, never in a `contracts/common/` folder.
+- Tests mirror the owner (`test/<product>/` on EVM; crate/workspace tests on
+  SVM and Stellar). Deployment scripts and chain configuration live at the
+  chain root (`contracts/evm/script/`), not inside a product. Test-only crates
+  and programs are named explicitly (`mock-forwarder/`) and never imported by
+  product source.
+- Current layout: EVM `contracts/evm/src/{smart-account,escrow}/` and
+  `contracts/evm/test/{smart-account,escrow}/` (script at chain root); SVM one
+  workspace at `contracts/svm/Cargo.toml` with member crates `smart-account/`
+  and test-only `mock-forwarder/`; Stellar crates `account/`, `factory/`,
+  `policy/`. Add a new product as `src/<product>/` + `test/<product>/` on EVM
+  or a new workspace crate on SVM.
+
 ## UI / frontend
 
 - `brand.md` is the source of truth for wallet + dashboard color, type and logo.
@@ -190,7 +221,7 @@ Details and rollout text: `docs/DATA_ARCHITECTURE.md` step 4.
   `BottomSheet` (`apps/wallet/src/shared/components/ui/BottomSheet.tsx`) —
   never a second modal surface. Read the matching skill **before** coding —
   the architecture script at the end is a check, not a substitute.
-- Arctis `frontend` / `backend` / `monorepo` are vendored there too, so every
+- Arctis `frontend` / `backend` / `contracts` / `monorepo` are vendored there too, so every
   clone has them (no user-scope plugin needed). `.claude/skills/*` are symlinks
   into `.agents/skills/*` — add a skill once, link it once.
 - Both apps ship shadcn-style primitives in the brand skin. Wallet:

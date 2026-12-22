@@ -12,7 +12,7 @@
 // Requires: forge-built artifacts (`forge build` in contracts/evm),
 // python `ecdsa` on PYTHONPATH, `cast` on PATH, and a running anvil:
 //   anvil &
-//   node contracts/evm/test/anvil-v4-batch-e2e.mjs
+//   node contracts/evm/test/smart-account/anvil-v4-batch-e2e.mjs
 import crypto from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -28,7 +28,7 @@ import {
 } from "./e2e-helpers.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const EVM_ROOT = join(HERE, "..");
+const EVM_ROOT = join(HERE, "..", "..");
 const ANVIL = "http://127.0.0.1:8545";
 // Factory admin (revenue drain only — no creation privilege since ANT-610).
 const RELAYER = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266";

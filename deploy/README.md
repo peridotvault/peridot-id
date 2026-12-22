@@ -328,13 +328,13 @@ override.
 
 ```sh
 export PATH="$HOME/.local/share/solana/install/releases/2.3.13/solana-release/bin:$PATH"
-PID_PROGRAM_ID=<program-id> cargo build-sbf        # contracts/svm/smart-account
+PID_PROGRAM_ID=<program-id> cargo build-sbf        # in contracts/svm/smart-account; output in contracts/svm/target/deploy
 # fresh:
 ./deploy/svm-deploy-init-atomic.sh \
   --program-keypair <program-keypair.json> \
   --operator-keypair <operator-keypair.json> \
   --rpc-url <cluster-rpc> \
-  --so-path contracts/svm/smart-account/target/deploy/peridot_smart_account.so
+  --so-path contracts/svm/target/deploy/peridot_smart_account.so
 # existing program:
 ./deploy/svm-deploy-init-atomic.sh --upgrade --program-id <program-id> ... # same flags
 ```

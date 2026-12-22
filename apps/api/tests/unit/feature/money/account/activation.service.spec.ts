@@ -11,7 +11,7 @@ const RELAYER = "3KKrsVy9Xc5QdnxnekmZpLM5wqCarrraBm1zGFTeDL5W";
 const TREASURY_PDA = "VzTreasuryPDA11111111111111111111111111111";
 const COST = 1592460;
 const NETWORK = 800880 + 20000; // rent + message fee from the mocked estimate
-const PROTOCOL = Math.floor((NETWORK * 5000) / 10000); // 410440
+const PROTOCOL = 10_000; // policy v3 flat Solana fee
 const QUOTED_TOO_SMALL = 100000; // 820880×100 > 100000×120 → drift rejection
 
 class MockPublicKey {
@@ -112,7 +112,7 @@ describe("ActivationService", () => {
     // PDA becomes program-owned — flip the response so viewOf reports active.
     adapterMock.isActivated.mockImplementation(async () => adapterMock.activateV4.mock.calls.length > 0);
 
-    const view = await service.activate({ pid: IDENTITY_ID }, { expiry: 1000000300, quotedNetworkFeeLamports: String(NETWORK), maxTotalFeeLamports: String(NETWORK + PROTOCOL), feePolicyVersion: 2, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } });
+    const view = await service.activate({ pid: IDENTITY_ID }, { expiry: 1000000300, quotedNetworkFeeLamports: String(NETWORK), maxTotalFeeLamports: String(NETWORK + PROTOCOL), feePolicyVersion: 3, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } });
 
     expect(view.status).toBe("active");
     // ANT-895: the relayer broadcasts activateV4 (never V3) carrying the
@@ -162,7 +162,7 @@ describe("ActivationService", () => {
       .mockResolvedValueOnce({ id: "auth-1", publicKey: Buffer.from(COSE_HEX, "hex"), status: "active" })
       .mockResolvedValueOnce(null);
     await expect(
-      service.activate({ pid: IDENTITY_ID }, { expiry: 1000000300, quotedNetworkFeeLamports: String(NETWORK), maxTotalFeeLamports: String(NETWORK + PROTOCOL), feePolicyVersion: 2, assertion: { id: "nope", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } }),
+      service.activate({ pid: IDENTITY_ID }, { expiry: 1000000300, quotedNetworkFeeLamports: String(NETWORK), maxTotalFeeLamports: String(NETWORK + PROTOCOL), feePolicyVersion: 3, assertion: { id: "nope", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } }),
     ).rejects.toThrow(BadRequestException);
     expect(adapterMock.activateV4).not.toHaveBeenCalled();
   });
@@ -170,7 +170,7 @@ describe("ActivationService", () => {
   it("returns 503 and creates no rows when the relayer is unfunded", async () => {    const { service, prisma, security } = setup();
     relayerBalance = 0; // Peridot's float account is empty
 
-    await expect(service.activate({ pid: IDENTITY_ID }, { expiry: 1000000300, quotedNetworkFeeLamports: String(NETWORK), maxTotalFeeLamports: String(NETWORK + PROTOCOL), feePolicyVersion: 2, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } })).rejects.toThrow(ServiceUnavailableException);
+    await expect(service.activate({ pid: IDENTITY_ID }, { expiry: 1000000300, quotedNetworkFeeLamports: String(NETWORK), maxTotalFeeLamports: String(NETWORK + PROTOCOL), feePolicyVersion: 3, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } })).rejects.toThrow(ServiceUnavailableException);
 
     expect(adapterMock.activateV4).not.toHaveBeenCalled();
     expect(prisma.transaction.create).not.toHaveBeenCalled();
@@ -186,7 +186,7 @@ describe("ActivationService", () => {
       const { service, prisma, security } = setup();
       adapterMock.getStatus.mockResolvedValue({ confirmed: false, signature: "sig1" } as never); // never lands
 
-      await expect(service.activate({ pid: IDENTITY_ID }, { expiry: 1000000300, quotedNetworkFeeLamports: String(NETWORK), maxTotalFeeLamports: String(NETWORK + PROTOCOL), feePolicyVersion: 2, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } })).rejects.toThrow(ServiceUnavailableException);
+      await expect(service.activate({ pid: IDENTITY_ID }, { expiry: 1000000300, quotedNetworkFeeLamports: String(NETWORK), maxTotalFeeLamports: String(NETWORK + PROTOCOL), feePolicyVersion: 3, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } })).rejects.toThrow(ServiceUnavailableException);
 
       expect(adapterMock.activateV4).toHaveBeenCalled();
       expect(prisma.transaction.create).not.toHaveBeenCalled();
@@ -202,7 +202,7 @@ describe("ActivationService", () => {
     const { service, prisma, security } = setup();
     adapterMock.getStatus.mockResolvedValue({ confirmed: true, error: '{"InstructionError":0}', signature: "sig1" });
 
-    await expect(service.activate({ pid: IDENTITY_ID }, { expiry: 1000000300, quotedNetworkFeeLamports: String(NETWORK), maxTotalFeeLamports: String(NETWORK + PROTOCOL), feePolicyVersion: 2, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } })).rejects.toThrow(ServiceUnavailableException);
+    await expect(service.activate({ pid: IDENTITY_ID }, { expiry: 1000000300, quotedNetworkFeeLamports: String(NETWORK), maxTotalFeeLamports: String(NETWORK + PROTOCOL), feePolicyVersion: 3, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } })).rejects.toThrow(ServiceUnavailableException);
 
     expect(prisma.transaction.create).not.toHaveBeenCalled();
     expect(prisma.chainAccount.update).toHaveBeenCalledWith(
@@ -214,7 +214,7 @@ describe("ActivationService", () => {
   it("refuses to activate when the live status is not ready", async () => {    const { service } = setup();
     userBalance = 0; // user address not funded → inactivated
 
-    await expect(service.activate({ pid: IDENTITY_ID }, { expiry: 1000000300, quotedNetworkFeeLamports: String(NETWORK), maxTotalFeeLamports: String(NETWORK + PROTOCOL), feePolicyVersion: 2, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } })).rejects.toThrow(ConflictException);
+    await expect(service.activate({ pid: IDENTITY_ID }, { expiry: 1000000300, quotedNetworkFeeLamports: String(NETWORK), maxTotalFeeLamports: String(NETWORK + PROTOCOL), feePolicyVersion: 3, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } })).rejects.toThrow(ConflictException);
     expect(adapterMock.activateV4).not.toHaveBeenCalled();
   });
 
@@ -251,7 +251,7 @@ describe("ActivationService", () => {
       return isActivatedCalls >= 3; // early loop iterations + final check
     });
 
-    const view = await service.activate({ pid: IDENTITY_ID }, { expiry: 1000000300, quotedNetworkFeeLamports: String(NETWORK), maxTotalFeeLamports: String(NETWORK + PROTOCOL), feePolicyVersion: 2, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } });
+    const view = await service.activate({ pid: IDENTITY_ID }, { expiry: 1000000300, quotedNetworkFeeLamports: String(NETWORK), maxTotalFeeLamports: String(NETWORK + PROTOCOL), feePolicyVersion: 3, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } });
 
     expect(view.status).toBe("active");
     expect(prisma.transaction.create).toHaveBeenCalledWith(
@@ -299,7 +299,7 @@ describe("ActivationService", () => {
   it("rejects drift beyond 120% of the quoted network fee without broadcasting", async () => {
     const { service, security } = setup();
     await expect(
-      service.activate({ pid: IDENTITY_ID }, { expiry: 1000000300, quotedNetworkFeeLamports: String(QUOTED_TOO_SMALL), maxTotalFeeLamports: String(NETWORK + PROTOCOL), feePolicyVersion: 2, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } }),
+      service.activate({ pid: IDENTITY_ID }, { expiry: 1000000300, quotedNetworkFeeLamports: String(QUOTED_TOO_SMALL), maxTotalFeeLamports: String(NETWORK + PROTOCOL), feePolicyVersion: 3, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } }),
     ).rejects.toThrow(ConflictException);
     expect(adapterMock.activateV4).not.toHaveBeenCalled();
     // H1.v + H1.ii: drift pair with the exact contract keys.
@@ -324,7 +324,7 @@ describe("ActivationService", () => {
     // attested 820880 vs quoted 684067: 820880×100 == 82088000 < 684067×120 == 82088040.
     const { service } = setup();
     adapterMock.isActivated.mockImplementation(async () => adapterMock.activateV4.mock.calls.length > 0);
-    const view = await service.activate({ pid: IDENTITY_ID }, { expiry: 1000000300, quotedNetworkFeeLamports: "684067", maxTotalFeeLamports: String(NETWORK + PROTOCOL), feePolicyVersion: 2, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } });
+    const view = await service.activate({ pid: IDENTITY_ID }, { expiry: 1000000300, quotedNetworkFeeLamports: "684067", maxTotalFeeLamports: String(NETWORK + PROTOCOL), feePolicyVersion: 3, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } });
     expect(view.status).toBe("active");
     expect(adapterMock.activateV4).toHaveBeenCalledTimes(1);
   });
@@ -333,7 +333,7 @@ describe("ActivationService", () => {
     // attested 820880 vs quoted 684066: 820880×100 == 82088000 > 684066×120 == 82087920.
     const { service } = setup();
     await expect(
-      service.activate({ pid: IDENTITY_ID }, { expiry: 1000000300, quotedNetworkFeeLamports: "684066", maxTotalFeeLamports: String(NETWORK + PROTOCOL), feePolicyVersion: 2, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } }),
+      service.activate({ pid: IDENTITY_ID }, { expiry: 1000000300, quotedNetworkFeeLamports: "684066", maxTotalFeeLamports: String(NETWORK + PROTOCOL), feePolicyVersion: 3, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } }),
     ).rejects.toThrow(ConflictException);
     expect(adapterMock.activateV4).not.toHaveBeenCalled();
   });
@@ -341,7 +341,7 @@ describe("ActivationService", () => {
   it("rejects an authorization lifetime beyond 600 seconds", async () => {
     const { service } = setup();
     await expect(
-      service.activate({ pid: IDENTITY_ID }, { expiry: 1000000901, quotedNetworkFeeLamports: String(NETWORK), maxTotalFeeLamports: String(NETWORK + PROTOCOL), feePolicyVersion: 2, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } }),
+      service.activate({ pid: IDENTITY_ID }, { expiry: 1000000901, quotedNetworkFeeLamports: String(NETWORK), maxTotalFeeLamports: String(NETWORK + PROTOCOL), feePolicyVersion: 3, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } }),
     ).rejects.toThrow(BadRequestException);
     expect(adapterMock.activateV4).not.toHaveBeenCalled();
   });
@@ -357,9 +357,9 @@ describe("ActivationService", () => {
   it("exposes the fee policy version without any domain binding in the activation view", async () => {
     const { service } = setup();
     const view = await service.viewOf({ pid: IDENTITY_ID });
-    expect(view.feePolicyVersion).toBe(2);
+    expect(view.feePolicyVersion).toBe(3);
     expect(view.networkFeeLamports).toBe(NETWORK);
-    expect(view.protocolFeeBps).toBe(5000);
+    expect(view.protocolFeeBps).toBe(1000);
     expect(view).not.toHaveProperty("rpIdHash");
   });
 
@@ -403,7 +403,7 @@ describe("ActivationService", () => {
   it("rejects a total above the user-authorized maxTotalFee without broadcasting", async () => {
     const { service, security } = setup();
     await expect(
-      service.activate({ pid: IDENTITY_ID }, { expiry: 1000000300, quotedNetworkFeeLamports: String(NETWORK), maxTotalFeeLamports: String(NETWORK + PROTOCOL - 1), feePolicyVersion: 2, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } }),
+      service.activate({ pid: IDENTITY_ID }, { expiry: 1000000300, quotedNetworkFeeLamports: String(NETWORK), maxTotalFeeLamports: String(NETWORK + PROTOCOL - 1), feePolicyVersion: 3, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } }),
     ).rejects.toThrow(ConflictException);
     expect(adapterMock.activateV4).not.toHaveBeenCalled();
     expect(security.log).toHaveBeenCalledWith(
@@ -416,14 +416,14 @@ describe("ActivationService", () => {
   it("rejects a non-numeric maxTotalFee as a bad request", async () => {
     const { service } = setup();
     await expect(
-      service.activate({ pid: IDENTITY_ID }, { expiry: 1000000300, quotedNetworkFeeLamports: String(NETWORK), maxTotalFeeLamports: "lots", feePolicyVersion: 2, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } }),
+      service.activate({ pid: IDENTITY_ID }, { expiry: 1000000300, quotedNetworkFeeLamports: String(NETWORK), maxTotalFeeLamports: "lots", feePolicyVersion: 3, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } }),
     ).rejects.toThrow(BadRequestException);
     expect(adapterMock.activateV4).not.toHaveBeenCalled();
   });
 });
 
 describe("ActivationService H4 poll hardening", () => {
-  const dto = { expiry: 1000000300, quotedNetworkFeeLamports: String(NETWORK), maxTotalFeeLamports: String(NETWORK + PROTOCOL), feePolicyVersion: 2, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } };
+  const dto = { expiry: 1000000300, quotedNetworkFeeLamports: String(NETWORK), maxTotalFeeLamports: String(NETWORK + PROTOCOL), feePolicyVersion: 3, assertion: { id: "cred-1", signature: "c2ln", authenticatorData: "YXV0aA", clientDataJSON: "e30" } };
 
   it("bounds the poll query and excludes steady active rows", async () => {
     const { service, prisma } = setup();

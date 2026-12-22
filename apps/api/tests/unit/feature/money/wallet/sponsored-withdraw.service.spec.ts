@@ -167,7 +167,7 @@ const base = {
   amount: "5000000",
   nonce: "7",
   expiry: 1_000_300,
-  feePolicyVersion: 2,
+  feePolicyVersion: 3,
   quotedNetworkFeeLamports: "5000",
   maxTotalFeeLamports: "22000",
   assertion: assertion as never,
@@ -198,9 +198,9 @@ describe("SponsoredWithdrawService", () => {
     const { service } = setup();
     const q = await service.quote(IDENTITY_ID);
     expect(BigInt(q.networkFeeLamports)).toBe(5000n);
-    expect(q.protocolFeeBps).toBe(5000);
-    expect(BigInt(q.totalFeeLamports)).toBe(7500n);
-    expect(q.feePolicyVersion).toBe(2);
+    expect(q.protocolFeeBps).toBe(1000);
+    expect(BigInt(q.totalFeeLamports)).toBe(15000n);
+    expect(q.feePolicyVersion).toBe(3);
     expect(q.chainTime).toBe(1_000_000);
     // ANT-635: the quote names the ["treasury"] PDA, never an env const.
     expect(q.treasury).toBe(TREASURY_PDA);
@@ -230,7 +230,7 @@ describe("SponsoredWithdrawService", () => {
     expect(q.activation.estimate).toBe((900000n + 8000n).toString());
     expect(q.activation.mode).toBe("svm-composite");
     // platformFee = pure 50% of 908000 = 454000 (minima removed, ANT-743).
-    expect(q.platformFee).toBe("454000");
+    expect(q.platformFee).toBe("10000");
     expect(q.chainMinBaseUnits).toBe("0");
   });
 
@@ -239,12 +239,12 @@ describe("SponsoredWithdrawService", () => {
       ...base,
       nonce: "0",
       quotedNetworkFeeLamports: "908000", // rent 900000 + composite 8000
-      maxTotalFeeLamports: "1362000", // 908000 + pure-50% 454000 (ANT-743)
+      maxTotalFeeLamports: "918000", // 908000 + flat 10_000 (v3)
       activation: {
         expiry: 1_000_300,
-        feePolicyVersion: 2,
+        feePolicyVersion: 3,
         quotedActivationLamports: "908000",
-        maxTotalFeeLamports: "1362000",
+        maxTotalFeeLamports: "918000",
         assertion: assertion as never,
       },
     };
@@ -307,10 +307,10 @@ describe("SponsoredWithdrawService", () => {
     expect(res.signature).toBe("sig-sponsor-sol");
     expect(res.status).toBe("confirmed");
     expect(res.networkFeeLamports).toBe("5000");
-    expect(res.protocolFeeLamports).toBe("2500");
+    expect(res.protocolFeeLamports).toBe("10000");
     expect(adapterMock.sponsoredWithdrawSolV4).toHaveBeenCalledTimes(1);
     expect(adapterMock.sponsoredWithdrawSolV4.mock.calls[0][0]).toBe("pid_01HASH");
-    expect(adapterMock.sponsoredWithdrawSolV4.mock.calls[0][4]).toBe(2); // policy version
+    expect(adapterMock.sponsoredWithdrawSolV4.mock.calls[0][4]).toBe(3); // policy version
     expect(adapterMock.sponsoredWithdrawSolV4.mock.calls[0][5]).toBe(5000n); // attested networkFee
     expect(adapterMock.sponsoredWithdrawSolV4.mock.calls[0][6]).toBe(22000n); // user-approved maxTotalFee (ANT-800 H1)
     // ANT-635: the service omits treasury — the adapter derives the ["treasury"] PDA.
@@ -493,8 +493,8 @@ describe("SponsoredWithdrawService", () => {
       "withdraw.reconciled",
       expect.objectContaining({
         networkFee: "5000",
-        protocolFee: "2500",
-        protocolFeeExpected: "2500",
+        protocolFee: "10000",
+        protocolFeeExpected: "10000",
         actualNetworkFee: "5000",
         overAttested: false,
       }),
@@ -569,7 +569,7 @@ describe("SponsoredWithdrawService", () => {
     data: Buffer.from([3, 100, 0, 0, 0, 0, 0, 0, 0]).toString("base64url"),
     nonce: "7",
     expiry: 1_000_300,
-    feePolicyVersion: 2,
+    feePolicyVersion: 3,
     quotedNetworkFeeLamports: "10000",
     maxTotalFeeLamports: "27000",
     assertion: assertion as never,
@@ -582,18 +582,18 @@ describe("SponsoredWithdrawService", () => {
     expect(res.signature).toBe("sig-execute");
     expect(res.status).toBe("confirmed");
     expect(res.networkFeeLamports).toBe("10000");
-    expect(res.protocolFeeLamports).toBe("5000");
+    expect(res.protocolFeeLamports).toBe("10000");
     expect(adapterMock.sponsoredExecuteV4).toHaveBeenCalledTimes(1);
     const call = adapterMock.sponsoredExecuteV4.mock.calls[0];
     expect(call[0]).toBe("pid_01HASH");
-    expect(call[5]).toBe(2); // policy version
+    expect(call[5]).toBe(3); // policy version
     expect(call[6]).toBe(10000n); // attested networkFee
     expect(call[7]).toBe(27000n); // user-approved maxTotalFee (ANT-800 H1)
     expect(call[12]).toBeUndefined(); // ANT-635: adapter derives the ["treasury"] PDA
     expect(security.log).toHaveBeenCalledWith(
       IDENTITY_ID,
       "execute.submitted",
-      expect.objectContaining({ networkFee: "10000", protocolFee: "5000", dataLen: 9, metaCount: 2 }),
+      expect.objectContaining({ networkFee: "10000", protocolFee: "10000", dataLen: 9, metaCount: 2 }),
     );
   });
 
@@ -606,8 +606,8 @@ describe("SponsoredWithdrawService", () => {
       data: executeBase.data,
     });
     expect(BigInt(q.networkFeeLamports)).toBe(10000n);
-    expect(q.protocolFeeBps).toBe(5000);
-    expect(BigInt(q.totalFeeLamports)).toBe(15000n);
+    expect(q.protocolFeeBps).toBe(1000);
+    expect(BigInt(q.totalFeeLamports)).toBe(20000n);
     // The estimate saw the real call shape (target + metas + data length).
     const shapeCall = adapterMock.estimateExecuteFee.mock.calls[0];
     expect(shapeCall[0]).toEqual(new MockPublicKey(executeBase.target));
@@ -651,7 +651,7 @@ describe("SponsoredWithdrawService", () => {
     expect(security.log).toHaveBeenCalledWith(
       IDENTITY_ID,
       "execute.max_total_exceeded",
-      expect.objectContaining({ totalFee: "15000", maxTotalFee: "14999" }),
+      expect.objectContaining({ totalFee: "20000", maxTotalFee: "14999" }),
     );
   });
 
@@ -665,8 +665,8 @@ describe("SponsoredWithdrawService", () => {
       "execute.reconciled",
       expect.objectContaining({
         networkFee: "10000",
-        protocolFee: "5000",
-        protocolFeeExpected: "5000",
+        protocolFee: "10000",
+        protocolFeeExpected: "10000",
         actualNetworkFee: "10000",
         overAttested: false,
       }),
@@ -678,15 +678,15 @@ describe("SponsoredWithdrawService", () => {
     const q = await service.quote(IDENTITY_ID);
     // Canonical six (ANT-544 §4.1 — Thomas integrates against these names).
     expect(q.networkFee).toBe("5000");
-    expect(q.platformFee).toBe("2500");
-    expect(q.feePolicyVersion).toBe(2);
-    expect(q.totalFee).toBe("7500");
-    expect(q.maxTotalFee).toBe("7500");
+    expect(q.platformFee).toBe("10000");
+    expect(q.feePolicyVersion).toBe(3);
+    expect(q.totalFee).toBe("15000");
+    expect(q.maxTotalFee).toBe("15000");
     expect(q.chainTime).toBe(1_000_000);
     // Compat aliases + policy introspection.
-    expect(q.totalFeeLamports).toBe("7500");
-    expect(q.protocolFeeLamports).toBe("2500");
-    expect(q.suggestedMaxTotalFee).toBe("7500");
+    expect(q.totalFeeLamports).toBe("15000");
+    expect(q.protocolFeeLamports).toBe("10000");
+    expect(q.suggestedMaxTotalFee).toBe("15000");
     expect(q.chainMinBaseUnits).toBe("0");
     expect(new Date(q.expiresAt).getTime() - new Date(q.quotedAt).getTime()).toBe(300_000);
   });
@@ -700,7 +700,7 @@ describe("SponsoredWithdrawService", () => {
     expect(security.log).toHaveBeenCalledWith(
       IDENTITY_ID,
       "withdraw.max_total_exceeded",
-      expect.objectContaining({ totalFee: "7500", maxTotalFee: "7499" }),
+      expect.objectContaining({ totalFee: "15000", maxTotalFee: "7499" }),
     );
   });
 
@@ -871,19 +871,19 @@ describe("SponsoredWithdrawService — DB fee legs ignored (ANT-743 pure percent
   };
 
   beforeEach(() => {
-    dbFees.minFeeFor.mockResolvedValue({ minFee: 50_000n, version: 2, bps: 5000 });
-    dbFees.minFeeForVersion.mockResolvedValue({ minFee: 50_000n, bps: 5000 });
+    dbFees.minFeeFor.mockResolvedValue({ minFee: 50_000n, version: 3, bps: 1000 });
+    dbFees.minFeeForVersion.mockResolvedValue({ minFee: 0n, bps: 1000 });
     dbFees.checkSubmitVersion.mockResolvedValue({ ok: true as const });
   });
 
-  it("quote ignores the DB MIN_FEE leg (network 5000 → platform 2500 pure 50%)", async () => {
+  it("quote ignores the DB MIN_FEE leg (v3 Solana flat 10_000)", async () => {
     const { service } = setup(dbFees);
     const q = await service.quote(IDENTITY_ID);
-    expect(q.feePolicyVersion).toBe(2);
+    expect(q.feePolicyVersion).toBe(3);
     expect(q.chainMinBaseUnits).toBe("0");
-    expect(q.platformFee).toBe("2500");
-    expect(q.totalFee).toBe("7500");
-    expect(q.maxTotalFee).toBe("7500");
+    expect(q.platformFee).toBe("10000");
+    expect(q.totalFee).toBe("15000");
+    expect(q.maxTotalFee).toBe("15000");
   });
 
   it("withdraw rejects a superseded version as StaleQuote (410) with the typed cause", async () => {
@@ -1075,15 +1075,15 @@ describe("SponsoredWithdrawService — agent payment funding binding", () => {
       ...base,
       nonce: "0",
       quotedNetworkFeeLamports: "908000",
-      maxTotalFeeLamports: "1362000",
+      maxTotalFeeLamports: "918000",
       agentPaymentIntentId: "payment-intent-1",
       agentPaymentVersion: 3,
       agentPaymentClaimId: "claim-1",
       activation: {
         expiry: 1_000_300,
-        feePolicyVersion: 2,
+        feePolicyVersion: 3,
         quotedActivationLamports: "908000",
-        maxTotalFeeLamports: "1362000",
+        maxTotalFeeLamports: "918000",
         assertion: assertion as never,
       },
     };
@@ -1209,15 +1209,15 @@ describe("SponsoredWithdrawService hardening round 3 (N2 Solana operation bindin
       ...base,
       nonce: "0",
       quotedNetworkFeeLamports: "908000",
-      maxTotalFeeLamports: "1362000",
+      maxTotalFeeLamports: "918000",
       agentPaymentIntentId: "payment-intent-1",
       agentPaymentVersion: 3,
       agentPaymentClaimId: "claim-1",
       activation: {
         expiry: 1_000_300,
-        feePolicyVersion: 2,
+        feePolicyVersion: 3,
         quotedActivationLamports: "908000",
-        maxTotalFeeLamports: "1362000",
+        maxTotalFeeLamports: "918000",
         assertion: assertion as never,
       },
     };
@@ -1251,15 +1251,15 @@ describe("SponsoredWithdrawService hardening round 4 (N7 restart, N8 lease)", ()
     ...base,
     nonce: "0",
     quotedNetworkFeeLamports: "908000",
-    maxTotalFeeLamports: "1362000",
+    maxTotalFeeLamports: "918000",
     agentPaymentIntentId: "payment-intent-1",
     agentPaymentVersion: 3,
     agentPaymentClaimId: "claim-1",
     activation: {
       expiry: 1_000_300,
-      feePolicyVersion: 2,
+      feePolicyVersion: 3,
       quotedActivationLamports: "908000",
-      maxTotalFeeLamports: "1362000",
+      maxTotalFeeLamports: "918000",
       assertion: assertion as never,
     },
   };

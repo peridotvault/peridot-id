@@ -7,7 +7,7 @@
 //! max_total_fee) and the program enforces `total ≤ max_total_fee`
 //! (`FeeExceedsMax`) before any value moves. The fee formula follows the signed
 //! policy version: v1/v2 both settle the pure 50% row (ANT-747 removed the
-//! floor leg; `fee::policy_protocol_bps_v4` / `split_attested_fee`).
+//! floor leg; `fee::split_fee_v4`).
 //!
 //! Lamports are moved directly (no System Program CPI — a System transfer is forbidden
 //! when `from` carries data, and the smart account PDA holds SOL + its state).
@@ -15,7 +15,7 @@
 use crate::{
     auth,
     errors::PeridotError,
-    fee::{policy_protocol_bps_v4, split_attested_fee, total_fee},
+    fee::{split_fee_v4, total_fee},
     state::{verify_nonce, verify_pda, SmartAccount, SmartAccountMut},
     treasury::verify_treasury_pda,
 };
@@ -100,7 +100,7 @@ pub fn process(
     verify_pda(smart_account, program_id, account_id, key_hash)?;
 
     // Version gate before signature verification (safe pre-verify, mirrors V3).
-    let bps = policy_protocol_bps_v4(policy_version)?;
+    let (relayer_fee, protocol_fee) = split_fee_v4(network_fee, policy_version)?;
     let payload = auth::payload_hash_v4(&[
         &[auth::OP_WITHDRAW_SOL_V4],
         &account_id,
@@ -114,8 +114,7 @@ pub fn process(
     auth::check_expiry(expiry)?;
     auth::verify_secp256r1_v2(instructions, &authority, client_json, &payload)?;
 
-    let (relayer_fee, protocol_fee) = split_attested_fee(network_fee, bps);
-    let total = total_fee(relayer_fee, protocol_fee);
+        let total = total_fee(relayer_fee, protocol_fee);
     // User-approved bound (ANT-544 B5): revert before any value moves when the
     // attested total exceeds what the passkey authorized.
     if total > max_total_fee {

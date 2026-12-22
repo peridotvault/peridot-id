@@ -10,7 +10,7 @@ frozen. Nothing in V4 ports to Solana.
 
 ## Contracts
 
-- `src/PeridotAccount.sol` — passkey-owned account, V3 authorization + fee schema
+- `src/smart-account/PeridotAccount.sol` — passkey-owned account, V3 authorization + fee schema
   (`contracts/WHITEPAPER.md` §§2–3, canonical): the `secp256r1` authority is set on
   the passkey-bound `initialize`; `execute` / `updateAuthority` verify a WebAuthn
   assertion whose challenge is the V3 domain-separated payload (op-tagged, account-
@@ -29,9 +29,9 @@ frozen. Nothing in V4 ports to Solana.
   with account+chain defensive rehash. A transient `_locked` mutex covers every
   untrusted-call path. There is intentionally NO `delegatecall` anywhere in this
   file (CI-enforced); `supportsExecutionMode` is true for single `call` only.
-- `src/PeridotPermissionExecutor.sol` — ERC-7579 type-2 module, thin forwarder to
+- `src/smart-account/PeridotPermissionExecutor.sol` — ERC-7579 type-2 module, thin forwarder to
   `executeFromExecutor` (enforces nothing itself; installed by the owner).
-- `src/PeridotFactory.sol` — EIP-1167 proxy factory (`deployAndInit` / `predict`;
+- `src/smart-account/PeridotFactory.sol` — EIP-1167 proxy factory (`deployAndInit` / `predict`;
   there is intentionally NO bare `deploy` — a deployed-but-uninitialized proxy is a
   squat vector) AND canonical revenue vault (`receive()` accumulates protocol fees;
   `addAdmin` / `removeAdmin` / `withdrawRevenue`, admin-only, floor ≥1 admin, with
@@ -42,7 +42,14 @@ frozen. Nothing in V4 ports to Solana.
   salt, authority, policy, deadline, chainid, factory). No creation allowlist
   remains: `deploysPaused` (admin-only, default off) is the narrow kill-switch
   for creation only. Constructor: `(implementation, admins[])`.
-- `src/Base64Url.sol` — tiny base64url decoder for the challenge field.
+- `src/smart-account/Base64Url.sol` — tiny base64url decoder for the challenge field.
+- `src/escrow/PeridotEscrow.sol` — bilateral native/ERC-20 escrow. Depositor creates and
+  funds with rules; beneficiary accepts before the deadline; rules lock the refund window
+  (`refundBeforeExpiry`, mutually exclusive with beneficiary `claimBeforeExpiry`) and the
+  expiry outcome (`RefundDepositor` or `PayBeneficiary`). Depositor can always `release`
+  to the beneficiary; `refund` is open while unaccepted, then only per rules. No owner/admin
+  path, fee-on-transfer tokens rejected at funding, effects-before-interactions + reentrancy
+  lock around token/native transfers. Tests: `test/escrow/PeridotEscrow.t.sol` (16).
 - `lib/openzeppelin-contracts/` — vendored sources used (MIT): `proxy/Clones.sol`
   for deterministic proxies, `utils/cryptography/P256.sol` for signature
   verification (RIP-7212 precompile where present, pure Solidity fallback —
@@ -63,13 +70,13 @@ forge test
 
 ## Test vectors
 
-`test/PeridotAccount.t.sol` happy path uses a real P-256 signature by privkey 1
+`test/smart-account/PeridotAccount.t.sol` happy path uses a real P-256 signature by privkey 1
 (pubkey = generator G). To regenerate after touching the payload layout:
 
 1. `forge test --match-test test_LogVector -vv` → prints payload `h`.
 2. Sign `h` as a RAW prehashed P-256 digest with privkey 1 (NOT via a
    hash-then-sign API — e.g. python `ecdsa.SigningKey.sign_digest`), normalize
-   to low-S. See `test/vectors/README.md`.
+   to low-S. See `test/smart-account/vectors/README.md`.
 3. Paste `r`/`s` into `VEC_ACT_*` / `VEC_EXE_*` / `VEC_ROT_*`, set `VEC_READY = true`,
    `forge test` (29 tests).
 

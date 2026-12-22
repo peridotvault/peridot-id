@@ -2,8 +2,8 @@
 pragma solidity ^0.8.20;
 
 import {Test, console} from "forge-std/Test.sol";
-import {PeridotAccount} from "../src/PeridotAccount.sol";
-import {PeridotFactory} from "../src/PeridotFactory.sol";
+import {PeridotAccount} from "../../src/smart-account/PeridotAccount.sol";
+import {PeridotFactory} from "../../src/smart-account/PeridotFactory.sol";
 
 /// @notice V4 authorization + fee-schema tests (ANT-863 B2). Happy paths use
 /// real P-256 signatures by privkey 1 (pubkey = generator G), signed at
@@ -136,6 +136,10 @@ contract PeridotAccountTest is Test {
 
     function _protocolFee(uint256 networkFee) internal pure returns (uint256) {
         return (networkFee * 5000) / 10000;
+    }
+
+    function _protocolFeeV3(uint256 networkFee) internal pure returns (uint256) {
+        return (networkFee * 1000) / 10000;
     }
 
     // ---- runtime P-256 signing (deterministic RFC-6979 via vm.signP256, low-S) ----
@@ -299,13 +303,30 @@ contract PeridotAccountTest is Test {
     function test_DeployAndInitRejectsUnknownPolicy() public {
         address predicted = factory.predictBound(PID_HASH, GX, GY);
         vm.deal(predicted, NETWORK_FEE);
-        // V4 accepts v1+v2; version 3 is unknown (gate fires pre-verify).
-        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigAct(GX, GY, 3, MAX_TOTAL_FEE);
+        // V4 accepts v1/v2/v3; version 4 is unknown (gate fires pre-verify).
+        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigAct(GX, GY, 4, MAX_TOTAL_FEE);
         vm.expectRevert(PeridotFactory.InitFailed.selector);
         factory.deployAndInitV4(
+            PID_HASH, GX, GY, 4, MAX_TOTAL_FEE, DEADLINE, NETWORK_FEE,
+            auth, client, r, s
+        );
+    }
+
+    function test_DeployAndInitV3ChargesTenPercent() public {
+        uint256 protocolFee = _protocolFeeV3(NETWORK_FEE);
+        assertEq(protocolFee, 0.0002 ether);
+        address predicted = factory.predictBound(PID_HASH, GX, GY);
+        vm.deal(predicted, NETWORK_FEE + protocolFee);
+        uint256 factoryBefore = address(factory).balance;
+        uint256 relayerBefore = address(this).balance;
+        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigAct(GX, GY, 3, MAX_TOTAL_FEE);
+        address account = factory.deployAndInitV4(
             PID_HASH, GX, GY, 3, MAX_TOTAL_FEE, DEADLINE, NETWORK_FEE,
             auth, client, r, s
         );
+        assertEq(account, predicted);
+        assertEq(address(factory).balance, factoryBefore + protocolFee);
+        assertEq(address(this).balance, relayerBefore + NETWORK_FEE);
     }
 
     function test_DeployAndInitPermissionlessSubmitter() public {
@@ -423,14 +444,32 @@ contract PeridotAccountTest is Test {
     function test_ExecuteRejectsUnknownPolicy() public {
         PeridotAccount account = _deployV4();
         vm.deal(address(account), EXE_VALUE + NETWORK_FEE);
-        // V4 accepts v1+v2; version 3 is unknown (gate fires pre-verify).
+        // V4 accepts v1/v2/v3; version 4 is unknown (gate fires pre-verify).
+        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) =
+            _sigExe(address(account), 0, address(0x1234), EXE_VALUE, DEADLINE, MAX_TOTAL_FEE, 4);
+        vm.expectRevert(PeridotAccount.UnknownFeePolicy.selector);
+        account.executeV4(
+            address(0x1234), EXE_VALUE, "", DEADLINE, 4, MAX_TOTAL_FEE, NETWORK_FEE,
+            auth, client, r, s
+        );
+    }
+
+    function test_ExecuteV3ChargesTenPercent() public {
+        PeridotAccount account = _deployV4();
+        uint256 protocolFee = _protocolFeeV3(NETWORK_FEE);
+        vm.deal(address(account), EXE_VALUE + NETWORK_FEE + protocolFee);
+        uint256 factoryBefore = address(factory).balance;
+        uint256 relayerBefore = address(this).balance;
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) =
             _sigExe(address(account), 0, address(0x1234), EXE_VALUE, DEADLINE, MAX_TOTAL_FEE, 3);
-        vm.expectRevert(PeridotAccount.UnknownFeePolicy.selector);
         account.executeV4(
             address(0x1234), EXE_VALUE, "", DEADLINE, 3, MAX_TOTAL_FEE, NETWORK_FEE,
             auth, client, r, s
         );
+        assertEq(account.nonce(), 1);
+        assertEq(address(factory).balance, factoryBefore + protocolFee);
+        assertEq(address(this).balance, relayerBefore + NETWORK_FEE);
+        assertEq(address(account).balance, 0);
     }
 
     function test_ExecuteRejectsExpired() public {

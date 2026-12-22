@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { genKey, makeRpc, pidToSalt32, actPayloadV3, assertion, deployAndInitData, viewSel } from "../../../contracts/evm/test/e2e-helpers.mjs";
+import { genKey, makeRpc, pidToSalt32, actPayloadV3, assertion, deployAndInitData, viewSel } from "../../../contracts/evm/test/smart-account/e2e-helpers.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const EVM_ROOT = join(HERE, "..", "..", "..", "contracts", "evm");
 const ANVIL = "http://127.0.0.1:8546";

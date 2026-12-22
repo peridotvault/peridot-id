@@ -36,8 +36,8 @@ export const PID_ACTIVATION_POLL_MS = 10_000;
 export const PID_ACTIVATION_CONFIRM_INTERVAL_MS = 1_000;
 /** Max confirmation rounds for Solana activation (was PID_ACTIVATION_CONFIRM_ATTEMPTS). */
 export const PID_ACTIVATION_CONFIRM_ATTEMPTS = 15;
-/** Signed fee-policy version (ANT-752 verdict: NO bump — keep signing v2; ANT-747 removed the floor leg so v2 is a pure-percent alias, ANT-544 FR-B). */
-export const PID_FEE_POLICY_VERSION = 2;
+/** Signed fee-policy version: v3 = EVM 10%, Solana flat 10_000 lamports (v1/v2 keep their frozen 50% math). */
+export const PID_FEE_POLICY_VERSION = 3;
 /** EVM activation poll interval (was PID_EVM_POLL_MS). */
 export const PID_EVM_POLL_MS = 30_000;
 /** Machine (client-credentials) token TTL for app backends (was APP_TOKEN_TTL). */

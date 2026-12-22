@@ -12,7 +12,7 @@
 use crate::{
     auth,
     errors::PeridotError,
-    fee::{policy_protocol_bps_v4, split_attested_fee, total_fee},
+    fee::{split_fee_v4, total_fee},
     state::{verify_pda, SmartAccountMut, STATE_LEN_V3},
     treasury::verify_treasury_pda,
 };
@@ -92,7 +92,7 @@ pub fn process(
     let _ = crate::state::verify_tombstone_absent(tombstone, program_id, account_id)?;
 
     // Version gate before signature verification (safe pre-verify, mirrors V3).
-    let bps = policy_protocol_bps_v4(policy_version)?;
+    let (relayer_fee, protocol_fee) = split_fee_v4(network_fee, policy_version)?;
     // Only the new authority authorizes the claim, the fee policy, and the cap.
     let payload = auth::payload_hash_v4(&[
         &[auth::OP_ACTIVATE_V4],
@@ -116,8 +116,7 @@ pub fn process(
     ];
     let signer = pinocchio::cpi::Signer::from(&seeds[..]);
 
-    let (relayer_fee, protocol_fee) = split_attested_fee(network_fee, bps);
-    let total = total_fee(relayer_fee, protocol_fee);
+        let total = total_fee(relayer_fee, protocol_fee);
     // User-approved bound (ANT-544 B5): checked BEFORE the claim CPI so an
     // over-cap activation never touches chain state (no squat window either way —
     // the whole instruction is atomic).

@@ -22,7 +22,11 @@ export function feePolicyVersion(): number {
 export const PROTOCOL_FEE_BPS_V1 = 5000;
 /** Active fee-policy percentage leg (bps; ≤ MAX_PROTOCOL_FEE_BPS enforced). */
 export const PROTOCOL_FEE_BPS_V2 = 5000;
+/** Fee-policy v3: EVM 10% (1000 bps); Solana flat 10_000 lamports per action. */
+export const PROTOCOL_FEE_BPS_V3 = 1000;
 export const MAX_PROTOCOL_FEE_BPS = 5000;
+/** SvM policy v3 flat protocol fee (0.00001 SOL), mirrors fee.rs. */
+export const SVM_FLAT_PROTOCOL_FEE_LAMPORTS = 10_000n;
 
 /** Chains with a (now zero) fee-policy minimum slot (spec B2, native base units).
  *  WS1 §4.4: Monad + Arbitrum rows exist and are ZERO on policy v2 (backend
@@ -73,6 +77,7 @@ const ZERO_MINIMA: Readonly<Record<FeeChain, bigint>> = Object.freeze({
 export const FEE_POLICY_TABLE: Readonly<Record<number, FeePolicyRow>> = Object.freeze({
   1: Object.freeze({ bps: PROTOCOL_FEE_BPS_V1, chainMin: ZERO_MINIMA }),
   2: Object.freeze({ bps: PROTOCOL_FEE_BPS_V2, chainMin: ZERO_MINIMA }),
+  3: Object.freeze({ bps: PROTOCOL_FEE_BPS_V3, chainMin: ZERO_MINIMA }),
 });
 
 /** Fee-policy row for a version (throws on unknown versions — `UnknownFeePolicy`). */
@@ -112,9 +117,15 @@ export function protocolFeeOf(networkFee: bigint, bps: number): bigint {
  * the percentage leg quotes a zero fee (user-favorable).
  */
 export function platformFeeOf(networkFee: bigint, chain: FeeChain, version: number): bigint {
+  if (version === 3 && chain === "solana") return SVM_FLAT_PROTOCOL_FEE_LAMPORTS;
   const row = feePolicyRow(version);
   void chain;
   return protocolFeeOf(networkFee, row.bps);
+}
+
+/** Solana protocol fee for a policy version: v3 flat 10_000 lamports, v1/v2 percentage. */
+export function solanaProtocolFeeOf(networkFee: bigint, version: number): bigint {
+  return platformFeeOf(networkFee, "solana", version);
 }
 
 /**

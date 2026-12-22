@@ -15,10 +15,3 @@ pinocchio = { version = "0.10.2", features = ["cpi", "copy"] }
 pinocchio-log = "0.5.1"
 # Pinned so `cargo update` cannot drift it to a version needing rustc 1.89.
 solana-address = "=2.1.0"
-
-[profile.release]
-overflow-checks = true
-lto = "fat"
-opt-level = 3
-
-[workspace]

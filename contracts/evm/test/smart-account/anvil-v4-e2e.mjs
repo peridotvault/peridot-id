@@ -17,7 +17,7 @@
 // Requires: forge-built artifacts (`forge build` in contracts/evm),
 // python `ecdsa` on PYTHONPATH, `cast` on PATH, and a running anvil:
 //   anvil &
-//   node contracts/evm/test/anvil-v4-e2e.mjs
+//   node contracts/evm/test/smart-account/anvil-v4-e2e.mjs
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,7 +28,7 @@ import {
 } from "./e2e-helpers.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const EVM_ROOT = join(HERE, "..");
+const EVM_ROOT = join(HERE, "..", "..");
 const ANVIL = "http://127.0.0.1:8545";
 // Admin of the fresh factory (holds no creation privilege — creation is
 // permissionless since ANT-610; admin only drains revenue via withdrawRevenue).

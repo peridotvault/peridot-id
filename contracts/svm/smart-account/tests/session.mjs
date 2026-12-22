@@ -22,10 +22,10 @@
 //   cd contracts/svm/smart-account
 //   cargo build-sbf   # no PID_BACKEND / PID_TREASURY (ANT-661: PDA vault)
 //   solana-test-validator --reset > /tmp/validator.log 2>&1 &
-//   solana program deploy target/deploy/peridot_smart_account.so \
-//     --program-id target/deploy/peridot_smart_account-keypair.json
+//   solana program deploy ../target/deploy/peridot_smart_account.so \
+//     --program-id ../target/deploy/peridot_smart_account-keypair.json
 //   solana-keygen new -o /tmp/forwarder-keypair.json --no-bip39-passphrase
-//   solana program deploy ../../mock-forwarder/target/deploy/peridot_mock_forwarder.so \
+//   solana program deploy ../target/deploy/peridot_mock_forwarder.so \
 //     --program-id /tmp/forwarder-keypair.json
 //   node tests/session.mjs <program-id> <forwarder-id>
 import assert from "node:assert/strict";
