@@ -15,15 +15,11 @@ export const AGENT_PAYMENT_LIST_DEFAULT = 20;
 export const AGENT_PAYMENT_LIST_MAX = 50;
 /** Pending-review cap per PID + client: abuse throttle, not a balance check. */
 export const AGENT_PAYMENT_MAX_OPEN_PER_CLIENT = 25;
-/** Env kill switch: blocks new requests + dispatch; reads/reconciliation stay up. Default ON (set "false" to disable). */
-export const AGENT_PAYMENTS_ENABLED_KEY = "PID_AGENT_PAYMENTS_ENABLED";
 /**
  * Simulated mock-provider execution toggle. Default ON for local/dev; set
  * "false" to refuse simulated providers. Wallet signing still refuses simulated plans.
  */
 export const AGENT_PAYMENTS_MOCK_EXECUTION_KEY = "PID_AGENT_PAYMENTS_MOCK_EXECUTION";
-/** Read-only preflight endpoint flag. Default ON (set "false" to disable). */
-export const AGENT_PAYMENT_PREFLIGHT_ENABLED_KEY = "PID_AGENT_PAYMENT_PREFLIGHT_ENABLED";
 
 const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9._:-]{8,128}$/;
 const SOURCE_REF_RE = /^[A-Za-z0-9._:-]{1,64}$/;

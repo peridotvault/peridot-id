@@ -1228,11 +1228,11 @@ describe("EVM post-activation execute + agent-payment plan binding", () => {
     expect((service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx).not.toHaveBeenCalled();
 
     (prisma.agentPaymentIntent.findFirst as jest.Mock).mockResolvedValue(intent());
-    gate.recheck.mockRejectedValueOnce(new AgentPaymentGateError("feature_disabled", "kill_switch", "Agent payments are disabled"));
+    gate.recheck.mockRejectedValueOnce(new AgentPaymentGateError("capability_error", "grant_unavailable", "Payment grant is no longer active or sufficient"));
     const revoked = await service
       .execute({ pid: IDENTITY_ID }, "97", executeDto(call, binding(intent())))
       .catch((e: unknown) => e);
-    expect(revoked).toBeInstanceOf(ServiceUnavailableException);
+    expect(revoked).toBeInstanceOf(UnprocessableEntityException);
     expect((service as unknown as { sendExecuteTx: jest.Mock }).sendExecuteTx).not.toHaveBeenCalled();
     expect(gate.claim).not.toHaveBeenCalled();
   });

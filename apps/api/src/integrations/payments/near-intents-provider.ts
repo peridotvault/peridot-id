@@ -190,8 +190,8 @@ export class NearIntentsPaymentProvider implements PaymentProvider {
     return {
       name: this.name,
       version: this.version,
-      // Live-capable adapter (not simulated). Dispatch remains gated by
-      // PID_AGENT_PAYMENTS_ENABLED and PID_PAYMENT_PROVIDER selection.
+      // Live-capable adapter (not simulated). Dispatch follows the selected
+      // PID_PAYMENT_PROVIDER and its live policy gates.
       simulated: false,
       supportsDryQuote: true,
       chains: [...this.config.chains],

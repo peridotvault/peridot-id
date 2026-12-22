@@ -74,7 +74,6 @@ export interface ClaimDispatchArgs {
   expectedDigest?: string;
   expectedSourceAccountId?: string;
   expectedChain?: string;
-  killSwitchEnabled: boolean;
   mockExecutionEnabled: boolean;
   providerSimulated: boolean;
   providerCaps: { chains: string[]; assets: string[] } | null;
@@ -321,7 +320,6 @@ export class AgentPaymentsRepository {
         identityStatus: identity?.status ?? null,
         grant: (grant as DispatchGrantSnapshot | null) ?? null,
         source: (source as DispatchSourceSnapshot | null) ?? null,
-        killSwitchEnabled: false,
         mockExecutionEnabled: false,
         providerSimulated: false,
         providerCaps: null,
@@ -390,7 +388,6 @@ export class AgentPaymentsRepository {
         grant: (grant as DispatchGrantSnapshot | null) ?? null,
         source: (source as DispatchSourceSnapshot | null) ?? null,
         now: args.now,
-        killSwitchEnabled: args.killSwitchEnabled,
         mockExecutionEnabled: args.mockExecutionEnabled,
         providerSimulated: args.providerSimulated,
         providerCaps: args.providerCaps,

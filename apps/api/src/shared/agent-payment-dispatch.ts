@@ -1,7 +1,7 @@
 // Shared money-domain pre-dispatch policy for Agent Payments (PRD §6).
 //
 // One check used atomically with the dispatch claim (API/withdraw funding) and
-// re-run immediately before broadcast: kill switch, live identity, live grant
+// re-run immediately before broadcast: live identity, live grant
 // scope/source selection, source ownership/chain, provider simulation and the
 // frozen approval plan/version/digest/deadlines.
 import { createHash } from "node:crypto";
@@ -97,7 +97,6 @@ export interface DispatchPolicyInput {
   grant: DispatchGrantSnapshot | null;
   source: DispatchSourceSnapshot | null;
   now: Date;
-  killSwitchEnabled: boolean;
   mockExecutionEnabled: boolean;
   providerSimulated: boolean;
   providerCaps: { chains: string[]; assets: string[] } | null;
@@ -146,9 +145,6 @@ function isFundingPlan(value: unknown): value is AgentPaymentFundingPlan {
 
 export function evaluateAgentPaymentDispatch(input: DispatchPolicyInput): DispatchEvaluation {
   const { intent, expected, now } = input;
-  if (!input.killSwitchEnabled) {
-    return fail("feature_disabled", "kill_switch", "Agent payments are disabled");
-  }
   if (input.identityStatus !== "active") {
     return fail("capability_error", "identity_inactive", "Identity is not active");
   }

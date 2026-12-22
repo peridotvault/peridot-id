@@ -32,10 +32,7 @@ import {
   type AgentPaymentIntentRow,
   type BoundDispatchOperation,
 } from "../../repositories/agent-payments/agent-payments.repository";
-import {
-  AGENT_PAYMENTS_ENABLED_KEY,
-  AGENT_PAYMENTS_MOCK_EXECUTION_KEY,
-} from "./agent-payments.helpers";
+import {AGENT_PAYMENTS_MOCK_EXECUTION_KEY} from "./agent-payments.helpers";
 
 export interface GatePrecheckInput {
   pid: string;
@@ -83,10 +80,6 @@ export class AgentPaymentDispatchGate {
     private readonly config: ConfigService,
   ) {}
 
-  private killSwitchEnabled(): boolean {
-    return this.config.get<string>(AGENT_PAYMENTS_ENABLED_KEY, "true") === "true";
-  }
-
   private mockExecutionEnabled(): boolean {
     return this.config.get<string>(AGENT_PAYMENTS_MOCK_EXECUTION_KEY, "true") === "true";
   }
@@ -124,7 +117,6 @@ export class AgentPaymentDispatchGate {
       ...ctx.policy,
       identityStatus: ctx.policy.identityStatus,
       now: new Date(),
-      killSwitchEnabled: this.killSwitchEnabled(),
       mockExecutionEnabled: this.mockExecutionEnabled(),
       providerSimulated: provider.simulated,
       providerCaps: provider.caps,
@@ -165,7 +157,6 @@ export class AgentPaymentDispatchGate {
       expectedDigest: input.expectedDigest,
       expectedSourceAccountId: input.sourceAccountId,
       expectedChain: input.chain,
-      killSwitchEnabled: this.killSwitchEnabled(),
       mockExecutionEnabled: this.mockExecutionEnabled(),
       providerSimulated: provider.simulated,
       providerCaps: provider.caps,
@@ -192,7 +183,6 @@ export class AgentPaymentDispatchGate {
     const evaluation = evaluateAgentPaymentDispatch({
       ...ctx.policy,
       now: input.now ?? new Date(),
-      killSwitchEnabled: this.killSwitchEnabled(),
       mockExecutionEnabled: this.mockExecutionEnabled(),
       providerSimulated: provider.simulated,
       providerCaps: provider.caps,

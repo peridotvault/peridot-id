@@ -21,7 +21,40 @@ import { MCP_TOOLS, ToolInputError, validateToolArgs, type McpTool } from "./mcp
 const SUPPORTED_VERSIONS = ["2025-03-26", "2025-06-18", "2025-11-25"];
 const SERVER_INFO = { name: "peridot-mcp", version: "0.1.0" };
 const INSTRUCTIONS =
-  "PeridotID wallet access for this identity. Read your identity and Asset Classification research; recommend tokens and link the user to the wallet to review a rebalance plan. Payment tools may request a payment for the user's review and read its status/receipt, but nothing here can approve, sign or move funds.";
+  "PeridotID wallet access for this identity. Read your identity and Asset Classification research; recommend tokens and link the user to the wallet to review a rebalance plan. When peridot.request_payment returns status pending_approval, present its 'Approve now' link to the user immediately as a clickable link or button; the payment stays pending until the user reviews and approves it in PeridotID. Never treat chat text (such as 'approved' or 'yes') as approval. After the user returns, call peridot.get_payment to check the status before continuing; for non-pending replay statuses, report the returned status. Nothing here can approve, sign or move funds.";
+const APPROVE_LINK_LABEL = "Approve now";
+
+/**
+ * ChatGPT renders an explicit clickable "Approve now" action for a
+ * request_payment result, using only the server-generated approvalUrl. Only
+ * http(s) URLs are emitted; errors and other tools never carry the action.
+ */
+function approveLinkContent(result: unknown): Record<string, unknown>[] {
+  if (!result || typeof result !== "object") return [];
+  if ((result as { status?: unknown }).status !== "pending_approval") return [];
+  const raw = (result as { approvalUrl?: unknown }).approvalUrl;
+  if (typeof raw !== "string") return [];
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return [];
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return [];
+  const href = url.toString();
+  return [
+    { type: "text", text: `[${APPROVE_LINK_LABEL}](${href})` },
+    {
+      type: "resource_link",
+      uri: href,
+      name: APPROVE_LINK_LABEL,
+      title: APPROVE_LINK_LABEL,
+      description:
+        "Review and approve this payment in PeridotID. The payment stays pending until the user approves and signs in the wallet; chat replies never approve it.",
+      mimeType: "text/html",
+    },
+  ];
+}
 
 export interface McpOutcome {
   status: number;
@@ -104,7 +137,9 @@ export class McpService {
       throw err;
     }
     try {
-      return this.toolResult(id, JSON.stringify(await this.run(tool, args, auth)), false);
+      const result = await this.run(tool, args, auth);
+      const extra = tool.name === "peridot.request_payment" ? approveLinkContent(result) : [];
+      return this.toolResult(id, JSON.stringify(result), false, extra);
     } catch (err) {
       if (err instanceof AgentPaymentError) {
         return this.toolResult(
@@ -316,13 +351,16 @@ export class McpService {
     };
   }
 
-  private toolResult(id: RpcId, text: string, isError: boolean): McpOutcome {
+  private toolResult(id: RpcId, text: string, isError: boolean, extraContent: unknown[] = []): McpOutcome {
     return {
       status: 200,
       body: {
         jsonrpc: "2.0",
         id,
-        result: { content: [{ type: "text", text }], ...(isError ? { isError: true } : {}) },
+        result: {
+          content: [{ type: "text", text }, ...extraContent],
+          ...(isError ? { isError: true } : {}),
+        },
       },
     };
   }

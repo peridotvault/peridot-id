@@ -263,7 +263,6 @@ class FakeRepo {
       source: source
         ? { ...structuredClone(source), chain: { ...source.chain } }
         : null,
-      killSwitchEnabled: false,
       mockExecutionEnabled: false,
       providerSimulated: false,
       providerCaps: null,
@@ -285,7 +284,6 @@ class FakeRepo {
     const evaluation = evaluateAgentPaymentDispatch({
       ...(policy as any),
       now: args.now,
-      killSwitchEnabled: args.killSwitchEnabled,
       mockExecutionEnabled: args.mockExecutionEnabled,
       providerSimulated: args.providerSimulated,
       providerCaps: args.providerCaps,
@@ -784,7 +782,6 @@ function setup(overrides: { provider?: MockPaymentProvider; config?: Record<stri
     API_URL: "https://api.peridot.id",
     WALLET_URL: "https://peridot.id",
     PID_NETWORK: "mainnet",
-    PID_AGENT_PAYMENTS_ENABLED: "true",
     PID_AGENT_PAYMENTS_MOCK_EXECUTION: "true",
     ...overrides.config,
   };
@@ -1434,29 +1431,6 @@ describe("AgentPaymentsService lifecycle", () => {
     expect((repo.intents.get(terminal.id) as IntentRow).status).toBe("rejected");
   });
 
-  it("kill switch blocks new requests and dispatch while reads keep working", async () => {
-    const { service, repo, values } = setup();
-    const { id, approval } = await approved(service);
-    values.PID_AGENT_PAYMENTS_ENABLED = "false";
-
-    await expectPaymentError(
-      pending(service, { idempotencyKey: "idem-kill-new" }),
-      "feature_disabled",
-      "kill_switch",
-    );
-    expect(repo.intents.size).toBe(1);
-    const read = await service.getUserPayment(PID, id);
-    expect(read.status).toBe("approved");
-    const agentRead = await service.getPayment(CALLER, id);
-    expect(agentRead.id).toBe(id);
-    expect((await service.listUserPayments(PID)).items).toHaveLength(1);
-    expect((await service.listPayments(CALLER)).items).toHaveLength(1);
-
-    await expectPaymentError(claimDispatch(service, id, approval), "feature_disabled", "kill_switch");
-    expect((repo.intents.get(id) as IntentRow).status).toBe("approved");
-    expect(repo.attempts.filter((a) => a.intentId === id)).toHaveLength(0);
-  });
-
   it("supports exact_out quotes and rejects unsupported routes, bounds and malformed inputs", async () => {
     const { service } = setup();
     const exactOut = await pending(service, {
@@ -1634,14 +1608,10 @@ describe("AgentPaymentsService lifecycle", () => {
     await expectPaymentError(service.listPayments(CALLER, "bad cursor!"), "validation");
   });
 
-  it("H1: defaults the feature on and refuses simulated providers only when mock execution is explicitly disabled", async () => {
+  it("H1: refuses simulated providers only when mock execution is explicitly disabled", async () => {
     const defaults = setup({ config: {} });
     const created = await pending(defaults.service);
     expect(created.id).toBeTruthy();
-
-    const off = setup({ config: { PID_AGENT_PAYMENTS_ENABLED: "false" } });
-    await expectPaymentError(pending(off.service), "feature_disabled", "kill_switch");
-    expect(off.repo.intents.size).toBe(0);
 
     const defaultMock = setup({ config: {} });
     const mockCreated = await pending(defaultMock.service);
@@ -1732,7 +1702,7 @@ describe("AgentPaymentsService lifecycle", () => {
     })).resolves.toMatchObject({ status: "submitted" });
   });
 
-  it("H3: live grant narrowing, source removal/inactivation, inactive identity and kill switch refuse dispatch before claim", async () => {
+  it("H3: live grant narrowing, source removal/inactivation and inactive identity refuse dispatch before claim", async () => {
     const cases: Array<{
       name: string;
       mutate: (repo: FakeRepo, grant: AgentPaymentGrantRow) => void;
@@ -1745,14 +1715,12 @@ describe("AgentPaymentsService lifecycle", () => {
       { name: "source inactive", mutate: (r) => { r.sources.get(SOURCE_ID)!.status = "inactive"; }, reason: "source_unavailable" },
       { name: "source chain inactive", mutate: (r) => { r.sources.get(SOURCE_ID)!.chain.isActive = false; }, reason: "source_chain_inactive" },
       { name: "identity inactive", mutate: (r) => { r.identities.set(PID, "inactive"); }, reason: "identity_inactive" },
-      { name: "kill switch", mutate: (_r) => {}, reason: "kill_switch", code: "feature_disabled" },
     ];
     for (const c of cases) {
-      const { service, repo, values } = setup();
+      const { service, repo } = setup();
       const { id, approval } = await approved(service);
       const grant = repo.grants.get(GRANT) as AgentPaymentGrantRow;
       c.mutate(repo, grant);
-      if (c.reason === "kill_switch") values.PID_AGENT_PAYMENTS_ENABLED = "false";
       const err = await expectPaymentError(
         claimDispatch(service, id, approval),
         c.code ?? "capability_error",
@@ -1764,13 +1732,12 @@ describe("AgentPaymentsService lifecycle", () => {
     }
   });
 
-  it("H3: already-broadcast intents keep tracking/reconciliation after revocation or kill switch", async () => {
-    const { service, repo, provider, values } = setup();
+  it("H3: already-broadcast intents keep tracking/reconciliation after revocation", async () => {
+    const { service, repo, provider } = setup();
     const { id, approval } = await approved(service);
     const txHash = `0x${"6".repeat(64)}`;
     await claimAndSubmit(service, id, approval, txHash);
     (repo.grants.get(GRANT) as AgentPaymentGrantRow).status = "revoked";
-    values.PID_AGENT_PAYMENTS_ENABLED = "false";
     provider.recordTransaction(txHash, { state: "completed", deliveredAmount: "997500000000000000" });
     const read = await service.getUserPayment(PID, id);
     expect(read.status).toBe("completed");
@@ -2161,7 +2128,7 @@ describe("AgentPaymentsService hardening round 2 (H2 recovery, claim check, aban
   });
 
   it("H3: claim-bound /dispatch/check validates live policy without changing claim state", async () => {
-    const { service, repo, values } = setup();
+    const { service, repo } = setup();
     const { id, approval } = await approved(service);
     const claim = await claimDispatch(service, id, approval);
     const claimId = claim.payment.dispatchClaimId as string;
@@ -2199,11 +2166,6 @@ describe("AgentPaymentsService hardening round 2 (H2 recovery, claim check, aban
     await expectPaymentError(service.checkInjectedDispatch(PID, id, { claimId }), "capability_error", "source_unavailable");
     await assertUnchanged();
     (repo.sources.get(SOURCE_ID) as AgentPaymentSourceRow).status = "active";
-
-    values.PID_AGENT_PAYMENTS_ENABLED = "false";
-    await expectPaymentError(service.checkInjectedDispatch(PID, id, { claimId }), "feature_disabled", "kill_switch");
-    await assertUnchanged();
-    values.PID_AGENT_PAYMENTS_ENABLED = "true";
 
     // Deadline margin: connection waits completing inside the safety margin must refuse.
     const row = repo.intents.get(id) as IntentRow;
@@ -2574,11 +2536,9 @@ describe("AgentPaymentsService MCP client deregistration and link environment (M
 
 const PAYMENT_ID_FOR_DEREG = "99999999-9999-4999-8999-999999999999";
 
-describe("AgentPaymentsService preflight (read-only, PID_AGENT_PAYMENT_PREFLIGHT_ENABLED)", () => {
-  const PREFLIGHT_ON = { PID_AGENT_PAYMENT_PREFLIGHT_ENABLED: "true" };
-
+describe("AgentPaymentsService preflight (read-only, always enabled)", () => {
   function preflightSetup(provider?: any) {
-    return setup({ provider, config: PREFLIGHT_ON });
+    return setup({ provider });
   }
 
   function snapshot(repo: FakeRepo) {
@@ -2589,27 +2549,12 @@ describe("AgentPaymentsService preflight (read-only, PID_AGENT_PAYMENT_PREFLIGHT
     };
   }
 
-  it("is ON by default and an explicit false disables it with no provider I/O", async () => {
-    const enabled = setup({ config: {} });
+  it("is always enabled with no feature flag and stays read-only", async () => {
+    const enabled = setup();
     const createdEnabled = await pending(enabled.service);
     await expect(enabled.service.preflightUserPayment(PID, createdEnabled.id)).resolves.toMatchObject({
       readOnly: true,
     });
-
-    const disabled = setup({ config: { PID_AGENT_PAYMENT_PREFLIGHT_ENABLED: "false" } });
-    const created = await pending(disabled.service);
-    const capsSpy = jest.spyOn(disabled.provider, "capabilities");
-    const drySpy = jest.spyOn(disabled.provider, "dryQuote");
-    const before = snapshot(disabled.repo);
-
-    await expectPaymentError(
-      disabled.service.preflightUserPayment(PID, created.id),
-      "feature_disabled",
-      "preflight_disabled",
-    );
-    expect(capsSpy).not.toHaveBeenCalled();
-    expect(drySpy).not.toHaveBeenCalled();
-    expect(snapshot(disabled.repo)).toEqual(before);
   });
 
   it("hides another PID's payment behind the non-disclosing not-found", async () => {
@@ -2898,28 +2843,5 @@ describe("AgentPaymentsService preflight (read-only, PID_AGENT_PAYMENT_PREFLIGHT
     expect(result.preview).toBeUndefined();
     expect(result.checks.find((c) => c.id === "provider_dry_quote")?.status).toBe("skipped");
     expect(drySpy).not.toHaveBeenCalled();
-  });
-
-  it("keeps the existing kill switch effective while preflight stays read-only", async () => {
-    const { service, values, provider } = preflightSetup();
-    const created = await pending(service);
-    values.PID_AGENT_PAYMENTS_ENABLED = "false";
-    const drySpy = jest.spyOn(provider, "dryQuote");
-
-    await expectPaymentError(
-      service.requestPayment(CALLER, requestInput({ idempotencyKey: "idem-key-0002" })),
-      "feature_disabled",
-      "kill_switch",
-    );
-    const result = await service.preflightUserPayment(PID, created.id);
-    expect(result.readOnly).toBe(true);
-    expect(drySpy).toHaveBeenCalledTimes(1);
-    await expectPaymentError(
-      service.approvePayment(PID, created.id, {
-        expectedVersion: 1,
-        expectedDigest: "0".repeat(64),
-      }),
-      "conflict",
-    );
   });
 });

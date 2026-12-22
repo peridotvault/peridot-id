@@ -972,7 +972,6 @@ describe("SponsoredWithdrawService — agent payment funding binding", () => {
 
   it("refuses live revocation / kill switch / simulated provider before any broadcast", async () => {
     for (const error of [
-      new AgentPaymentGateError("feature_disabled", "kill_switch", "Agent payments are disabled"),
       new AgentPaymentGateError("capability_error", "grant_unavailable", "Payment grant is no longer active or sufficient"),
       new AgentPaymentGateError("capability_error", "simulated_provider", "Simulated payment providers cannot fund real transfers"),
       new AgentPaymentGateError("capability_error", "source_unavailable", "Payment source is no longer active"),
@@ -982,7 +981,7 @@ describe("SponsoredWithdrawService — agent payment funding binding", () => {
       jest.clearAllMocks();
       gate.precheck.mockRejectedValueOnce(error);
       await expect(service.withdraw(IDENTITY_ID, agentDto)).rejects.toThrow(
-        error.code === "feature_disabled" ? ServiceUnavailableException : UnprocessableEntityException,
+        UnprocessableEntityException,
       );
       expect(gate.claim).not.toHaveBeenCalled();
       expect(adapterMock.sponsoredWithdrawSolV4).not.toHaveBeenCalled();

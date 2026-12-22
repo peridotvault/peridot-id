@@ -90,7 +90,7 @@ repository root.
 
 ### Current safety invariants that must not regress
 
-- `PID_AGENT_PAYMENTS_ENABLED` defaults on (explicit `"false"` disables requests/dispatch; reads/reconciliation stay up).
+- Agent payments and preflight are always enabled (no feature-toggle env flag); control flow through live grants, provider selection and dispatch policy.
 - `PID_PAYMENT_PROVIDER=mock` remains the default until live gates pass.
 - Approval returns a bound signing plan, never spending authority.
 - Dispatch claim, live policy recheck and operation admission remain the only
@@ -462,9 +462,8 @@ export interface AgentPaymentPreflightResponse {
 ```
 
 7. No DB write, no event row, no intent version bump, no quote/digest change.
-8. Feature flag: `PID_AGENT_PAYMENT_PREFLIGHT_ENABLED` default `true`; when
-   off, return `feature_disabled` or hide the action in the wallet. Keep the
-   existing kill switch effective.
+8. Preflight is always enabled (no feature-toggle env flag); it remains
+   read-only and subject to live grant/identity/provider checks.
 
 ### 5.6 Wallet review UI
 
@@ -673,9 +672,10 @@ and never enter the dispatch path.
    patterns).
 6. **No overclaiming.** `basis` distinguishes documented vs validated; wording
    rules in §3.3 apply to API, wallet and MCP results.
-7. **Feature flags and kill switch.** Preflight and multi-provider quoting are
-   default-off flags; the existing agent payments kill switch still blocks new
-   requests and dispatch while reads/reconciliation remain available.
+7. **No feature-toggle env flags.** Preflight and agent payments are always
+   enabled; live grants, identity status, provider selection and dispatch policy
+   control flow without env flags. Multi-provider quoting follows its provider
+   capability.
 8. **No credentials in outputs.** Provider credentials, auth headers and raw
    provider bodies never appear in preflight responses, logs, intents or
    receipts.
@@ -691,7 +691,7 @@ and never enter the dispatch path.
 | Feature | Default | Rollback |
 |---|---|---|
 | Phase 1 disclosure | Included with quote/receipt; no separate flag required | Legacy fallback already covers rows without disclosure; revert code leaves stored JSON harmless |
-| Phase 2 preflight | `PID_AGENT_PAYMENT_PREFLIGHT_ENABLED=true` | Disable flag; endpoint returns feature-disabled; no state to undo |
+| Phase 2 preflight | Always enabled (no env flag) | Revert code; endpoint is read-only and leaves no state to undo |
 | Phase 3 multi-provider | `PID_MULTI_PROVIDER_QUOTING=false` | Disable flag; existing single-provider path unchanged; stored intents keep provider routing |
 | Phase 4 EVM swap preflight | Follows existing swap behavior; can be disabled with a small code flag if needed | Remove/disable helper call; swap transaction path returns to current behavior |
 
