@@ -35,9 +35,11 @@ in `dev` — never open a PR unless the owner asks for one.
 
 ### Worktrees and the local dev server
 
-Long-running dev servers live in the parent checkout (`peridot-id`), on branch
-`local`. Worktrees (including this one) edit and commit on their own branch,
-then **always push to `local`** so the parent dev server hot-reloads:
+`local` is a separate integration branch **before `dev`** (local → `dev` → `test`
+→ `main`), not the same as `dev`. Long-running dev servers live in the parent
+checkout (`peridot-id`), on branch `local`. Worktrees (including this one) edit
+and commit on their own branch, then **always push to `local`** so the parent
+dev server hot-reloads:
 
 ```sh
 git add … && git commit -m "…"
@@ -49,7 +51,8 @@ git local-ship          # = git push local HEAD:local
   pushes are rejected — rebase/merge onto `local` first. Never force-push `local`.
 - Worktree-local `.env` files are gitignored and absent on a fresh worktree:
   run commands through `infisical run --env=dev --path=/apps/api -- <cmd>` or copy
-  the parent's `apps/api/.env` into the worktree.
+  the parent's `apps/api/.env` into the worktree. Infisical stays on env `dev`
+  for `local` work too — `local` is a git branch, not an Infisical env.
 
 ## Environment
 
