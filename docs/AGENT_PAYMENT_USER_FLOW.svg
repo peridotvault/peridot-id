@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 840" width="760" height="840" font-family="Manrope, system-ui, -apple-system, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#87ee83"/>
+    </marker>
+    <style>
+      .box { fill: #0d1a13; stroke: #2a4a38; stroke-width: 1.5; }
+      .start { fill: #12241a; stroke: #87ee83; stroke-width: 1.5; }
+      .text { font-size: 16px; fill: #eef6f0; font-weight: 500; }
+      .label { font-size: 13px; fill: #9ab3a4; }
+      .line { stroke: #87ee83; stroke-width: 1.5; fill: none; marker-end: url(#arrow); }
+      .plain { stroke: #2a4a38; stroke-width: 1.5; fill: none; }
+    </style>
+  </defs>
+
+  <rect width="760" height="840" fill="#07110c"/>
+  <text x="40" y="48" font-size="24" font-weight="700" fill="#eef6f0">Flow Pembayaran Agent</text>
+
+  <!-- 1 -->
+  <rect x="60" y="80" width="440" height="60" rx="12" class="start"/>
+  <text x="280" y="116" text-anchor="middle" class="text">AI minta bayar ke kamu</text>
+  <line x1="280" y1="140" x2="280" y2="172" class="line"/>
+
+  <!-- 2 -->
+  <rect x="60" y="176" width="440" height="60" rx="12" class="box"/>
+  <text x="280" y="212" text-anchor="middle" class="text">Kamu cek detail di PeridotID</text>
+  <line x1="280" y1="236" x2="280" y2="268" class="line"/>
+
+  <!-- 3 -->
+  <rect x="60" y="272" width="440" height="60" rx="12" class="box"/>
+  <text x="280" y="308" text-anchor="middle" class="text">Kamu setujui &amp; tanda tangani</text>
+  <line x1="280" y1="332" x2="280" y2="364" class="line"/>
+
+  <!-- 4 -->
+  <rect x="60" y="368" width="440" height="60" rx="12" class="box"/>
+  <text x="280" y="404" text-anchor="middle" class="text">Dana dikirim ke deposit address (NEAR Intents)</text>
+  <line x1="280" y1="428" x2="280" y2="462" class="line"/>
+
+  <!-- Decision -->
+  <polygon points="280,466 420,526 280,586 140,526" class="box"/>
+  <text x="280" y="532" text-anchor="middle" class="text">Berhasil?</text>
+
+  <!-- Yes branch -->
+  <line x1="280" y1="586" x2="280" y2="626" class="line"/>
+  <text x="294" y="614" class="label">Ya</text>
+  <rect x="60" y="630" width="440" height="60" rx="12" class="box"/>
+  <text x="280" y="666" text-anchor="middle" class="text">Dana tiba di penerima</text>
+  <line x1="280" y1="690" x2="280" y2="726" class="line"/>
+
+  <!-- No branch -->
+  <line x1="420" y1="526" x2="504" y2="526" class="line"/>
+  <text x="448" y="514" class="label">Tidak</text>
+  <rect x="508" y="496" width="212" height="60" rx="12" class="box"/>
+  <text x="614" y="532" text-anchor="middle" class="text">Refund ke wallet kamu</text>
+
+  <!-- End -->
+  <rect x="140" y="730" width="280" height="56" rx="12" class="start"/>
+  <text x="280" y="764" text-anchor="middle" class="text">Selesai · receipt</text>
+</svg>
