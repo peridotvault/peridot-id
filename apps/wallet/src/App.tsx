@@ -88,8 +88,10 @@ function snapshotReady(s: InsightSnapshot | null): boolean {
   return s !== null && (s.complete || s.settled === true);
 }
 
-/** Screens whose content comes from the shell's portfolio snapshot. */
-const SNAPSHOT_SCREENS: ReadonlySet<Screen> = new Set(["insight", "asset-classification", "tokens", "send", "swap"]);
+/** Push-flows that need a loaded portfolio before they render (send/swap
+ *  pick tokens from it). Insight and classification open immediately and show
+ *  their own loading skeleton while the background portfolio read settles. */
+const SNAPSHOT_SCREENS: ReadonlySet<Screen> = new Set(["tokens", "send", "swap"]);
 
 /** Tab root a pushed screen belongs to on a cold load or refresh. */
 function baseTabOf(screen: Screen): Screen {
