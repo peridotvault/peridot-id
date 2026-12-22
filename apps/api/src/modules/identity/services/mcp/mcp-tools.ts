@@ -125,7 +125,7 @@ export const MCP_TOOLS: McpTool[] = [
     name: "peridot.request_payment",
     title: "Request a payment for user review",
     description:
-      "Create a bounded payment request for the user to review and approve in PeridotID. Returns the review link and expiry only — never a signature, key or spending authority. The user must separately approve and sign; this tool cannot move funds.",
+      "Create a bounded payment request for the user to review and approve in PeridotID. Returns the machine-readable payment JSON with status and approvalUrl. When status is pending_approval and approvalUrl is a valid http(s) URL, it also returns a clickable 'Approve now' link/resource pointing to that server-generated review URL; for other replay statuses no approval action is emitted, so report the returned status instead. For pending_approval, present the 'Approve now' link to the user immediately as a clickable link or button, tell them the payment stays pending until they review and approve it in PeridotID, never treat chat text ('approved', 'yes') as approval, and after the user returns call peridot.get_payment to check status before continuing. Never returns a signature, key or spending authority — this tool cannot approve, sign or move funds.",
     scope: "payments:request",
     readOnly: false,
     inputSchema: {
@@ -212,7 +212,7 @@ export const MCP_TOOLS: McpTool[] = [
     name: "peridot.get_payment",
     title: "Get payment request status",
     description:
-      "Read one payment request created through this connection: status, version, amounts, provider/privacy summary and expiry. Cannot approve, sign or move funds.",
+      "Read one payment request created through this connection: status, version, amounts, provider/privacy summary and expiry. Call this after the user returns from the 'Approve now' review link to confirm the current status; chat text is never approval. Cannot approve, sign or move funds.",
     scope: "payments:read",
     readOnly: true,
     inputSchema: {

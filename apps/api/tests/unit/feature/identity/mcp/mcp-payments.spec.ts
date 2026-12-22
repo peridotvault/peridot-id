@@ -53,8 +53,12 @@ function setup(overrides: { payments?: Record<string, jest.Mock> } = {}) {
   return { service, payments };
 }
 
+function toolContent(outcome: { body?: any }): any[] {
+  return outcome.body.result.content as any[];
+}
+
 function toolText(outcome: { body?: any }): string {
-  return outcome.body.result.content[0].text as string;
+  return toolContent(outcome)[0].text as string;
 }
 
 function toolError(outcome: { body?: any }): boolean {
@@ -108,6 +112,133 @@ describe("MCP agent payment tools", () => {
     const body = JSON.parse(toolText(out));
     expect(body.approvalUrl).toBe("https://peridot.id/agent/payments/pay-1?env=mainnet");
     expect(JSON.stringify(body)).not.toMatch(/privateKey|signature|access_token/i);
+  });
+
+  it("exposes an explicit clickable Approve now link for request_payment only", async () => {
+    const { service } = setup();
+    const out = await service.handle(
+      rpc("tools/call", { name: "peridot.request_payment", arguments: REQUEST_ARGS }),
+      AUTH,
+    );
+    expect(toolError(out)).toBe(false);
+    const content = toolContent(out);
+    const url = "https://peridot.id/agent/payments/pay-1?env=mainnet";
+    // Backwards-compatible machine-readable JSON stays at content[0].
+    expect(JSON.parse(content[0].text).approvalUrl).toBe(url);
+    const linkText = content.find((c) => c.type === "text" && c.text === `[Approve now](${url})`);
+    expect(linkText).toBeDefined();
+    const resourceLink = content.find((c) => c.type === "resource_link");
+    expect(resourceLink).toMatchObject({
+      type: "resource_link",
+      uri: url,
+      name: "Approve now",
+      title: "Approve now",
+    });
+
+    const status = await service.handle(
+      rpc("tools/call", { name: "peridot.get_payment", arguments: { id: "00000000-0000-4000-8000-000000000000" } }),
+      AUTH,
+    );
+    expect(toolError(status)).toBe(false);
+    expect(toolContent(status)).toHaveLength(1);
+    expect(JSON.stringify(toolContent(status))).not.toContain("Approve now");
+  });
+
+  it("never emits the approval action on errors, denied scopes, invalid args or non-http URLs", async () => {
+    const failed = setup({
+      payments: {
+        requestPayment: jest.fn(async () => {
+          throw new AgentPaymentError("not_found", "Payment rejected");
+        }),
+      },
+    });
+    const errored = await failed.service.handle(
+      rpc("tools/call", { name: "peridot.request_payment", arguments: REQUEST_ARGS }),
+      AUTH,
+    );
+    expect(toolError(errored)).toBe(true);
+    expect(toolContent(errored)).toHaveLength(1);
+    expect(JSON.stringify(toolContent(errored))).not.toMatch(/Approve now|resource_link/);
+
+    const { service } = setup();
+    for (const outcome of [
+      await service.handle(
+        rpc("tools/call", { name: "peridot.request_payment", arguments: REQUEST_ARGS }),
+        { ...AUTH, scopes: ["payments:read"] },
+      ),
+      await service.handle(
+        rpc("tools/call", { name: "peridot.request_payment", arguments: { ...REQUEST_ARGS, amount: "1.5" } }),
+        AUTH,
+      ),
+    ]) {
+      expect(toolError(outcome)).toBe(true);
+      expect(toolContent(outcome)).toHaveLength(1);
+      expect(JSON.stringify(toolContent(outcome))).not.toMatch(/Approve now|resource_link/);
+    }
+
+    const settled = setup({
+      payments: {
+        requestPayment: jest.fn(async () => ({
+          id: "pay-1",
+          status: "approved",
+          version: 3,
+          expiresAt: "2026-12-20T12:10:00.000Z",
+          approvalUrl: "https://peridot.id/agent/payments/pay-1?env=mainnet",
+          provider: "mock",
+          providerVersion: "1.0.0",
+          privacyMode: "basic",
+        })),
+      },
+    });
+    const settledOutcome = await settled.service.handle(
+      rpc("tools/call", { name: "peridot.request_payment", arguments: REQUEST_ARGS }),
+      AUTH,
+    );
+    expect(toolError(settledOutcome)).toBe(false);
+    expect(toolContent(settledOutcome)).toHaveLength(1);
+    expect(JSON.stringify(toolContent(settledOutcome))).not.toMatch(/Approve now|resource_link/);
+
+    for (const badUrl of ["javascript:alert(1)", "http://", "not-a-url"]) {
+      const bad = setup({
+        payments: {
+          requestPayment: jest.fn(async () => ({
+            id: "pay-1",
+            status: "pending_approval",
+            version: 2,
+            expiresAt: "2026-12-20T12:10:00.000Z",
+            approvalUrl: badUrl,
+            provider: "mock",
+            providerVersion: "1.0.0",
+            privacyMode: "basic",
+          })),
+        },
+      });
+      const outcome = await bad.service.handle(
+        rpc("tools/call", { name: "peridot.request_payment", arguments: REQUEST_ARGS }),
+        AUTH,
+      );
+      expect(toolError(outcome)).toBe(false);
+      expect(toolContent(outcome)).toHaveLength(1);
+      expect(JSON.stringify(toolContent(outcome))).not.toMatch(/Approve now|resource_link/);
+    }
+  });
+
+  it("instructs ChatGPT to present Approve now and never treat chat text as approval", async () => {
+    const { service } = setup();
+    const init = await service.handle(rpc("initialize", { protocolVersion: "2025-06-18" }), AUTH);
+    const instructions = (init.body as any).result.instructions as string;
+    expect(instructions).toContain("Approve now");
+    expect(instructions).toMatch(/never treat chat text/i);
+    expect(instructions).toContain("peridot.get_payment");
+    expect(instructions).toMatch(/never.*approve, sign or move funds/i);
+
+    const requestTool = MCP_TOOLS.find((t) => t.name === "peridot.request_payment")!;
+    expect(requestTool.description).toContain("Approve now");
+    expect(requestTool.description).toMatch(/clickable/i);
+    expect(requestTool.description).toContain("peridot.get_payment");
+    expect(requestTool.description).toMatch(/never treat chat text/i);
+    expect(requestTool.readOnly).toBe(false);
+    expect(requestTool.scope).toBe("payments:request");
   });
 
   it("requires the matching scope per tool (narrower rights enforced)", async () => {

@@ -71,10 +71,23 @@ payments flag (default off; the bundled provider is a mock).
 | `peridot.set_risk_profile` | `risk:write` | no — writes the risk profile only; swaps still require wallet approval |
 | `peridot.get_rebalance_preferences` | `wallet:read` | yes — saved target token symbols per class (plus risk level) |
 | `peridot.set_rebalance_preferences` | `rebalance:write` | no — writes preferences only; swaps still require wallet approval |
-| `peridot.request_payment` | `payments:request` | no — creates (or replays by idempotency key) a payment for wallet review; returns the bound review link, never spending authority |
-| `peridot.get_payment` | `payments:read` | yes — status/terms of a payment created by this connection |
+| `peridot.request_payment` | `payments:request` | no — creates (or replays by idempotency key) a payment for wallet review; returns the bound review link (`approvalUrl`) plus a clickable “Approve now” link, never spending authority |
+| `peridot.get_payment` | `payments:read` | yes — status/terms of a payment created by this connection; call it after the user returns from review |
 | `peridot.list_payments` | `payments:read` | yes — bounded cursor page (1–50) of this connection's payments |
 | `peridot.get_payment_receipt` | `payments:read` | yes — corroborated receipt only for completed/refunded payments |
+
+### ChatGPT approve-now flow
+
+When `peridot.request_payment` returns `pending_approval` with a valid
+http(s) `approvalUrl`, its MCP result keeps the machine-readable payment JSON
+as the first text item and also includes an explicit clickable **Approve now**
+action — a text link plus an MCP
+`resource_link` — pointing at the server-generated `approvalUrl` (http/https
+only). ChatGPT shows that link/button immediately and tells you the payment
+stays pending until you review and approve it in PeridotID. Chat text such as
+“approved” or “yes” is never approval; after you return, ChatGPT calls
+`peridot.get_payment` to check the real status before continuing. Errors,
+non-pending replay statuses and other tools never carry the approval action.
 
 Rebalance recommendations are planning information, not financial advice. The
 assistant never sees balances through this tool and cannot execute a swap;
