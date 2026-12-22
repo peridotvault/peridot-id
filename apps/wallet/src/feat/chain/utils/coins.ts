@@ -80,6 +80,27 @@ export interface InsightSnapshot {
   settled?: boolean;
   /** Home is fetching right now (a cached snapshot paints, then refreshes). */
   loading?: boolean;
+  /** Last read error (RPC/fiat), kept apart from a genuinely empty portfolio. */
+  error?: string | null;
+}
+
+export type PortfolioStatus = "loading" | "error" | "empty" | "ready";
+
+/**
+ * What a snapshot-fed screen may show: a zero total is not automatically
+ * "empty" — an unfinished, failed or unpriced read must never ask the user to
+ * fund a portfolio they already have.
+ */
+export function portfolioStatus(s: InsightSnapshot | null): PortfolioStatus {
+  if (!s) return "loading";
+  if (s.total > 0) return "ready";
+  if (s.error) return "error";
+  if (!s.complete && !s.settled) return "loading";
+  if (s.loading) return "loading";
+  if (!s.complete) return "error";
+  // Holdings exist but priced to zero: prices are missing, not the portfolio.
+  if (s.coins.length > 0) return "error";
+  return "empty";
 }
 
 export function fmtBalance(units: string, decimals: number): string {

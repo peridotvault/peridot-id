@@ -20,7 +20,7 @@ import { Chart, FORECAST_COLOR } from "../../shared/components/ui/Sparkline";
 import { buildHistorySeries, getPriceHistoryDays, type HistoryLeg, type HistoryPoint } from "../../shared/data/market";
 import { formatAmountInput, parseAmountInput } from "../../shared/data/numberInput";
 import { readPref, writePref } from "../../shared/data/db";
-import { contractOf, historyAsset, SOL_COIN_KEY, type Coin, type InsightSnapshot } from "../../feat/chain/utils/coins";
+import { contractOf, historyAsset, portfolioStatus, SOL_COIN_KEY, type Coin, type InsightSnapshot } from "../../feat/chain/utils/coins";
 import { useClassificationCatalog } from "../../feat/chain/hooks/useClassificationCatalog";
 import { CoinIcon } from "../../feat/chain/components/CoinHoldings";
 import { BuyDrawer } from "../../feat/chain/components/BuyDrawer";
@@ -369,14 +369,17 @@ function HorizonTabs({ value, onChange }: { value: Horizon; onChange: (h: Horizo
 
 export function Insight({
   snapshot,
+  onRetry,
   onGoHome,
   onOpenClassification,
   onSwap,
   onOpenAiAssistants,
 }: {
-  /** Home's last portfolio (fresh, or restored from the device cache). */
+  /** Shell-owned portfolio snapshot (loads on its own, no Home visit needed). */
   snapshot: InsightSnapshot | null;
-  /** Empty state: the portfolio needs Home to load it first. */
+  /** Re-run the portfolio read after a failed/partial load. */
+  onRetry: () => void;
+  /** Empty state: nothing to analyse yet. */
   onGoHome: () => void;
   onOpenClassification: () => void;
   /** Rebalance: open the Swap screen (no preselected pair). */
@@ -925,12 +928,12 @@ export function Insight({
     annualReturn: growthRate,
   });
 
-  // Nothing to show yet: no snapshot at all (first visit on this device before
-  // Home ever loaded), or Home's first paint still loading with a zero total.
-  // Skeleton blocks hold the layout instead of a sentence that looks like an
-  // answer; Home publishes on first paint and the finished read is cached, so
-  // later visits paint real numbers.
-  if (snapshot === null || (!snapshot.complete && !snapshot.settled && total <= 0)) {
+  // The shell loads the portfolio itself, so a zero total is only "empty"
+  // once the read actually succeeded. Unfinished reads keep the skeleton;
+  // failed/partial or unpriced reads offer a retry instead of telling a
+  // funded user to go fund an account.
+  const status = portfolioStatus(snapshot);
+  if (status === "loading") {
     return (
       <SkeletonStatus label="Loading your portfolio" className="flex flex-1 flex-col">
         <InsightHead icon={ProfileIcon} label={activeProfile.label} level={level} />
@@ -952,14 +955,30 @@ export function Insight({
     );
   }
 
-  if (total <= 0) {
+  if (status === "error") {
+    return (
+      <div className="flex flex-1 flex-col">
+        <InsightHead icon={ProfileIcon} label={activeProfile.label} level={level} />
+        <Section>
+          <SectionHead className="flex flex-col items-start gap-4">
+            <p role="alert" className="text-sm leading-5 text-muted-foreground">
+              Couldn&apos;t load your portfolio. Check your connection and try again.
+            </p>
+            <UIButton title="Try again" variant="outline" onPress={onRetry} />
+          </SectionHead>
+        </Section>
+      </div>
+    );
+  }
+
+  if (status === "empty") {
     return (
       <div className="flex flex-1 flex-col">
         <InsightHead icon={ProfileIcon} label={activeProfile.label} level={level} />
         <Section>
           <SectionHead className="flex flex-col items-start gap-4">
             <p className="text-sm leading-5 text-muted-foreground">
-              Nothing to analyse yet — fund the smart account or add a source on Home, then come back.
+              Nothing to analyse yet — fund your smart account or connect a wallet to get started.
             </p>
             <UIButton title="Go to Home" variant="outline" onPress={onGoHome} />
           </SectionHead>

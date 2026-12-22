@@ -6,7 +6,7 @@ import { API_BASE_URL, BOOT_NETWORK_MODE } from "./shared/app/config";
 import { clearAgentPaymentLink, resolveAgentPaymentLink } from "./shared/app/agentPaymentResume";
 import { consentOwnsAddressBar, consentResumeStep, resolveConsentLink } from "./shared/app/consentResume";
 import { historyStore } from "./shared/data/historyStore";
-import { forgetApiCache, peekCached, writeCached } from "./shared/data/apiCache";
+import { forgetApiCache } from "./shared/data/apiCache";
 import { AppContext } from "./shared/app/AppContext";
 import { refreshSession } from "./shared/app/sessionRefresh";
 import { readEmbedParams, createEmbedClient } from "./feat/embed/utils/embedClient";
@@ -30,6 +30,7 @@ import { useThreeColumn } from "./shared/hooks/useThreeColumn";
 import { useWideLayout } from "./shared/hooks/useWideLayout";
 import type { FiatItem, FiatLedgerItem } from "./shared/data/fiat";
 import { coinSlug, type Coin, type InsightSnapshot } from "./feat/chain/utils/coins";
+import { usePortfolioData } from "./feat/chain/hooks/usePortfolioData";
 import { pages } from "./pages/route";
 import {
   agentPaymentPath,
@@ -81,14 +82,13 @@ const {
   embed: EmbedConnect,
 } = pages;
 
-/** A snapshot is ready only after Home's load has settled. Partial publishes
- *  (seeded holdings / zero total while fetching) must NOT switch the deep link
- *  away: unmounting Home would cancel the in-flight load it is waiting for. */
+/** A snapshot is ready only after the shell's portfolio load has settled.
+ *  Deep links to snapshot-fed screens wait for it instead of opening empty. */
 function snapshotReady(s: InsightSnapshot | null): boolean {
   return s !== null && (s.complete || s.settled === true);
 }
 
-/** Screens whose content comes from Home's published portfolio snapshot. */
+/** Screens whose content comes from the shell's portfolio snapshot. */
 const SNAPSHOT_SCREENS: ReadonlySet<Screen> = new Set(["insight", "asset-classification", "tokens", "send", "swap"]);
 
 /** Tab root a pushed screen belongs to on a cold load or refresh. */
@@ -167,6 +167,10 @@ export default function App() {
     paused: !!embedParams && !embed.bearer,
     expectedPid: popupRequest?.expectedPid ?? null,
   });
+  // Portfolio lives above the tabs so every snapshot-fed screen (/insight,
+  // /send, /swap, /tokens, classification) loads on its own — opening a deep
+  // link never depends on Home having been visited first.
+  const portfolio = usePortfolioData(peridot, screen === "home", session.authed);
   const gate = useStartupGate();
   const offline = useOffline();
   useEffect(() => {
@@ -216,22 +220,6 @@ export default function App() {
   const [pendingCoinScreen, setPendingCoinScreen] = useState<"coin-detail" | "coin-history">(
     initialCoinRoute?.screen ?? "coin-detail",
   );
-  // Home publishes the loaded portfolio for Insight (same values, no re-read).
-  // The last one survives reloads in the device cache, so Insight paints it
-  // instead of an empty screen while Home is not mounted.
-  const [insightSnapshot, setInsightSnapshot] = useState<InsightSnapshot | null>(() => {
-    const cached = peekCached<InsightSnapshot>("insight.snapshot");
-    return cached && snapshotReady(cached) && cached.total > 0 ? cached : null;
-  });
-  const publishSnapshot = useCallback((snapshot: InsightSnapshot) => {
-    // Never regress a ready snapshot back to a loading/partial Home publish:
-    // pages already opened from it would be stranded on a loader Home no
-    // longer feeds after it unmounts.
-    setInsightSnapshot((prev) => (prev && snapshotReady(prev) && !snapshotReady(snapshot) ? prev : snapshot));
-    // A half-loaded read (zero total while Home is still fetching) must not
-    // become the cached answer for the next visit.
-    if (snapshotReady(snapshot) && snapshot.total > 0) writeCached("insight.snapshot", snapshot);
-  }, []);
   const deepApplied = useRef(false);
   useEffect(() => {
     if (deepApplied.current || !session.authed) return;
@@ -276,9 +264,9 @@ export default function App() {
       if (deepLink === screen) deepApplied.current = true;
       return;
     }
-    // Screens fed by Home's snapshot wait for it instead of opening empty or
-    // replacing the tab with a loader that can never finish on a cold device.
-    if (SNAPSHOT_SCREENS.has(deepLink) && !snapshotReady(insightSnapshot)) return;
+    // Screens fed by the portfolio snapshot wait for its first settled read
+    // instead of opening empty or replacing the tab with a loader on a cold device.
+    if (SNAPSHOT_SCREENS.has(deepLink) && !snapshotReady(portfolio.snapshot)) return;
     deepApplied.current = true;
     if (isTopLevelScreen(deepLink)) {
       setScreen(deepLink);
@@ -288,7 +276,7 @@ export default function App() {
     // or refresh opens that overlay on the tab it belongs to.
     setScreen(baseTabOf(deepLink));
     setStack([deepLink]);
-  }, [agentRoute, consentRequestId, deepLink, insightSnapshot, session.authed, screen]);
+  }, [agentRoute, consentRequestId, deepLink, portfolio.snapshot, session.authed, screen]);
   useEffect(() => {
     if (!urlOwned || session.bootstrapping) return;
     if (!session.authed) {
@@ -351,11 +339,11 @@ export default function App() {
   // opens it from cached/partial Home data, then Home finishes loading and
   // replaces the coin with its image, market and price (same for History).
   useEffect(() => {
-    if (!coin || !insightSnapshot) return;
+    if (!coin || !portfolio.snapshot) return;
     const slug = coinSlug(coin.key);
-    const fresh = insightSnapshot.coins.find((c) => coinSlug(c.key) === slug);
+    const fresh = portfolio.snapshot.coins.find((c) => coinSlug(c.key) === slug);
     if (fresh && fresh !== coin) setCoin(fresh);
-  }, [coin, insightSnapshot]);
+  }, [coin, portfolio.snapshot]);
 
   // Overlay stack: pushes render as opaque overlays over the sm content box
   // instead of replacing the tab root beneath (chrome stays visible). pop()
@@ -502,7 +490,7 @@ export default function App() {
     const top = stack[stack.length - 1];
     switch (top) {
       case "send":
-        return <Send onDone={pop} snapshot={insightSnapshot} />;
+        return <Send onDone={pop} snapshot={portfolio.snapshot} />;
       case "stocks":
         return <Stocks onDone={pop} onOpenCoin={openCoin} />;
       case "etfs":
@@ -515,16 +503,16 @@ export default function App() {
         return (
           <Swap
             onDone={() => { setSwapIntent(null); pop(); }}
-            snapshot={insightSnapshot}
+            snapshot={portfolio.snapshot}
             initialSellMint={swapIntent?.sellMint}
             initialBuyMint={swapIntent?.buyMint}
             initialAmount={swapIntent?.amount}
           />
         );
       case "asset-classification":
-        return <AssetClassification onDone={pop} snapshot={insightSnapshot} />;
+        return <AssetClassification onDone={pop} snapshot={portfolio.snapshot} />;
       case "tokens":
-        return <AllTokens onDone={pop} snapshot={insightSnapshot} onOpenCoin={openCoin} />;
+        return <AllTokens onDone={pop} snapshot={portfolio.snapshot} onOpenCoin={openCoin} />;
       case "topup":
         return <Topup onDone={pop} />;
       case "passkey":
@@ -583,7 +571,7 @@ export default function App() {
             goSend={() => push("send")}
             goReceive={() => push("receive")}
             goHistory={() => push("coin-history")}
-            heldCoins={insightSnapshot?.coins ?? []}
+            heldCoins={portfolio.snapshot?.coins ?? []}
           />
         ) : (
           <NullOverlayFallback label="Coin detail" onClose={pop} />
@@ -638,7 +626,10 @@ export default function App() {
     setEpoch((n) => n + 1);
     forgetApiCache();
     session.reloadSession();
-  }, [session]);
+    // The portfolio now lives above the tabs; remounting Home no longer
+    // re-reads it, so force a fresh read for the new identity.
+    void portfolio.load();
+  }, [portfolio.load, session]);
 
   // Embedded and not yet authenticated: ask the parent to run the login popup.
   if (embedParams && !embed.bearer) {
@@ -742,13 +733,12 @@ export default function App() {
                   <div key={tab} style={{ display: screen === tab ? undefined : "none" }} className="flex flex-col">
                     {tab === "home" && (
                       <Home
-                        active={screen === "home"}
+                        data={portfolio}
                         goSend={() => push("send")}
                         goReceive={() => push("receive")}
                         goSwap={() => openSwap()}
                         goInsight={() => goTab("insight")}
                         goTokens={() => push("tokens")}
-                        onSnapshot={publishSnapshot}
                         goPasskeys={openPasskey}
                         goAddProvider={() => push("connected")}
                         onOpenCoin={openCoin}
@@ -769,7 +759,8 @@ export default function App() {
                     {tab === "explore" && <Explore onOpenCoin={openCoin} onOpenStocks={() => push("stocks")} onOpenEtfs={() => push("etfs")} />}
                     {tab === "insight" && (
                       <Insight
-                        snapshot={insightSnapshot}
+                        snapshot={portfolio.snapshot}
+                        onRetry={() => void portfolio.load()}
                         onGoHome={() => goTab("home")}
                         onOpenClassification={() => push("asset-classification")}
                         onSwap={openSwap}
