@@ -104,6 +104,10 @@ const TAB_ROOT_LIST: readonly TabKey[] = ["home", "money", "explore", "insight",
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>("login");
+  // False until the first post-auth route is applied from the URL: the shell
+  // stays on the loader so a reload on /money, /insight or an overlay never
+  // paints Home first and opens the real page directly.
+  const [routeSettled, setRouteSettled] = useState(false);
   // Tab roots mount once on first visit and then stay mounted (hidden when
   // inactive), so switching tabs back never replays their loading screens.
   const [visitedTabs, setVisitedTabs] = useState<ReadonlySet<Screen>>(() => new Set());
@@ -176,9 +180,9 @@ export default function App() {
   const gate = useStartupGate();
   const offline = useOffline();
   useEffect(() => {
-    if (!isTabRootScreen(screen)) return;
+    if (!routeSettled || !isTabRootScreen(screen)) return;
     setVisitedTabs((prev) => (prev.has(screen) ? prev : new Set(prev).add(screen)));
-  }, [screen]);
+  }, [routeSettled, screen]);
   useEffect(() => {
     if (!session.authed) setVisitedTabs(new Set());
   }, [session.authed]);
@@ -224,7 +228,11 @@ export default function App() {
   );
   const deepApplied = useRef(false);
   useEffect(() => {
-    if (deepApplied.current || !session.authed) return;
+    if (!session.authed) return;
+    if (deepApplied.current) { setRouteSettled(true); return; }
+    // Post-auth routing (bootstrap/routeAfterAuth) sets the landing screen
+    // asynchronously; stay on the loader instead of flashing Home.
+    if (screen === "login") return;
     if (consentRequestId) {
       const step = consentResumeStep({
         consentRequestId,
@@ -242,13 +250,13 @@ export default function App() {
         setStack([]);
         setScreen("consent");
       }
+      setRouteSettled(true);
       return;
     }
     if (agentRoute) {
-      // Wait for post-auth routing to land on Home (it runs async after authed);
-      // burning the guard earlier would drop the payment link.
       if (screen !== "home") {
         if (screen === agentRoute.screen) deepApplied.current = true;
+        setRouteSettled(true);
         return;
       }
       deepApplied.current = true;
@@ -256,28 +264,33 @@ export default function App() {
       setScreen("home");
       setStack([agentRoute.screen]);
       clearAgentPaymentLink();
+      setRouteSettled(true);
       return;
     }
-    if (!deepLink) return;
-    // Wait for post-auth routing to land on Home (it runs async after authed);
-    // burning the guard on the login screen would drop every deep link.
+    if (!deepLink) {
+      setRouteSettled(true);
+      return;
+    }
     if (screen !== "home") {
       // Already on the landing screen the link asks for (e.g. /setup): done.
       if (deepLink === screen) deepApplied.current = true;
+      setRouteSettled(true);
       return;
     }
     // Screens fed by the portfolio snapshot wait for its first settled read
-    // instead of opening empty or replacing the tab with a loader on a cold device.
+    // on the loader (never on Home).
     if (SNAPSHOT_SCREENS.has(deepLink) && !snapshotReady(portfolio.snapshot)) return;
     deepApplied.current = true;
     if (isTopLevelScreen(deepLink)) {
       setScreen(deepLink);
+      setRouteSettled(true);
       return;
     }
     // Pushed screens live in the overlay stack over their tab root: a cold load
     // or refresh opens that overlay on the tab it belongs to.
     setScreen(baseTabOf(deepLink));
     setStack([deepLink]);
+    setRouteSettled(true);
   }, [agentRoute, consentRequestId, deepLink, portfolio.snapshot, session.authed, screen]);
   useEffect(() => {
     if (!urlOwned || session.bootstrapping) return;
@@ -294,7 +307,8 @@ export default function App() {
       }
       return;
     }
-  }, [session.authed, session.bootstrapping, urlOwned]);
+    if (!routeSettled) return;
+  }, [routeSettled, session.authed, session.bootstrapping, urlOwned]);
   useEffect(() => {
     if (!urlOwned) return;
     const onPop = () => {
@@ -431,7 +445,7 @@ export default function App() {
     if (window.location.pathname === path) return;
     if (ownEntry) window.history.pushState({ screen }, "", path);
     else window.history.replaceState({ screen }, "", path);
-  }, [agentPaymentId, agentRoute, coin, consentRequestId, pendingCoinScreen, pendingCoinSlug, screen, session.authed, session.bootstrapping, stack, urlOwned]);
+  }, [agentPaymentId, agentRoute, coin, consentRequestId, pendingCoinScreen, pendingCoinSlug, routeSettled, screen, session.authed, session.bootstrapping, stack, urlOwned]);
 
   // Persistent shell chrome (top bar + tab bar/sidebar) mounts on tab roots
   // only — pushes render chromeless, as before.
@@ -642,6 +656,11 @@ export default function App() {
   // fallbacks) while fonts download and the session check runs in parallel.
   // fontError skips the font wait; gateForced opens after 8s no matter what.
   if ((session.bootstrapping || (!gate.fontsLoaded && !gate.fontError)) && !gate.gateForced) {
+    return <LoadingScreen />;
+  }
+  // Logged in but the URL route is still resolving: keep the loader, never
+  // mount Home as a placeholder before the requested screen/overlay appears.
+  if (session.authed && !routeSettled) {
     return <LoadingScreen />;
   }
 
