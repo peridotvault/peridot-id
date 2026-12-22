@@ -140,9 +140,9 @@ Removing a client from `MCP_OAUTH_CLIENTS` (or setting `MCP_OAUTH_CLIENTS=[]`)
 is a live kill switch for that client: its existing access tokens are rejected
 at the next request and its refresh tokens are rejected and the grant revoked.
 Clients still present in the allowlist keep working. Unsetting the variable
-returns to the built-in default clients — that is not a disable operation. The
-payment feature flag is not a general MCP kill switch; use grant revocation or
-client removal.
+returns to the built-in default clients — that is not a disable operation.
+Agent payments have no feature-toggle env flag; use grant revocation or client
+removal to stop new payment requests/dispatch.
 
 ## Operator configuration
 

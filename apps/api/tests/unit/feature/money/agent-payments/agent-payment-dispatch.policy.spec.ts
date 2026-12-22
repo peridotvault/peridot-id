@@ -80,7 +80,6 @@ function basePolicy(overrides: Record<string, any> = {}): DispatchPolicyInput {
       chain: { namespace: "eip155", reference: "56", isActive: true },
     },
     now: NOW,
-    killSwitchEnabled: true,
     mockExecutionEnabled: false,
     providerSimulated: false,
     providerCaps: {
@@ -100,11 +99,7 @@ describe("agent-payment shared pre-dispatch policy", () => {
     expect(result.plan?.digest).toBe(DIGEST);
   });
 
-  it("enforces kill switch, active identity, live grant scope/source selection and owned active source", () => {
-    expect(evaluateAgentPaymentDispatch(basePolicy({ killSwitchEnabled: false })).error).toMatchObject({
-      code: "feature_disabled",
-      reason: "kill_switch",
-    });
+  it("enforces active identity, live grant scope/source selection and owned active source", () => {
     expect(evaluateAgentPaymentDispatch(basePolicy({ identityStatus: "inactive" })).error).toMatchObject({
       code: "capability_error",
       reason: "identity_inactive",
@@ -274,7 +269,6 @@ describe("AgentPaymentDispatchGate wrapper", () => {
       }),
     };
     const values: Record<string, string> = {
-      PID_AGENT_PAYMENTS_ENABLED: "true",
       PID_AGENT_PAYMENTS_MOCK_EXECUTION: mockExecution,
     };
     const config = { get: jest.fn((key: string, def?: string) => values[key] ?? def) };
@@ -308,8 +302,7 @@ describe("AgentPaymentDispatchGate wrapper", () => {
         pid: "ifal@pid",
         expectedVersion: 3,
         expectedDigest: DIGEST,
-        killSwitchEnabled: true,
-        mockExecutionEnabled: false,
+            mockExecutionEnabled: false,
         providerSimulated: false,
       }),
     );

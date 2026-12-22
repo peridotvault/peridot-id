@@ -135,11 +135,7 @@ services:
       DOKU_SYSTEM_POINT_ACCOUNT_NO: ${DOKU_SYSTEM_POINT_ACCOUNT_NO}
       DOKU_TREASURY_POINT_ACCOUNT_NO: ${DOKU_TREASURY_POINT_ACCOUNT_NO}
       PID_REDEMPTION_ENABLED: ${PID_REDEMPTION_ENABLED:-false}
-      # Agent Payments kill switch: "false" blocks new requests + dispatch
-      # while reads/reconciliation keep working. Default ON.
-      PID_AGENT_PAYMENTS_ENABLED: ${PID_AGENT_PAYMENTS_ENABLED:-true}
       PID_AGENT_PAYMENTS_MOCK_EXECUTION: ${PID_AGENT_PAYMENTS_MOCK_EXECUTION:-true}
-      PID_AGENT_PAYMENT_PREFLIGHT_ENABLED: ${PID_AGENT_PAYMENT_PREFLIGHT_ENABLED:-true}
       # Payment provider adapter: mock (default) | near_intents. NEAR stays
       # off unless selected with credentials + Phase 0 live-gate sign-off.
       PID_PAYMENT_PROVIDER: ${PID_PAYMENT_PROVIDER:-mock}

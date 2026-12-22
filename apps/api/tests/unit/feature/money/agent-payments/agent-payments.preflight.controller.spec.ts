@@ -158,17 +158,12 @@ describe("POST /v1/agent/payments/:id/preflight (read-only)", () => {
     expect(preflight).toHaveBeenLastCalledWith("other@pid", PAYMENT_ID);
   });
 
-  it("returns non-disclosing 404 not-found and feature_disabled 503 structured errors", async () => {
+  it("returns a non-disclosing 404 not-found structured error", async () => {
     const t = await token("ifal@pid");
     preflight.mockRejectedValueOnce(new AgentPaymentError("not_found", "Payment not found"));
     const notFound = await post(t).expect(404);
     expect(notFound.body).toMatchObject({ code: "not_found", message: "Payment not found" });
 
-    preflight.mockRejectedValueOnce(
-      new AgentPaymentError("feature_disabled", "Payment preflight is disabled", "preflight_disabled"),
-    );
-    const disabled = await post(t).expect(503);
-    expect(disabled.body).toMatchObject({ code: "feature_disabled", reason: "preflight_disabled" });
   });
 
   it("validates the payment id as UUID", async () => {

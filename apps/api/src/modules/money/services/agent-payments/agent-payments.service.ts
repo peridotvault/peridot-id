@@ -53,8 +53,6 @@ import {
   AGENT_PAYMENT_LIST_DEFAULT,
   AGENT_PAYMENT_LIST_MAX,
   AGENT_PAYMENT_MAX_OPEN_PER_CLIENT,
-  AGENT_PAYMENT_PREFLIGHT_ENABLED_KEY,
-  AGENT_PAYMENTS_ENABLED_KEY,
   APPROVAL_DIGEST_RE,
   CHAIN_TX_HASH_RE,
   RequestValidationError,
@@ -234,7 +232,6 @@ export class AgentPaymentsService implements AgentPaymentsPort {
     caller: AgentPaymentCaller,
     input: AgentPaymentRequestInput,
   ): Promise<AgentPaymentRequestResult> {
-    this.assertEnabled();
     let terms: NormalizedRequest;
     try {
       terms = normalizeRequest(input);
@@ -942,9 +939,6 @@ export class AgentPaymentsService implements AgentPaymentsPort {
    * deposit or calls notifyDeposit. Advisory only: not an approval or dispatch.
    */
   async preflightUserPayment(pid: string, id: string): Promise<AgentPaymentPreflightResponse> {
-    if (!this.preflightEnabled()) {
-      throw new AgentPaymentError("feature_disabled", "Payment preflight is disabled", "preflight_disabled");
-    }
     const intent = await this.repo.findUserIntent(pid, id);
     if (!intent) throw this.notFound();
     const now = new Date();
@@ -2213,22 +2207,8 @@ export class AgentPaymentsService implements AgentPaymentsPort {
 
   // ---- internals: misc ---------------------------------------------------
 
-  private enabled(): boolean {
-    return this.config.get<string>(AGENT_PAYMENTS_ENABLED_KEY, "true") === "true";
-  }
-
   private mockExecutionEnabled(): boolean {
     return this.config.get<string>(AGENT_PAYMENTS_MOCK_EXECUTION_KEY, "true") === "true";
-  }
-
-  private preflightEnabled(): boolean {
-    return this.config.get<string>(AGENT_PAYMENT_PREFLIGHT_ENABLED_KEY, "true") === "true";
-  }
-
-  private assertEnabled(): void {
-    if (!this.enabled()) {
-      throw new AgentPaymentError("feature_disabled", "Agent payments are disabled", "kill_switch");
-    }
   }
 
   private environment(): string {

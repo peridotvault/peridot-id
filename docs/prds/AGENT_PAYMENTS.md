@@ -348,9 +348,10 @@ report the blocker rather than weaken user approval or confidentiality claims.
 9. Reuse wallet UI primitives (`BottomSheet`, ui-sdk controls, existing amount and
    fee formatting), accessible approve/reject actions and visible network warnings.
    The first-party wallet uses inline signing, never its hosted login/popup path.
-10. Add a feature/provider kill switch for new requests and dispatch while allowing
-    reads and reconciliation. Existing money/market providers and features remain
-    untouched. No production deployment or funding is authorized by this PRD.
+10. Provider selection and live grant revocation stop new requests and dispatch
+    while reads and reconciliation stay available; do not gate the built feature
+    behind a feature-toggle env flag. Existing money/market providers and features
+    remain untouched. No production deployment or funding is authorized by this PRD.
 
 ## 9. Implementation phases and validation
 
