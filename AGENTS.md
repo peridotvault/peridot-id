@@ -33,6 +33,24 @@ locally, push `dev`, fast-forward `test` from `dev`, then promote `test` to
 `main` (`git push origin test:main`). Feature branches are short-lived and land
 in `dev` — never open a PR unless the owner asks for one.
 
+### Worktrees and the local dev server
+
+Long-running dev servers live in the parent checkout (`peridot-id`), on branch
+`local`. Worktrees (including this one) edit and commit on their own branch,
+then **always push to `local`** so the parent dev server hot-reloads:
+
+```sh
+git add … && git commit -m "…"
+git local-ship          # = git push local HEAD:local
+```
+
+- Remote `local` points at the parent checkout; `receive.denyCurrentBranch=updateInstead`
+  updates its working tree in place. The parent must be clean; non-fast-forward
+  pushes are rejected — rebase/merge onto `local` first. Never force-push `local`.
+- Worktree-local `.env` files are gitignored and absent on a fresh worktree:
+  run commands through `infisical run --env=dev --path=/apps/api -- <cmd>` or copy
+  the parent's `apps/api/.env` into the worktree.
+
 ## Environment
 
 - **Secrets (Infisical Cloud, project `peridot-id-uf-w9`):** envs `dev` / `test` /
