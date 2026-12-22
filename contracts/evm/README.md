@@ -47,9 +47,12 @@ frozen. Nothing in V4 ports to Solana.
   funds with rules; beneficiary accepts before the deadline; rules lock the refund window
   (`refundBeforeExpiry`, mutually exclusive with beneficiary `claimBeforeExpiry`) and the
   expiry outcome (`RefundDepositor` or `PayBeneficiary`). Depositor can always `release`
-  to the beneficiary; `refund` is open while unaccepted, then only per rules. No owner/admin
-  path, fee-on-transfer tokens rejected at funding, effects-before-interactions + reentrancy
-  lock around token/native transfers. Tests: `test/escrow/PeridotEscrow.t.sol` (16).
+  to the beneficiary; `refund` is open while unaccepted, then only per rules. Beneficiary
+  payouts (`release`/`claim`) charge the immutable 1% protocol fee (`FEE_BPS = 100`,
+  floor, no minimum) in the escrow asset to the constructor-set `feeRecipient`; refunds
+  are fee-free. No owner/admin path, fee-on-transfer tokens rejected at funding,
+  effects-before-interactions + reentrancy lock around token/native transfers.
+  Tests: `test/escrow/PeridotEscrow.t.sol` (21).
 - `lib/openzeppelin-contracts/` — vendored sources used (MIT): `proxy/Clones.sol`
   for deterministic proxies, `utils/cryptography/P256.sol` for signature
   verification (RIP-7212 precompile where present, pure Solidity fallback —

@@ -52,10 +52,11 @@ contract PeridotEscrow {
         ExpiryOutcome expiryOutcome
     );
     event EscrowAccepted(uint256 indexed id, address indexed beneficiary);
-    event EscrowReleased(uint256 indexed id, address indexed beneficiary, uint256 amount);
-    event EscrowClaimed(uint256 indexed id, address indexed beneficiary, uint256 amount);
+    event EscrowReleased(uint256 indexed id, address indexed beneficiary, uint256 amount, uint256 fee);
+    event EscrowClaimed(uint256 indexed id, address indexed beneficiary, uint256 amount, uint256 fee);
     event EscrowRefunded(uint256 indexed id, address indexed depositor, uint256 amount);
 
+    error InvalidFeeRecipient();
     error InvalidBeneficiary();
     error InvalidAmount();
     error InvalidDeadline();
@@ -71,9 +72,21 @@ contract PeridotEscrow {
     error TokenCallFailed();
     error Reentrant();
 
+    /// @notice Protocol fee on beneficiary payouts (release/claim): 1% (100 bps), floor, no minimum.
+    uint256 public constant FEE_BPS = 100;
+    uint256 public constant BPS_DENOMINATOR = 10_000;
+
+    /// @notice Canonical protocol treasury that receives escrow fees (immutable, never zero).
+    address public immutable feeRecipient;
+
     uint256 public nextEscrowId = 1;
     uint256 private _lock = 1;
     mapping(uint256 id => Escrow escrow) private _escrows;
+
+    constructor(address feeRecipient_) {
+        if (feeRecipient_ == address(0)) revert InvalidFeeRecipient();
+        feeRecipient = feeRecipient_;
+    }
 
     modifier nonReentrant() {
         if (_lock != 1) revert Reentrant();
@@ -148,8 +161,8 @@ contract PeridotEscrow {
         if (msg.sender != e.depositor) revert Unauthorized();
 
         uint256 amount = e.amount;
-        _settle(e, e.beneficiary);
-        emit EscrowReleased(id, e.beneficiary, amount);
+        uint256 fee = _settle(e, e.beneficiary, true);
+        emit EscrowReleased(id, e.beneficiary, amount, fee);
     }
 
     /// @notice Beneficiary claims per the accepted rules (before expiry if allowed, otherwise on expiry payout).
@@ -165,8 +178,8 @@ contract PeridotEscrow {
         if (!allowed) revert ClaimNotAllowed();
 
         uint256 amount = e.amount;
-        _settle(e, e.beneficiary);
-        emit EscrowClaimed(id, e.beneficiary, amount);
+        uint256 fee = _settle(e, e.beneficiary, true);
+        emit EscrowClaimed(id, e.beneficiary, amount, fee);
     }
 
     /// @notice Depositor refunds: always available before acceptance; after acceptance only if the rules allow it.
@@ -186,7 +199,7 @@ contract PeridotEscrow {
         if (!allowed) revert RefundNotAllowed();
 
         uint256 amount = e.amount;
-        _settle(e, e.depositor);
+        _settle(e, e.depositor, false);
         emit EscrowRefunded(id, e.depositor, amount);
     }
 
@@ -196,15 +209,25 @@ contract PeridotEscrow {
     }
 
     /// @dev Effects-before-interactions: mark settled before any token/native transfer.
-    function _settle(Escrow storage e, address to) private {
+    ///      Beneficiary payouts charge the 1% protocol fee in the escrow asset; refunds are free.
+    function _settle(Escrow storage e, address to, bool chargeFee) private returns (uint256 fee) {
         e.state = State.Settled;
         uint256 amount = e.amount;
+        fee = chargeFee ? (amount * FEE_BPS) / BPS_DENOMINATOR : 0;
+        uint256 net = amount - fee;
         address token = e.token;
         if (token == address(0)) {
-            (bool ok,) = to.call{value: amount}("");
+            (bool ok,) = to.call{value: net}("");
             if (!ok) revert TransferFailed();
+            if (fee > 0) {
+                (ok,) = feeRecipient.call{value: fee}("");
+                if (!ok) revert TransferFailed();
+            }
         } else {
-            _safeTokenCall(token, abi.encodeCall(IERC20Escrow.transfer, (to, amount)));
+            _safeTokenCall(token, abi.encodeCall(IERC20Escrow.transfer, (to, net)));
+            if (fee > 0) {
+                _safeTokenCall(token, abi.encodeCall(IERC20Escrow.transfer, (feeRecipient, fee)));
+            }
         }
     }
 

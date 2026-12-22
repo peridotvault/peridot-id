@@ -77,7 +77,7 @@ contract ReentrantBeneficiary {
         if (!reentered) {
             reentered = true;
             // Must fail (escrow already settled / guard) and must not move funds twice.
-            (bool ok, ) = address(escrow).call(abi.encodeCall(PeridotEscrow.claim, (id)));
+            (bool ok,) = address(escrow).call(abi.encodeCall(PeridotEscrow.claim, (id)));
             require(!ok, "reentrant claim should fail");
         }
     }
@@ -92,11 +92,12 @@ contract PeridotEscrowTest is Test {
     address depositor = address(0xA11CE);
     address beneficiary = address(0xB0B);
     address stranger = address(0xC0FFEE);
+    address feeRecipient = address(0xFEE);
     uint64 deadline = 1_000_100;
 
     function setUp() public {
         vm.warp(1_000_000);
-        escrow = new PeridotEscrow();
+        escrow = new PeridotEscrow(feeRecipient);
         token = new MockEscrowERC20();
         feeToken = new FeeOnTransferToken();
         falseToken = new FalseReturnToken();
@@ -145,7 +146,8 @@ contract PeridotEscrowTest is Test {
 
         vm.prank(depositor);
         escrow.release(id);
-        assertEq(beneficiary.balance, 1 ether);
+        assertEq(beneficiary.balance, 0.99 ether);
+        assertEq(feeRecipient.balance, 0.01 ether);
         assertEq(address(escrow).balance, 0);
         assertEq(uint8(escrow.escrowOf(id).state), uint8(PeridotEscrow.State.Settled));
 
@@ -187,7 +189,8 @@ contract PeridotEscrowTest is Test {
 
         vm.prank(beneficiary);
         escrow.claim(id);
-        assertEq(beneficiary.balance, 1 ether);
+        assertEq(beneficiary.balance, 0.99 ether);
+        assertEq(feeRecipient.balance, 0.01 ether);
     }
 
     function test_AcceptAfterDeadlineReverts() public {
@@ -200,8 +203,7 @@ contract PeridotEscrowTest is Test {
 
     function test_WagerLoserDepositorCannotRefund() public {
         // Non-refundable bet: beneficiary is the winner and claims after the deadline.
-        uint256 id =
-            _createAndAccept(1 ether, _rules(false, false, PeridotEscrow.ExpiryOutcome.PayBeneficiary));
+        uint256 id = _createAndAccept(1 ether, _rules(false, false, PeridotEscrow.ExpiryOutcome.PayBeneficiary));
 
         vm.prank(depositor);
         vm.expectRevert(PeridotEscrow.RefundNotAllowed.selector);
@@ -218,7 +220,8 @@ contract PeridotEscrowTest is Test {
 
         vm.prank(beneficiary);
         escrow.claim(id);
-        assertEq(beneficiary.balance, 1 ether);
+        assertEq(beneficiary.balance, 0.99 ether);
+        assertEq(feeRecipient.balance, 0.01 ether);
         assertEq(address(escrow).balance, 0);
     }
 
@@ -266,13 +269,13 @@ contract PeridotEscrowTest is Test {
         uint256 id = _createNative(1 ether, _rules(false, false, PeridotEscrow.ExpiryOutcome.RefundDepositor));
         vm.prank(depositor);
         escrow.release(id);
-        assertEq(beneficiary.balance, 1 ether);
+        assertEq(beneficiary.balance, 0.99 ether);
+        assertEq(feeRecipient.balance, 0.01 ether);
         assertEq(uint8(escrow.escrowOf(id).state), uint8(PeridotEscrow.State.Settled));
     }
 
     function test_CreateValidation() public {
-        PeridotEscrow.Rules memory rules =
-            _rules(false, false, PeridotEscrow.ExpiryOutcome.RefundDepositor);
+        PeridotEscrow.Rules memory rules = _rules(false, false, PeridotEscrow.ExpiryOutcome.RefundDepositor);
 
         vm.startPrank(depositor);
         vm.expectRevert(PeridotEscrow.InvalidBeneficiary.selector);
@@ -290,8 +293,7 @@ contract PeridotEscrowTest is Test {
         vm.expectRevert(PeridotEscrow.InvalidValue.selector);
         escrow.createEscrow{value: 1 ether}(beneficiary, address(0), 2 ether, deadline, rules);
 
-        PeridotEscrow.Rules memory conflict =
-            _rules(true, true, PeridotEscrow.ExpiryOutcome.RefundDepositor);
+        PeridotEscrow.Rules memory conflict = _rules(true, true, PeridotEscrow.ExpiryOutcome.RefundDepositor);
         vm.expectRevert(PeridotEscrow.ConflictingRules.selector);
         escrow.createEscrow{value: 1 ether}(beneficiary, address(0), 1 ether, deadline, conflict);
 
@@ -308,8 +310,7 @@ contract PeridotEscrowTest is Test {
         vm.prank(depositor);
         token.approve(address(escrow), 1_000);
 
-        PeridotEscrow.Rules memory rules =
-            _rules(false, false, PeridotEscrow.ExpiryOutcome.PayBeneficiary);
+        PeridotEscrow.Rules memory rules = _rules(false, false, PeridotEscrow.ExpiryOutcome.PayBeneficiary);
         vm.prank(depositor);
         uint256 id = escrow.createEscrow(beneficiary, address(token), 500, deadline, rules);
         assertEq(token.balanceOf(address(escrow)), 500);
@@ -320,7 +321,8 @@ contract PeridotEscrowTest is Test {
         vm.warp(deadline);
         vm.prank(beneficiary);
         escrow.claim(id);
-        assertEq(token.balanceOf(beneficiary), 500);
+        assertEq(token.balanceOf(beneficiary), 495);
+        assertEq(token.balanceOf(feeRecipient), 5);
         assertEq(token.balanceOf(address(escrow)), 0);
     }
 
@@ -329,8 +331,7 @@ contract PeridotEscrowTest is Test {
         vm.prank(depositor);
         token.approve(address(escrow), 1_000);
 
-        PeridotEscrow.Rules memory rules =
-            _rules(false, true, PeridotEscrow.ExpiryOutcome.RefundDepositor);
+        PeridotEscrow.Rules memory rules = _rules(false, true, PeridotEscrow.ExpiryOutcome.RefundDepositor);
         vm.prank(depositor);
         uint256 id = escrow.createEscrow(beneficiary, address(token), 500, deadline, rules);
         vm.prank(beneficiary);
@@ -338,6 +339,7 @@ contract PeridotEscrowTest is Test {
         vm.prank(depositor);
         escrow.refund(id);
         assertEq(token.balanceOf(depositor), 1_000);
+        assertEq(token.balanceOf(feeRecipient), 0);
         assertEq(token.balanceOf(address(escrow)), 0);
     }
 
@@ -406,8 +408,71 @@ contract PeridotEscrowTest is Test {
 
         vm.prank(depositor);
         escrow.release(id);
-        assertEq(address(receiver).balance, 1 ether);
+        assertEq(address(receiver).balance, 0.99 ether);
+        assertEq(feeRecipient.balance, 0.01 ether);
         assertTrue(receiver.reentered());
         assertEq(address(escrow).balance, 0);
+    }
+
+    function test_ZeroFeeRecipientRejected() public {
+        vm.expectRevert(PeridotEscrow.InvalidFeeRecipient.selector);
+        new PeridotEscrow(address(0));
+    }
+
+    function test_FeeIsOnePercentFloorNoMinimum() public {
+        assertEq(escrow.FEE_BPS(), 100);
+        assertEq(escrow.BPS_DENOMINATOR(), 10_000);
+        assertEq(escrow.feeRecipient(), feeRecipient);
+
+        // 12_345 wei → fee floor(12_345×100/10_000) = 123 wei, beneficiary net 12_222.
+        uint256 id = _createNative(12_345, _rules(false, false, PeridotEscrow.ExpiryOutcome.RefundDepositor));
+        vm.prank(depositor);
+        escrow.release(id);
+        assertEq(beneficiary.balance, 12_222);
+        assertEq(feeRecipient.balance, 123);
+    }
+
+    function test_FeeDustRoundsToZero() public {
+        // Below 100 wei the 1% fee floors to zero; no minimum fee is charged.
+        uint256 id = _createNative(99, _rules(false, false, PeridotEscrow.ExpiryOutcome.RefundDepositor));
+        vm.prank(depositor);
+        escrow.release(id);
+        assertEq(beneficiary.balance, 99);
+        assertEq(feeRecipient.balance, 0);
+    }
+
+    function test_FeeOnClaimAndOpenRefundFree() public {
+        // Claim charges fee; refund never does, including with ERC-20.
+        token.mint(depositor, 2_000);
+        vm.prank(depositor);
+        token.approve(address(escrow), 2_000);
+
+        PeridotEscrow.Rules memory claimRules = _rules(false, false, PeridotEscrow.ExpiryOutcome.PayBeneficiary);
+        vm.prank(depositor);
+        uint256 id1 = escrow.createEscrow(beneficiary, address(token), 1_000, deadline, claimRules);
+        vm.prank(beneficiary);
+        escrow.accept(id1);
+        vm.warp(deadline);
+        vm.prank(beneficiary);
+        escrow.claim(id1);
+        assertEq(token.balanceOf(beneficiary), 990);
+        assertEq(token.balanceOf(feeRecipient), 10);
+
+        PeridotEscrow.Rules memory refundRules = _rules(false, false, PeridotEscrow.ExpiryOutcome.RefundDepositor);
+        vm.prank(depositor);
+        uint256 id2 =
+            escrow.createEscrow(beneficiary, address(token), 1_000, uint64(block.timestamp + 100), refundRules);
+        vm.prank(depositor);
+        escrow.refund(id2);
+        assertEq(token.balanceOf(depositor), 1_000);
+        assertEq(token.balanceOf(feeRecipient), 10);
+    }
+
+    function test_ReleaseEventIncludesFee() public {
+        uint256 id = _createNative(1 ether, _rules(false, false, PeridotEscrow.ExpiryOutcome.RefundDepositor));
+        vm.expectEmit(true, true, false, true, address(escrow));
+        emit PeridotEscrow.EscrowReleased(id, beneficiary, 1 ether, 0.01 ether);
+        vm.prank(depositor);
+        escrow.release(id);
     }
 }
