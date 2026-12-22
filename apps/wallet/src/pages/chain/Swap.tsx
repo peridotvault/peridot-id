@@ -2,23 +2,30 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ExploreAsset, LinkedWallet, RegistryToken } from "@peridotvault/pid-types";
 import { Section, SectionHead } from "../../shared/components/ui/Section";
 import { PushHeader } from "../../shared/components/ui/PushHeader";
-import { Card } from "../../shared/components/ui/Card";
-import { NumberField } from "../../shared/components/ui/NumberField";
 import { TextField } from "../../shared/components/ui/TextField";
 import { BottomSheet } from "../../shared/components/ui/BottomSheet";
-import { SelectField } from "../../shared/components/ui/Select";
 import { ListRow } from "../../shared/components/ui/ListRow";
 import { Pressable } from "../../shared/components/ui/Pressable";
 import { UIButton } from "../../shared/components/ui/UIButton";
-import { CoinIcon, type CoinBadge } from "../../feat/chain/components/CoinHoldings";
+import { StackedLogo, type CoinBadge } from "../../feat/chain/components/CoinHoldings";
 import { EvmSwap } from "../../feat/chain/components/EvmSwap";
 import { ProviderTabs } from "../../feat/chain/components/ProviderTabs";
-import { ArrowDownUp, ChevronDown, LoaderCircle } from "../../shared/components/icons";
+import {
+  SwapAmountField,
+  SwapChip,
+  SwapQuoteCard,
+  SwapReceiveCard,
+  SwapBrandBadge,
+  SwapRouteBadges,
+  SwapSummaryRow,
+  SwapTokenSelector,
+} from "../../feat/chain/components/SwapFields";
+import { ArrowDownUp, LoaderCircle } from "../../shared/components/icons";
 import { toast } from "../../shared/components/ui/Toast";
 import { cn } from "../../shared/styles/cn";
 import { usePeridot } from "../../shared/app/AppContext";
 import { cachedRead, peekCached } from "../../shared/data/apiCache";
-import { requestSwapQuote, SOL_MINT, USDC_MINT, type SwapQuote } from "../../shared/data/swap";
+import { requestSwapQuote, SOL_MINT, USDC_MINT, swapProviderBrand, type SwapQuote } from "../../shared/data/swap";
 import { getCachedChains } from "../../shared/data/selectedChains";
 import { getNetworkMode } from "../../shared/data/networkMode";
 import { exploreDetail, explorePage, swapMarketTokens, type MarketSwapToken } from "../../shared/data/explore";
@@ -54,59 +61,6 @@ function hasPositiveBalance(token: SwapToken): boolean {
   } catch {
     return false;
   }
-}
-
-function TokenButton({
-  token,
-  label,
-  onPress,
-  muted,
-  badge,
-}: {
-  token: SwapToken | null;
-  label: string;
-  onPress: () => void;
-  muted?: boolean;
-  badge?: CoinBadge;
-}) {
-  return (
-    <Pressable
-      onPress={onPress}
-      accessibilityLabel={token ? `${label}, ${token.symbol}` : label}
-      accessibilityState={{ disabled: muted }}
-      className="shrink-0 rounded-xl"
-    >
-      <div
-        className={cn(
-          "flex h-11 items-center gap-2 rounded-xl border px-3",
-          muted
-            ? "border-line bg-card text-muted-foreground"
-            : token
-              ? "border-border bg-elevated hover:bg-hover"
-              : "border-transparent bg-accent text-accent-foreground hover:bg-accent/90",
-        )}
-      >
-        {token && (
-          <CoinIcon symbol={token.symbol} image={token.image} className={cn("h-7 w-7", muted && "opacity-60")} badge={badge} />
-        )}
-        <span className="font-sans text-base font-semibold">{token?.symbol ?? "Select token"}</span>
-        <ChevronDown
-          size={18}
-          aria-hidden="true"
-          className={muted || token ? "text-muted-foreground" : "text-accent-foreground"}
-        />
-      </div>
-    </Pressable>
-  );
-}
-
-function SummaryRow({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex items-baseline justify-between gap-4">
-      <span className="font-sans text-sm text-muted-foreground">{label}</span>
-      <span className="text-right font-sans text-sm tabular-nums text-foreground">{value}</span>
-    </div>
-  );
 }
 
 export function Swap({
@@ -271,7 +225,8 @@ export function Swap({
     appliedInitial.current = true;
   }, [initialSellMint, initialBuyMint, initialAmount, sellOptions, buyOptions]);
 
-  const pickerOptions = picker === "sell" ? sellOptions : buyOptions;
+  const sellPickerOptions = useMemo(() => sortSwapOptions(sellableSwapTokens(catalogWithHeld)), [catalogWithHeld]);
+  const pickerOptions = picker === "sell" ? sellPickerOptions : buyOptions;
   // One merged list: held/registry tokens first, then CoinGecko's top Solana
   // tokens, then live market search hits — deduped by mint and ticker.
   const pickerRows = useMemo(() => {
@@ -306,39 +261,43 @@ export function Swap({
         token: t,
       });
     }
-    let added = 0;
-    for (const m of marketTokens) {
-      if (seenMints.has(m.mint)) continue;
-      if (!matches(m.symbol, m.name, m.mint)) continue;
-      rows.push({
-        key: `m:${m.mint}`,
-        id: m.id,
-        symbol: m.symbol.toUpperCase(),
-        name: m.name,
-        image: m.image ?? undefined,
-        market: m,
-      });
-      seenMints.add(m.mint);
-      added++;
-      if (added >= (q ? 30 : 60)) break;
-    }
-    for (const a of marketResults) {
-      if (!q || seenMarketIds.has(a.id)) continue;
-      rows.push({
-        key: `s:${a.id}`,
-        id: a.id,
-        symbol: a.symbol.toUpperCase(),
-        name: a.name,
-        image: a.image ?? undefined,
-        market: a,
-      });
-      seenMarketIds.add(a.id);
+    // Only the receive side can pull in market search results: a sell token
+    // must be a held balance from the selected provider.
+    if (picker === "buy") {
+      let added = 0;
+      for (const m of marketTokens) {
+        if (seenMints.has(m.mint)) continue;
+        if (!matches(m.symbol, m.name, m.mint)) continue;
+        rows.push({
+          key: `m:${m.mint}`,
+          id: m.id,
+          symbol: m.symbol.toUpperCase(),
+          name: m.name,
+          image: m.image ?? undefined,
+          market: m,
+        });
+        seenMints.add(m.mint);
+        added++;
+        if (added >= (q ? 30 : 60)) break;
+      }
+      for (const a of marketResults) {
+        if (!q || seenMarketIds.has(a.id)) continue;
+        rows.push({
+          key: `s:${a.id}`,
+          id: a.id,
+          symbol: a.symbol.toUpperCase(),
+          name: a.name,
+          image: a.image ?? undefined,
+          market: a,
+        });
+        seenMarketIds.add(a.id);
+      }
     }
     return rows;
-  }, [pickerOptions, marketTokens, marketResults, query]);
+  }, [picker, pickerOptions, marketTokens, marketResults, query]);
 
   useEffect(() => {
-    if (!pickerOpen) {
+    if (!pickerOpen || picker !== "buy") {
       setMarketResults([]);
       setSearchingMarket(false);
       return;
@@ -370,7 +329,7 @@ export function Swap({
       alive = false;
       clearTimeout(timer);
     };
-  }, [pickerOpen, query]);
+  }, [pickerOpen, picker, query]);
 
   useEffect(() => {
     const current = ++gen.current;
@@ -481,9 +440,6 @@ export function Swap({
   const selectProvider = (key: string) => {
     if (key === provider?.key) return;
     setProviderKey(key);
-    setSellMint("");
-    setBuyMint("");
-    setAmount("");
   };
 
   const openPicker = (side: "sell" | "buy") => {
@@ -505,7 +461,6 @@ export function Swap({
     } else {
       setBuyMint(token.mint);
     }
-    setAmount("");
     setPickerOpen(false);
   };
 
@@ -531,7 +486,6 @@ export function Swap({
     if (!sell || !buy || !canFlip) return;
     setSellMint(buy.mint);
     setBuyMint(sell.mint);
-    setAmount("");
   };
 
   const confirm = async () => {
@@ -588,172 +542,130 @@ export function Swap({
       <Section className="border-t-0">
         <SectionHead className="flex flex-col gap-4 pt-0 pb-4">
           <PushHeader onBack={onDone} title="Swap" />
+          {providerChoices.length > 0 && (
+            <ProviderTabs
+              providers={providerChoices.map((c) => c.provider)}
+              activeKey={provider?.key}
+              onSelect={selectProvider}
+              a11yPrefix="Swap from"
+            />
+          )}
         </SectionHead>
       </Section>
 
       <Section>
-        <SectionHead className="flex flex-col gap-2 pb-6">
-          <>
-              <Card className="relative flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
-                <span className="font-sans text-sm font-medium text-muted-foreground">Sell</span>
-                <div className="flex items-center gap-3">
-                  <NumberField
-                    aria-label={`Sell amount (${sell?.symbol ?? ""})`}
-                    value={amount}
-                    onChangeText={setAmount}
-                    decimals={sell?.decimals ?? 9}
-                    placeholder="0"
-                    editable={canSwap}
-                    className={cn(
-                      "min-w-0 flex-1 border-0 bg-transparent px-0 py-0 text-4xl font-medium leading-[1.2] tabular-nums",
-                      !canSwap && "text-muted-foreground",
-                    )}
-                  />
-                  <TokenButton
-                    token={sell}
-                    label="Select token to sell"
-                    onPress={() => openPicker("sell")}
-                    muted={!canSwap}
-                    badge={solanaBadge}
-                  />
-                </div>
-                <div className="flex items-center justify-between gap-3">
-                  <span className="min-w-0 truncate font-sans text-xs tabular-nums text-muted-foreground">
-                    Balance: {sell?.balance ?? "0"} {sell?.symbol}
-                  </span>
-                  <div className="flex shrink-0 items-center gap-1">
-                    {PERCENT_STEPS.map((p) => (
-                      <Pressable
-                        key={p}
-                        onPress={() => setPercent(p)}
-                        accessibilityLabel={`Sell ${p}%`}
-                        accessibilityState={{ disabled: !canSwap }}
-                        className="rounded-md"
-                      >
-                        <span
-                          className={cn(
-                            "flex items-center rounded-md border px-2 py-1 font-sans text-xs font-medium",
-                            canSwap
-                              ? "border-border bg-elevated text-foreground hover:bg-hover"
-                              : "border-line bg-card text-muted-foreground",
-                          )}
-                        >
-                          {p}%
-                        </span>
-                      </Pressable>
-                    ))}
-                    <Pressable
-                      onPress={() => setPercent(100)}
-                      accessibilityLabel="Use maximum balance"
-                      accessibilityState={{ disabled: !canSwap }}
-                      className="rounded-md"
-                    >
-                      <span
-                        className={cn(
-                          "flex items-center rounded-md border px-2 py-1 font-sans text-xs font-medium",
-                          canSwap
-                            ? "border-border bg-elevated text-foreground hover:bg-hover"
-                            : "border-line bg-card text-muted-foreground",
-                        )}
-                      >
-                        Max
-                      </span>
-                    </Pressable>
-                  </div>
-                </div>
-              </Card>
-
-              <div className="relative z-10 -my-3 flex justify-center">
-                <Pressable
-                  onPress={flip}
-                  accessibilityLabel="Switch sell and buy tokens"
-                  accessibilityState={{ disabled: !canFlip }}
-                  className="rounded-xl"
-                >
-                  <div
-                    className={cn(
-                      "flex h-10 w-10 items-center justify-center rounded-xl border-4 border-background",
-                      canFlip ? "bg-elevated hover:bg-hover" : "bg-card",
-                    )}
+        <SectionHead className="flex flex-col gap-3">
+          <SwapAmountField
+            id="swap-sell-amount"
+            label="You're selling"
+            value={amount}
+            onChangeText={setAmount}
+            symbol={sell?.symbol ?? ""}
+            decimals={sell?.decimals ?? 9}
+            editable={canSwap}
+          >
+            <div className="flex items-center gap-3">
+              <SwapTokenSelector
+                token={sell}
+                badge={solanaBadge}
+                meta={`Balance: ${sell?.balance ?? "0"} ${sell?.symbol ?? ""}`}
+                label="Select token to sell"
+                onPress={() => openPicker("sell")}
+                disabled={!canSwap}
+              />
+              <div className="flex shrink-0 items-center gap-1">
+                {PERCENT_STEPS.map((p) => (
+                  <SwapChip
+                    key={p}
+                    onPress={() => setPercent(p)}
+                    accessibilityLabel={`Sell ${p}%`}
+                    disabled={!canSwap}
                   >
-                    <ArrowDownUp
-                      size={18}
-                      className={canFlip ? "text-foreground" : "text-muted-foreground"}
-                    />
-                  </div>
-                </Pressable>
+                    {p}%
+                  </SwapChip>
+                ))}
+                <SwapChip onPress={() => setPercent(100)} accessibilityLabel="Use maximum balance" disabled={!canSwap}>
+                  Max
+                </SwapChip>
               </div>
+            </div>
+          </SwapAmountField>
 
-              <Card className="relative flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
-                <span className="font-sans text-sm font-medium text-muted-foreground">Buy</span>
-                <div className="flex items-center gap-3">
-                  <span
-                    className={cn(
-                      "min-w-0 flex-1 truncate font-sans text-4xl font-medium leading-[1.2] tabular-nums",
-                      canSwap ? "text-foreground" : "text-muted-foreground",
-                    )}
-                  >
-                    {quoting ? "…" : quote && buy ? displayUnits(quote.outAmount, buy.decimals) : "0"}
-                  </span>
-                  <TokenButton
-                    token={buy}
-                    label="Select token to buy"
-                    onPress={() => openPicker("buy")}
-                    muted={!canSwap}
-                    badge={solanaBadge}
-                  />
-                </div>
-                <span className="font-sans text-xs tabular-nums text-muted-foreground">
-                  Balance: {buy?.balance ?? "0"} {buy?.symbol}
-                </span>
-              </Card>
-
-              {quoting && (
-                <p className="mt-2 font-sans text-xs text-muted-foreground">Fetching quote…</p>
-              )}
-              {error && (
-                <p role="alert" className="mt-2 font-sans text-sm text-danger">
-                  {error}
-                </p>
-              )}
-
-              {quote && sell && buy && (
-                <Card className="mt-2 flex flex-col gap-2 rounded-xl p-4">
-                  <SummaryRow
-                    label="Fee"
-                    value={`${displayUnits(quote.feeAmount, feeDecimals)} ${feeSymbol} (${quote.feeBps / 100}%)`}
-                  />
-                  <SummaryRow
-                    label="Minimum received"
-                    value={`${displayUnits(quote.minOut, buy.decimals)} ${buy.symbol}`}
-                  />
-                  {quote.priceImpactPct && <SummaryRow label="Price impact" value={quote.priceImpactPct} />}
-                  {quote.routeLabels.length > 0 && (
-                    <SummaryRow label="Route" value={quote.routeLabels.join(" · ")} />
-                  )}
-                  <p className="font-sans text-xs text-muted-foreground">
-                    {provider?.kind === "solana"
-                      ? "Network fee is paid by your wallet when it signs."
-                      : "Network fee is shown at passkey approval."}
-                  </p>
-                </Card>
-              )}
-
-              {/* A disabled button ignores pointer events, so the click lands on
-                  this wrapper and surfaces the toast instead of a dead control. */}
+          <div className="relative z-10 -my-3 flex justify-center">
+            <Pressable
+              onPress={flip}
+              accessibilityLabel="Switch sell and buy tokens"
+              accessibilityState={{ disabled: !canFlip }}
+              className="rounded-xl"
+            >
               <div
-                className={cn("mt-2 flex flex-col", !canSwap && "cursor-pointer")}
-                onClick={!canSwap ? notifyUnavailable : undefined}
+                className={cn(
+                  "flex h-10 w-10 items-center justify-center rounded-xl border-4 border-background",
+                  canFlip ? "bg-elevated hover:bg-hover" : "bg-card",
+                )}
               >
-                <UIButton
-                  title={busy ? (provider?.kind === "solana" ? "Waiting for wallet…" : "Waiting for passkey…") : "Review & Swap"}
-                  variant="primary"
-                  disabled={busy || quoting || !quote}
-                  className="min-h-12 rounded-xl"
-                  onPress={() => void confirm()}
-                />
+                <ArrowDownUp size={18} className={canFlip ? "text-foreground" : "text-muted-foreground"} />
               </div>
-          </>
+            </Pressable>
+          </div>
+
+          <SwapReceiveCard
+            label="You receive"
+            value={quoting ? "…" : quote && buy ? displayUnits(quote.outAmount, buy.decimals) : "0"}
+            symbol={buy?.symbol ?? ""}
+          >
+            <SwapTokenSelector
+              token={buy}
+              badge={solanaBadge}
+              meta={`Balance: ${buy?.balance ?? "0"} ${buy?.symbol ?? ""}`}
+              label="Select token to buy"
+              onPress={() => openPicker("buy")}
+              disabled={!canSwap}
+            />
+          </SwapReceiveCard>
+
+          {quoting && <p role="status" className="font-sans text-xs text-muted-foreground">Fetching quote…</p>}
+          {error && (
+            <p role="alert" className="font-sans text-sm text-danger">
+              {error}
+            </p>
+          )}
+
+          {quote && sell && buy && (
+            <SwapQuoteCard>
+              <SwapSummaryRow
+                label={`Fee (${quote.feeBps / 100}%)`}
+                value={`${displayUnits(quote.feeAmount, feeDecimals)} ${feeSymbol}`}
+              />
+              <SwapSummaryRow
+                label="Minimum received"
+                value={`${displayUnits(quote.minOut, buy.decimals)} ${buy.symbol}`}
+              />
+              {quote.priceImpactPct && <SwapSummaryRow label="Price impact" value={quote.priceImpactPct} />}
+              <SwapSummaryRow
+                label="Provider"
+                value={<SwapBrandBadge brand={swapProviderBrand(quote.provider)} />}
+              />
+              {quote.routeLabels.length > 0 && (
+                <SwapSummaryRow label="Route" value={<SwapRouteBadges labels={quote.routeLabels} />} />
+              )}
+            </SwapQuoteCard>
+          )}
+
+          {/* A disabled button ignores pointer events, so the click lands on
+              this wrapper and surfaces the toast instead of a dead control. */}
+          <div
+            className={cn("flex flex-col", !canSwap && "cursor-pointer")}
+            onClick={!canSwap ? notifyUnavailable : undefined}
+          >
+            <UIButton
+              title={busy ? (provider?.kind === "solana" ? "Waiting for wallet…" : "Waiting for passkey…") : "Review & Swap"}
+              variant="primary"
+              disabled={busy || quoting || !quote || !canSwap}
+              className="min-h-12 rounded-xl"
+              onPress={() => void confirm()}
+            />
+          </div>
         </SectionHead>
       </Section>
 
@@ -762,32 +674,15 @@ export function Swap({
         title={picker === "sell" ? "Select token to sell" : "Select token to buy"}
         onClose={closePicker}
       >
-        {providerChoices.length > 0 && (
-          <ProviderTabs
-            providers={providerChoices.map((c) => c.provider)}
-            activeKey={provider?.key}
-            onSelect={selectProvider}
-            a11yPrefix="Swap from"
-          />
-        )}
-        <div className="flex items-center gap-2">
-          <TextField
-            aria-label="Search tokens"
-            value={query}
-            onChangeText={setQuery}
-            placeholder="Search tokens"
-            autoCapitalize="none"
-            autoCorrect={false}
-            className="min-w-0 flex-1"
-          />
-          <SelectField
-            id="solana-swap-chain"
-            ariaLabel="Chain"
-            value={solanaChainRow?.reference ?? "solana"}
-            onValueChange={() => {}}
-            items={[{ value: solanaChainRow?.reference ?? "solana", label: solanaBadge.label }]}
-          />
-        </div>
+        <TextField
+          aria-label="Search tokens"
+          value={query}
+          onChangeText={setQuery}
+          placeholder="Search tokens"
+          autoCapitalize="none"
+          autoCorrect={false}
+          className="mb-3"
+        />
         <p className="pb-2 pl-1 font-sans text-xs text-muted-foreground">
           Trading on {solanaBadge.label} — only Solana tokens are listed.
         </p>
@@ -806,11 +701,12 @@ export function Swap({
                 }}
                 accessibilityLabel={`Select ${row.symbol}`}
               >
-                <CoinIcon symbol={row.symbol} image={row.image} badge={solanaBadge} />
+                <StackedLogo base={{ label: row.symbol, image: row.image }} badge={solanaBadge} />
                 <div className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate font-sans text-sm font-medium text-foreground">{row.symbol}</span>
+                  <span className="truncate font-sans text-base font-semibold text-foreground">{row.symbol}</span>
                   <span className="truncate font-sans text-xs text-muted-foreground">
-                    {row.name}{(row.token?.mint ?? row.market?.mint) ? ` · ${shortMint(row.token?.mint ?? row.market?.mint ?? "")}` : ""}
+                    {row.name}
+                    {(row.token?.mint ?? row.market?.mint) ? ` · ${shortMint(row.token?.mint ?? row.market?.mint ?? "")}` : ""}
                   </span>
                 </div>
                 {row.market && resolvingId === row.market.id ? (

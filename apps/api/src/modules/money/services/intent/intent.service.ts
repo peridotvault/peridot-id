@@ -112,7 +112,7 @@ export class IntentService {
 
   private assertAmount(amount: string | undefined): void {
     if (!amount || !/^\d+$/.test(amount) || BigInt(amount) <= 0n) {
-      throw new BadRequestException("Jumlah harus lebih dari 0");
+      throw new BadRequestException("Amount must be greater than 0");
     }
   }
 
@@ -179,11 +179,11 @@ export class IntentService {
 
     if (intent.status !== "pending") {
       await this.security.log(pid, "intent.replay_rejected", { intentId: intent.id });
-      throw new BadRequestException("Intent sudah dipakai");
+      throw new BadRequestException("Intent has already been used");
     }
     if (intent.expiresAt < new Date()) {
       await this.security.log(pid, "intent.expired", { intentId: intent.id });
-      throw new BadRequestException("Intent sudah kedaluwarsa");
+      throw new BadRequestException("Intent has expired");
     }
 
     // Server-asserted network: when `chain` is present it wins over any

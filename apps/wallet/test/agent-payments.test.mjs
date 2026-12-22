@@ -26,6 +26,7 @@ import {
   checkAgentPaymentDispatch,
   claimAgentPaymentDispatch,
   listAgentPayments,
+  preflightAgentPayment,
   rejectAgentPayment,
   submitAgentPayment,
   getAgentPayment,
@@ -47,8 +48,13 @@ import {
   inboxOrder,
   isAgentPaymentExpired,
   isDefinitivePreSignRejection,
+  isPreflightUnavailable,
   isTrackingStatus,
+  preflightErrorMessage,
+  preflightStatusView,
+  preflightView,
   prepareSigning,
+  privacyDisclosureView,
   privacyModeInfo,
   purposeSummary,
   receiptDisplay,
@@ -477,6 +483,86 @@ describe("review view model", () => {
       assert.equal(/unlinkab|fully private|\banonymous\b/i.test(info.detail), false, `${mode} wording must not promise anonymity`);
     }
     assert.match(privacyModeInfo("basic").detail, /remain visible/i);
+  });
+
+  it("resolves a stored privacy disclosure with structured sections and basis", () => {
+    const view = privacyDisclosureView(
+      {
+        hides: ["  Swap execution on the provider private shard  "],
+        leaks: ["Origin deposit to the provider address", "Destination payout to the recipient"],
+        trust: ["Provider shard infrastructure"],
+        notes: "Only when the requested confidential mode is granted.",
+        basis: "validated",
+      },
+      "basic",
+    );
+    assert.equal(view.legacy, false);
+    assert.equal(view.modeLabel, privacyModeInfo("basic").label);
+    assert.deepEqual(view.hides, ["Swap execution on the provider private shard"]);
+    assert.equal(view.leaks.length, 2);
+    assert.deepEqual(view.trust, ["Provider shard infrastructure"]);
+    assert.equal(view.notes, "Only when the requested confidential mode is granted.");
+    assert.equal(view.basisLabel, "Validated");
+    assert.equal(view.detail, null);
+
+    const documented = privacyDisclosureView(
+      { hides: ["h"], leaks: ["l"], trust: ["t"], basis: "documented" },
+      "basic",
+    );
+    assert.equal(documented.basisLabel, "Provider documentation");
+    assert.equal(documented.notes, null);
+    assert.equal(documented.legacy, false);
+  });
+
+  it("sanitizes stored disclosure text to bounded plain text", () => {
+    const view = privacyDisclosureView(
+      {
+        hides: ["<b>Hidden</b>\nfrom\u0007 users"],
+        leaks: ["<script>alert(1)</script>Deposit is public"],
+        trust: ["Provider"],
+        notes: "  note <i>text</i>  ",
+        basis: "documented",
+      },
+      "advanced",
+    );
+    assert.equal(view.legacy, false);
+    assert.deepEqual(view.hides, ["Hidden from users"]);
+    assert.deepEqual(view.leaks, ["alert(1)Deposit is public"]);
+    assert.equal(view.notes, "note text");
+    for (const text of [...view.hides, ...view.leaks, ...view.trust, view.notes]) {
+      assert.equal(/[<>]/.test(text), false, "no markup survives sanitization");
+    }
+
+    const tooLong = privacyDisclosureView(
+      { hides: ["x".repeat(241)], leaks: ["l"], trust: ["t"], basis: "documented" },
+      "basic",
+    );
+    assert.equal(tooLong.legacy, true);
+    for (const bad of [
+      { hides: [], leaks: ["l"], trust: ["t"], basis: "documented" },
+      { hides: Array.from({ length: 9 }, () => "h"), leaks: ["l"], trust: ["t"], basis: "documented" },
+      { hides: ["h"], leaks: ["l"], trust: ["t"], basis: "verified" },
+      { hides: ["h"], leaks: ["l"], trust: ["t"], notes: "n".repeat(401), basis: "documented" },
+      { hides: ["h"], leaks: "not-a-list", trust: ["t"], basis: "documented" },
+    ]) {
+      assert.equal(privacyDisclosureView(bad, "basic").legacy, true);
+    }
+  });
+
+  it("falls back to conservative mode copy for legacy rows without a disclosure", () => {
+    for (const missing of [null, undefined]) {
+      const view = privacyDisclosureView(missing, "basic");
+      assert.equal(view.legacy, true);
+      assert.equal(view.basisLabel, null);
+      assert.deepEqual(view.hides, []);
+      assert.deepEqual(view.leaks, []);
+      assert.deepEqual(view.trust, []);
+      assert.equal(view.modeLabel, privacyModeInfo("basic").label);
+      assert.equal(view.detail, privacyModeInfo("basic").detail);
+    }
+    const advanced = privacyDisclosureView(undefined, "advanced");
+    assert.equal(advanced.modeLabel, privacyModeInfo("advanced").label);
+    assert.equal(advanced.detail, privacyModeInfo("advanced").detail);
   });
 
   it("summarises and orders inbox rows with pending first", () => {
@@ -1532,5 +1618,322 @@ describe("hardening round 3: N3 pre-signer admission and N4 durable attachment",
     assert.match(source, /admitExternalClaim\(current, prepared\)/);
     assert.match(source, /if \(admitted\)/);
     assert.match(source, /if \(claimed && !admitted && \(!signerInvoked/);
+  });
+});
+
+describe("W5: read-only preflight UI model, EVM/Solana funding simulation", () => {
+  const FROM = "0x" + "1".repeat(40);
+  const TO = "0x" + "2".repeat(40);
+  const CONTRACT = "0x" + "5".repeat(40);
+
+  function withFetch(impl, fn) {
+    const original = globalThis.fetch;
+    globalThis.fetch = impl;
+    return Promise.resolve()
+      .then(fn)
+      .finally(() => {
+        globalThis.fetch = original;
+      });
+  }
+
+  function evmRpc(method, result) {
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({ jsonrpc: "2.0", id: 1, result: method === "eth_estimateGas" ? "0x5208" : result }),
+    };
+  }
+
+  it("preflights with an empty body and preserves structured errors", async () => {
+    const response = {
+      ok: true,
+      readOnly: true,
+      checks: [
+        { id: "quote_not_expired", label: "Frozen quote is not expired", status: "pass", detail: "Quote valid until 2026-12-20T12:10:00Z." },
+        { id: "provider_dry_quote", label: "Provider dry quote", status: "skipped", detail: "Unsupported." },
+      ],
+    };
+    const api = fakeTransport({
+      "POST /v1/agent/payments/pay_abc123/preflight": { ok: true, data: response },
+    });
+    const res = await preflightAgentPayment(api, "pay_abc123");
+    assert.deepEqual(res, response);
+    assert.equal(api.calls[0].path, "/v1/agent/payments/pay_abc123/preflight");
+    assert.deepEqual(api.calls[0].body, {});
+
+    const off = fakeTransport({
+      "POST /v1/agent/payments/pay_abc123/preflight": {
+        ok: false,
+        data: { error: { code: "feature_disabled", reason: "preflight_disabled", message: "Payment preflight is disabled" } },
+      },
+    });
+    await assert.rejects(
+      () => preflightAgentPayment(off, "pay_abc123"),
+      (e) => e instanceof AgentPaymentsApiError && e.code === "feature_disabled" && e.reason === "preflight_disabled",
+    );
+    const conflict = fakeTransport({
+      "POST /v1/agent/payments/pay_abc123/preflight": {
+        ok: false,
+        data: { error: { code: "conflict", reason: "expired", message: "Payment request has expired" } },
+      },
+    });
+    await assert.rejects(
+      () => preflightAgentPayment(conflict, "pay_abc123"),
+      (e) => e instanceof AgentPaymentsApiError && e.code === "conflict" && e.reason === "expired",
+    );
+  });
+
+  it("formats bounded plain-text preflight checks with status labels and tones", () => {
+    const view = preflightView({
+      ok: false,
+      readOnly: true,
+      checks: [
+        { id: "check-pass", label: "<b>Quote</b> valid", status: "pass", detail: "ok" },
+        { id: "check-fail", label: "Route", status: "fail", detail: "Provider <script>x</script> unavailable \u0007" },
+        { id: "check-warn", label: "Fee", status: "warn" },
+        { id: "check-skip", label: "Dry quote", status: "skipped" },
+        { id: "check-bad", label: "Weird", status: "mystery", detail: "x".repeat(500) },
+        null,
+      ],
+    });
+    assert.equal(view.ok, false);
+    assert.equal(view.checks.length, 5);
+    assert.equal(view.checks[0].label, "Quote valid");
+    assert.equal(view.checks[0].statusLabel, "Passed");
+    assert.equal(view.checks[0].tone, "done");
+    assert.equal(view.checks[1].statusLabel, "Failed");
+    assert.equal(view.checks[1].tone, "danger");
+    assert.equal(view.checks[1].detail.includes("<"), false);
+    assert.match(view.checks[1].detail, /Provider x unavailable/);
+    assert.equal(view.checks[2].detail, null);
+    assert.equal(view.checks[2].statusLabel, "Warning");
+    assert.equal(view.checks[3].statusLabel, "Skipped");
+    assert.equal(view.checks[3].tone, "muted");
+    assert.equal(view.checks[4].status, "warn");
+    assert.equal(view.checks[4].statusLabel, "Unknown");
+    assert.equal(view.checks[4].detail, null);
+    assert.equal(preflightStatusView("pass").tone, "done");
+
+    const many = preflightView({
+      ok: true,
+      readOnly: true,
+      checks: Array.from({ length: 40 }, () => ({ id: "same", label: "L", status: "pass" })),
+    });
+    assert.equal(many.checks.length, 32);
+    assert.equal(new Set(many.checks.map((c) => c.id)).size, 32);
+    assert.deepEqual(preflightView({ ok: true, readOnly: true, checks: "nope" }), { ok: true, checks: [] });
+    assert.deepEqual(preflightView(null), { ok: false, checks: [] });
+  });
+
+  it("distinguishes preflight-disabled from the payment kill switch", () => {
+    const disabled = { code: "feature_disabled", reason: "preflight_disabled", message: "Payment preflight is disabled" };
+    assert.equal(isPreflightUnavailable(disabled), true);
+    assert.match(preflightErrorMessage(disabled), /preflight isn't available/i);
+    const killSwitch = { code: "feature_disabled", message: "Agent payments are disabled" };
+    assert.equal(isPreflightUnavailable(killSwitch), false);
+    assert.match(agentPaymentErrorMessage(killSwitch), /Payment requests are turned off/i);
+    assert.match(preflightErrorMessage(killSwitch), /Payment requests are turned off/i);
+    assert.notEqual(preflightErrorMessage(disabled), preflightErrorMessage(killSwitch));
+    assert.match(preflightErrorMessage({ code: "conflict", reason: "expired", message: "" }), /expired/i);
+    assert.match(preflightErrorMessage({ code: "network", message: "" }), /Couldn't reach PeridotID/i);
+  });
+
+  it("simulates EVM funding with eth_call + eth_estimateGas and maps revert/insufficient funds/timeout", async () => {
+    const { simulateEvmTransaction } = await import("../src/feat/chain/utils/externalSend.ts");
+    const seen = [];
+    await withFetch(
+      async (url, init) => {
+        const body = JSON.parse(init.body);
+        seen.push({ url, body, contentType: init.headers["content-type"] });
+        return evmRpc(body.method, "0x");
+      },
+      () => simulateEvmTransaction({ rpcUrl: "https://bsc.example", from: FROM, to: TO, amount: "1000000000000000000" }),
+    );
+    assert.deepEqual(seen.map((s) => s.body.method), ["eth_call", "eth_estimateGas"]);
+    assert.equal(seen[0].url, "https://bsc.example");
+    assert.equal(seen[0].contentType, "application/json");
+    assert.equal(seen[0].body.params[0].from, FROM);
+    assert.equal(seen[0].body.params[0].to, TO);
+    assert.equal(seen[0].body.params[0].value, "0xde0b6b3a7640000");
+    assert.deepEqual(seen[0].body.params[1], "latest");
+    assert.equal(seen[1].body.params.length, 1);
+
+    const erc20 = [];
+    await withFetch(
+      async (_url, init) => {
+        const body = JSON.parse(init.body);
+        erc20.push(body);
+        return evmRpc(body.method, "0x");
+      },
+      () => simulateEvmTransaction({ rpcUrl: ["https://bsc.example"], from: FROM, to: TO, amount: "1000", contract: CONTRACT }),
+    );
+    assert.equal(erc20[0].params[0].to, CONTRACT);
+    assert.equal(erc20[0].params[0].value, "0x0");
+    assert.match(erc20[0].params[0].data, /^0xa9059cbb/);
+
+    const revert = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ jsonrpc: "2.0", id: 1, error: { code: 3, message: "execution reverted: ERC20: transfer amount exceeds balance" } }),
+    });
+    await withFetch(revert, () =>
+      assert.rejects(
+        () => simulateEvmTransaction({ rpcUrl: "https://bsc.example", from: FROM, to: TO, amount: "10" }),
+        (e) => /reverted/i.test(e.message) && /nothing was signed or sent/i.test(e.message),
+      ),
+    );
+
+    const poor = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "insufficient funds for gas * price + value" } }),
+    });
+    await withFetch(poor, () =>
+      assert.rejects(
+        () => simulateEvmTransaction({ rpcUrl: "https://bsc.example", from: FROM, to: TO, amount: "10" }),
+        (e) => /enough funds/i.test(e.message),
+      ),
+    );
+
+    const hanging = (_url, init) =>
+      new Promise((_resolve, reject) => {
+        const signal = init?.signal;
+        const abort = () => reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+        if (signal?.aborted) abort();
+        else signal?.addEventListener("abort", abort);
+      });
+    const started = Date.now();
+    await withFetch(hanging, () =>
+      assert.rejects(
+        () => simulateEvmTransaction({ rpcUrl: "https://bsc.example", from: FROM, to: TO, amount: "10", timeoutMs: 25 }),
+        (e) => /didn't respond in time/i.test(e.message),
+      ),
+    );
+    assert.ok(Date.now() - started < 1000);
+
+    await assert.rejects(
+      () => simulateEvmTransaction({ rpcUrl: [], from: FROM, to: TO, amount: "10" }),
+      /No network RPC is configured/i,
+    );
+    await assert.rejects(
+      () => simulateEvmTransaction({ rpcUrl: "https://bsc.example", from: FROM, to: TO, amount: "not-a-number" }),
+      /invalid/i,
+    );
+  });
+
+  it("validates EVM simulation results by call: ERC-20 false return, empty gas estimate, empty-return tokens", async () => {
+    const { simulateEvmTransaction } = await import("../src/feat/chain/utils/externalSend.ts");
+
+    // ERC-20 transfer returning ABI false (32 zero bytes) must fail closed.
+    const falseReturn = await withFetch(
+      async (_url, init) => {
+        const body = JSON.parse(init.body);
+        return body.method === "eth_estimateGas"
+          ? evmRpc("eth_estimateGas", "0x5208")
+          : evmRpc("eth_call", "0x" + "0".repeat(64));
+      },
+      () =>
+        simulateEvmTransaction({ rpcUrl: "https://bsc.example", from: FROM, to: TO, amount: "1000", contract: CONTRACT })
+          .then(
+            () => ({ ok: true }),
+            (e) => ({ ok: false, error: e.message }),
+          ),
+    );
+    assert.equal(falseReturn.ok, false);
+    assert.match(falseReturn.error, /rejected/i);
+    assert.match(falseReturn.error, /nothing was signed or sent/i);
+
+    // Non-returning tokens returning empty `0x` stay compatible.
+    await withFetch(
+      async (_url, init) => evmRpc(JSON.parse(init.body).method, "0x"),
+      () =>
+        simulateEvmTransaction({ rpcUrl: "https://bsc.example", from: FROM, to: TO, amount: "1000", contract: CONTRACT }),
+    );
+
+    // Empty or zero eth_estimateGas must be rejected, not treated as success.
+    for (const gas of ["0x", "0x0", "0x00"]) {
+      await withFetch(
+        async (_url, init) => {
+          const body = JSON.parse(init.body);
+          const result = body.method === "eth_estimateGas" ? gas : "0x";
+          return { ok: true, status: 200, json: async () => ({ jsonrpc: "2.0", id: 1, result }) };
+        },
+        () =>
+          assert.rejects(
+            () => simulateEvmTransaction({ rpcUrl: "https://bsc.example", from: FROM, to: TO, amount: "10" }),
+            (e) => /gas estimate/i.test(e.message) && /nothing was signed or sent/i.test(e.message),
+          ),
+      );
+    }
+  });
+
+  it("prevents eth_sendTransaction when EVM funding simulation fails (mock provider/window)", async () => {
+    const { connectMetaMaskWallet, simulateEvmTransaction } = await import("../src/feat/chain/utils/externalSend.ts");
+    const prevWindow = globalThis.window;
+    const methods = [];
+    globalThis.window = {
+      ethereum: {
+        isMetaMask: true,
+        request: async ({ method }) => {
+          methods.push(method);
+          if (method === "eth_requestAccounts") return [FROM];
+          if (method === "eth_chainId") return "0x38";
+          if (method === "eth_sendTransaction") throw new Error("signer must not open");
+          return null;
+        },
+      },
+    };
+    try {
+      await connectMetaMaskWallet({ reference: "56", from: FROM });
+      assert.equal(methods.includes("eth_sendTransaction"), false);
+      await withFetch(
+        async () => ({
+          ok: true,
+          status: 200,
+          json: async () => ({ jsonrpc: "2.0", id: 1, error: { code: 3, message: "execution reverted" } }),
+        }),
+        () =>
+          assert.rejects(
+            () => simulateEvmTransaction({ rpcUrl: "https://bsc.example", from: FROM, to: TO, amount: "10" }),
+            /reverted/i,
+          ),
+      );
+      assert.equal(methods.includes("eth_sendTransaction"), false, "simulation failure never opens the signer");
+    } finally {
+      if (prevWindow === undefined) delete globalThis.window;
+      else globalThis.window = prevWindow;
+    }
+  });
+
+  it("wires preflight and funding simulation in the review UI (user-triggered, before policy check/signer)", () => {
+    const source = readFileSync(new URL("../src/pages/agent/AgentPaymentReview.tsx", import.meta.url), "utf8");
+    assert.match(source, /preflightAgentPayment\(peridot, paymentId\)/);
+    assert.match(source, /Read-only preflight\. Nothing was signed or sent\./);
+    assert.match(source, /onPress=\{\(\) => void runPreflight\(\)\}/);
+    assert.equal((source.match(/runPreflight\(\)/g) ?? []).length, 1, "preflight only runs on explicit user action");
+    assert.match(source, /if \(isPreflightUnavailable\(failure\)\)/);
+
+    const evmBranch = source.slice(
+      source.indexOf('prepared.mode === "external_evm"'),
+      source.indexOf("} else {", source.indexOf('prepared.mode === "external_evm"')),
+    );
+    assert.ok(evmBranch.indexOf("connectMetaMaskWallet(") < evmBranch.indexOf("simulateEvmTransaction("));
+    assert.ok(evmBranch.indexOf("simulateEvmTransaction(") < evmBranch.indexOf("checkClaimPolicy(current)"));
+    assert.ok(evmBranch.indexOf("checkClaimPolicy(current)") < evmBranch.indexOf("admitExternalClaim(current, prepared)"));
+    assert.ok(evmBranch.indexOf("admitExternalClaim(current, prepared)") < evmBranch.indexOf("sendMetaMaskTransaction("));
+
+    const solBranch = source.slice(source.indexOf("// Claim BEFORE the Phantom connection prompt"));
+    assert.ok(solBranch.indexOf("preparePhantomTransfer(") < solBranch.indexOf("simulateTransaction("));
+    assert.ok(solBranch.indexOf("simulateTransaction(") < solBranch.indexOf("checkClaimPolicy(current)"));
+    assert.ok(solBranch.indexOf("checkClaimPolicy(current)") < solBranch.indexOf("admitExternalClaim(current, prepared)"));
+    assert.ok(solBranch.indexOf("admitExternalClaim(current, prepared)") < solBranch.indexOf("sendPhantomTransaction("));
+  });
+
+  it("simulates prepared Phantom swaps before signAndSendTransaction", () => {
+    const send = readFileSync(new URL("../src/feat/chain/utils/externalSend.ts", import.meta.url), "utf8");
+    const swap = send.slice(send.indexOf("export async function swapWithPhantom"));
+    assert.ok(swap.indexOf("buildExternalSwap(") < swap.indexOf("simulateTransaction("));
+    assert.ok(swap.indexOf("simulateTransaction(") < swap.indexOf("signAndSendTransaction("));
+    assert.match(swap, /if \(!simulation\.ok\)/);
   });
 });

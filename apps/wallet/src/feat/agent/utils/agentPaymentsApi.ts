@@ -10,6 +10,7 @@ import type {
   AgentPaymentErrorBody,
   AgentPaymentErrorCode,
   AgentPaymentPage,
+  AgentPaymentPreflightResponse,
   AgentPaymentReceipt,
   AgentPaymentView,
   ApproveAgentPaymentRequest,
@@ -150,6 +151,14 @@ export function rejectAgentPayment(
   request: RejectAgentPaymentRequest,
 ): Promise<AgentPaymentView> {
   return run<AgentPaymentView>(() => api.post(`${one(id)}/reject`, request));
+}
+
+/** Read-only preflight (no caller terms): the API uses the frozen quote. */
+export function preflightAgentPayment(
+  api: AgentPaymentsTransport,
+  id: string,
+): Promise<AgentPaymentPreflightResponse> {
+  return run<AgentPaymentPreflightResponse>(() => api.post(`${one(id)}/preflight`, {}));
 }
 
 export function claimAgentPaymentDispatch(

@@ -146,7 +146,7 @@ export class CredentialService {
   ): Promise<{ challenge: string; approvalChallenge: string | null; isAdditional: boolean }> {
     const pending = await db.credentialChallenge.findFirst({ where: { id, kind, consumedAt: null } });
     if (!pending || !pending.pid) throw new BadRequestException("Challenge not found or already used");
-    if (pending.expiresAt <= new Date()) throw new BadRequestException("Tantangan sudah kedaluwarsa");
+    if (pending.expiresAt <= new Date()) throw new BadRequestException("Challenge has expired");
 
     if (pending.pid !== pid) throw new NotFoundException("Account not found");
 
@@ -163,7 +163,7 @@ export class CredentialService {
   private async consumeLoginChallenge(id: string): Promise<{ challenge: string }> {
     const pending = await this.prisma.credentialChallenge.findFirst({ where: { id, consumedAt: null, kind: "login" } });
     if (!pending) throw new BadRequestException("Challenge not found or already used");
-    if (pending.expiresAt <= new Date()) throw new BadRequestException("Tantangan sudah kedaluwarsa");
+    if (pending.expiresAt <= new Date()) throw new BadRequestException("Challenge has expired");
     const consumed = await this.prisma.credentialChallenge.updateMany({
       where: { id, kind: "login", consumedAt: null, expiresAt: { gt: new Date() } },
       data: { consumedAt: new Date() },

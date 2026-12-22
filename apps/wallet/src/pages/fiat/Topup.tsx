@@ -22,7 +22,7 @@ import { mutateFiat } from "../../shared/data/fiatCache";
  * Transfer Fee (PeridotID fee + PPN, DOKU gateway fee + PPN), any app fee, and
  * the Total Payment — so you know the final amount before DOKU. Pay opens the
  * DOKU-hosted page (all banks, QRIS, e-money, cards). After paying, tap Check
- * payment status (auto-checked once on return) — your Saldo updates with the
+ * payment status (auto-checked once on return) — your balance updates with the
  * exact quoted net once the payment is confirmed.
  */
 export function Topup({ onDone }: { onDone: () => void }) {
@@ -143,7 +143,7 @@ export function Topup({ onDone }: { onDone: () => void }) {
             />
             {sync.pending && (
               <div className="flex flex-col gap-1.5">
-                <p className="text-xs text-muted-foreground">Complete your payment, then tap Check status — your Saldo updates once the payment is confirmed.</p>
+                <p className="text-xs text-muted-foreground">Complete your payment, then tap Check status — your balance updates once the payment is confirmed.</p>
                 <UIButton
                   title={sync.syncing ? "Checking…" : "Check payment status"}
                   onPress={() => sync.checkStatus(sync.pending!)}
@@ -156,7 +156,7 @@ export function Topup({ onDone }: { onDone: () => void }) {
           </div>
 
           <p className="text-xs text-muted-foreground">
-            Minimum top-up {fmtIdr(q.minimum.toString())} net. Verified apps pay a 0 IDR PeridotID fee. Tap Check payment status after paying — your Saldo updates once confirmed.
+            Minimum top-up {fmtIdr(q.minimum.toString())} net. Verified apps pay a 0 IDR PeridotID fee. Tap Check payment status after paying — your balance updates once confirmed.
           </p>
         </div>
       </Section>

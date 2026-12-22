@@ -24,6 +24,8 @@ export interface EvmSwapQuoteInput {
 
 export interface EvmSwapQuoteView {
   chainReference: string;
+  /** Swap aggregator that produced the route. */
+  provider: string;
   tokenIn: string;
   tokenOut: string;
   amountIn: string;
@@ -97,7 +99,10 @@ export class EvmSwapService {
     if (tokenIn === tokenOut) throw new BadRequestException("Choose a different receiving token");
     if (!/^\d{1,78}$/.test(input.amountIn) || BigInt(input.amountIn) <= 0n) throw new BadRequestException("Invalid swap amount");
     const slippageBps = Math.max(1, Math.min(500, Math.round(input.slippageBps ?? 100)));
+    // Platform fee is taken from the input token (same model as wallet
+    // aggregators); it is deducted inside the swap transaction.
     const feeBps = this.feeBps();
+    const feeToken = tokenIn;
     let feeReceiver = "";
     if (feeBps > 0) {
       try {
@@ -129,6 +134,7 @@ export class EvmSwapService {
       const feeAmount = feeBps > 0 ? (BigInt(quoted.amountIn) * BigInt(feeBps)) / 10_000n : 0n;
       return {
         chainReference,
+        provider: "kyberswap",
         tokenIn,
         tokenOut,
         amountIn: quoted.amountIn,
@@ -137,7 +143,7 @@ export class EvmSwapService {
         slippageBps,
         feeBps,
         feeAmount: feeAmount.toString(),
-        feeToken: tokenIn,
+        feeToken,
         feeReceiver,
         routeLabels: quoted.routeLabels,
         routerAddress: built.routerAddress,

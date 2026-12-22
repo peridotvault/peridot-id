@@ -91,6 +91,29 @@ describe("EvmSwapService", () => {
     await expect(service.quote("pid_01HASH", input)).rejects.toBeInstanceOf(ServiceUnavailableException);
   });
 
+  it("charges the fee in the swapped input token on token-to-token and token-to-native pairs", async () => {
+    const tokenToToken = setup();
+    const first = await tokenToToken.service.quote("pid_01HASH", {
+      ...input,
+      tokenOut: "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d",
+    });
+    expect(tokenToToken.kyber.quote).toHaveBeenCalledWith(expect.objectContaining({
+      feeBps: 50, feeReceiver: FEE,
+    }));
+    expect(first.feeToken).toBe(TOKEN);
+    expect(first.feeAmount).toBe("5000");
+
+    const nativeIn = setup();
+    await nativeIn.service.quote("pid_01HASH", {
+      ...input,
+      tokenIn: NATIVE_EVM,
+      tokenOut: TOKEN,
+    });
+    expect(nativeIn.kyber.quote).toHaveBeenCalledWith(expect.objectContaining({
+      feeBps: 50, feeReceiver: FEE,
+    }));
+  });
+
   it("maps provider errors to route/busy/unavailable responses", async () => {
     const notFound = setup();
     notFound.kyber.quote.mockRejectedValueOnce(new KyberSwapError("Kyber HTTP 400: route not found", 400, 4008));

@@ -1068,6 +1068,8 @@ describe("AgentPaymentsService lifecycle", () => {
     expect(view.quote.destinationAmount).toBe(delivered);
     expect(view.quote.destinationMinAmount).toBe(minOut);
     expect(view.quote.depositAddress).toBe(depositAddress);
+    expect(view.quote.privacyDisclosure?.basis).toBe("documented");
+    expect(view.quote.privacyDisclosure?.hides.join(" ")).toMatch(/requested/i);
 
     const approval = await service.approvePayment(PID, created.id, {
       expectedVersion: view.version,
@@ -1087,6 +1089,7 @@ describe("AgentPaymentsService lifecycle", () => {
     expect(receipt.status).toBe("completed");
     expect(receipt.deliveredAmount).toBe(delivered);
     expect(receipt.provider).toBe("near_intents");
+    expect(receipt.privacyDisclosure).toEqual(view.quote.privacyDisclosure);
     expect(repo.attempts.filter((a) => a.intentId === created.id)).toHaveLength(1);
   });
 
@@ -1101,6 +1104,64 @@ describe("AgentPaymentsService lifecycle", () => {
     expect(receipt.status).toBe("refunded");
     expect(receipt.refundedAmount).toBe("1000000000000000000");
     expect(receipt.deliveredAmount).toBeNull();
+  });
+
+  it("persists the provider privacy disclosure in the quote snapshot and repeats it on the receipt", async () => {
+    const { service, provider } = setup();
+    const { id, approval } = await approved(service);
+    const view = await service.getUserPayment(PID, id);
+    expect(view.quote.privacyDisclosure).not.toBeNull();
+    expect(view.quote.privacyDisclosure?.basis).toBe("documented");
+    expect(view.quote.privacyDisclosure?.hides.length).toBeGreaterThan(0);
+    const txHash = `0x${"e".repeat(64)}`;
+    provider.recordTransaction(txHash, { state: "completed", deliveredAmount: "997500000000000000" });
+    await claimAndSubmit(service, id, approval, txHash);
+    const receipt = await service.getUserReceipt(PID, id);
+    expect(receipt.privacyDisclosure).toEqual(view.quote.privacyDisclosure);
+    expect(receipt.privacyDisclosure).toEqual(approval.payment.quote.privacyDisclosure);
+  });
+
+  it("maps legacy quote snapshots without a disclosure to null and still issues receipts", async () => {
+    const { service, repo, provider } = setup();
+    const { id, approval } = await approved(service);
+    const row = repo.intents.get(id) as IntentRow;
+    const legacyQuote = { ...row.quote };
+    delete legacyQuote.privacyDisclosure;
+    row.quote = legacyQuote;
+    const view = await service.getUserPayment(PID, id);
+    expect(view.quote.privacyDisclosure).toBeNull();
+    const txHash = `0x${"f".repeat(64)}`;
+    provider.recordTransaction(txHash, { state: "completed", deliveredAmount: "997500000000000000" });
+    await claimAndSubmit(service, id, approval, txHash);
+    const receipt = await service.getUserReceipt(PID, id);
+    expect(receipt.status).toBe("completed");
+    expect(receipt.privacyDisclosure).toBeNull();
+
+    const fallback = await pending(service, { idempotencyKey: "idem-legacy-fallback" });
+    (repo.intents.get(fallback.id) as IntentRow).quote = null;
+    const fallbackView = await service.getUserPayment(PID, fallback.id);
+    expect(fallbackView.quote.privacyDisclosure).toBeNull();
+  });
+
+  it("rejects a quote with a missing or invalid privacy disclosure", async () => {
+    class MissingDisclosureProvider extends MockPaymentProvider {
+      override async quote(request: any) {
+        const { privacyDisclosure: _omitted, ...rest } = await super.quote(request);
+        return rest as any;
+      }
+    }
+    const missing = setup({ provider: new MissingDisclosureProvider() });
+    await expectPaymentError(pending(missing.service), "capability_error", "quote_rejected");
+    expect([...missing.repo.intents.values()][0].status).toBe("failed");
+
+    class InvalidDisclosureProvider extends MockPaymentProvider {
+      override async quote(request: any) {
+        const quote = await super.quote(request);
+        return { ...quote, privacyDisclosure: { ...quote.privacyDisclosure, hides: ["<b>tag</b>"] } };
+      }
+    }
+    const invalid = setup({ provider: new InvalidDisclosureProvider() });
+    await expectPaymentError(pending(invalid.service), "capability_error", "quote_rejected");
   });
 
   it("is idempotent on retry, conflicts on changed terms and dedupes concurrent retries", async () => {
@@ -1573,27 +1634,31 @@ describe("AgentPaymentsService lifecycle", () => {
     await expectPaymentError(service.listPayments(CALLER, "bad cursor!"), "validation");
   });
 
-  it("H1: defaults the feature off and refuses simulated providers unless mock execution is explicitly enabled", async () => {
-    const off = setup({ config: { PID_AGENT_PAYMENTS_ENABLED: undefined } });
+  it("H1: defaults the feature on and refuses simulated providers only when mock execution is explicitly disabled", async () => {
+    const defaults = setup({ config: {} });
+    const created = await pending(defaults.service);
+    expect(created.id).toBeTruthy();
+
+    const off = setup({ config: { PID_AGENT_PAYMENTS_ENABLED: "false" } });
     await expectPaymentError(pending(off.service), "feature_disabled", "kill_switch");
     expect(off.repo.intents.size).toBe(0);
 
-    const defaultMockOff = setup();
-    const created = await pending(defaultMockOff.service);
-    const view = await defaultMockOff.service.getUserPayment(PID, created.id);
-    const approval = await defaultMockOff.service.approvePayment(PID, created.id, {
+    const defaultMock = setup({ config: {} });
+    const mockCreated = await pending(defaultMock.service);
+    const view = await defaultMock.service.getUserPayment(PID, mockCreated.id);
+    const approval = await defaultMock.service.approvePayment(PID, mockCreated.id, {
       expectedVersion: view.version,
       expectedDigest: view.approvalDigest as string,
     });
     expect(approval.signingPlan.simulated).toBe(true);
     // Already-approved mock plan is refused at funding once mock execution is off.
-    defaultMockOff.values.PID_AGENT_PAYMENTS_MOCK_EXECUTION = "false";
+    defaultMock.values.PID_AGENT_PAYMENTS_MOCK_EXECUTION = "false";
     await expectPaymentError(
-      claimDispatch(defaultMockOff.service, created.id, approval),
+      claimDispatch(defaultMock.service, mockCreated.id, approval),
       "capability_error",
       "simulated_provider",
     );
-    expect(defaultMockOff.repo.attempts.filter((a) => a.intentId === created.id)).toHaveLength(0);
+    expect(defaultMock.repo.attempts.filter((a) => a.intentId === mockCreated.id)).toHaveLength(0);
 
     // No mock quote/approval path exists when mock execution is off.
     const mockOffRequest = setup({ config: { PID_AGENT_PAYMENTS_MOCK_EXECUTION: "false" } });
@@ -2508,3 +2573,353 @@ describe("AgentPaymentsService MCP client deregistration and link environment (M
 });
 
 const PAYMENT_ID_FOR_DEREG = "99999999-9999-4999-8999-999999999999";
+
+describe("AgentPaymentsService preflight (read-only, PID_AGENT_PAYMENT_PREFLIGHT_ENABLED)", () => {
+  const PREFLIGHT_ON = { PID_AGENT_PAYMENT_PREFLIGHT_ENABLED: "true" };
+
+  function preflightSetup(provider?: any) {
+    return setup({ provider, config: PREFLIGHT_ON });
+  }
+
+  function snapshot(repo: FakeRepo) {
+    return {
+      intents: JSON.stringify([...repo.intents.entries()]),
+      events: JSON.stringify(repo.events),
+      attempts: JSON.stringify(repo.attempts),
+    };
+  }
+
+  it("is ON by default and an explicit false disables it with no provider I/O", async () => {
+    const enabled = setup({ config: {} });
+    const createdEnabled = await pending(enabled.service);
+    await expect(enabled.service.preflightUserPayment(PID, createdEnabled.id)).resolves.toMatchObject({
+      readOnly: true,
+    });
+
+    const disabled = setup({ config: { PID_AGENT_PAYMENT_PREFLIGHT_ENABLED: "false" } });
+    const created = await pending(disabled.service);
+    const capsSpy = jest.spyOn(disabled.provider, "capabilities");
+    const drySpy = jest.spyOn(disabled.provider, "dryQuote");
+    const before = snapshot(disabled.repo);
+
+    await expectPaymentError(
+      disabled.service.preflightUserPayment(PID, created.id),
+      "feature_disabled",
+      "preflight_disabled",
+    );
+    expect(capsSpy).not.toHaveBeenCalled();
+    expect(drySpy).not.toHaveBeenCalled();
+    expect(snapshot(disabled.repo)).toEqual(before);
+  });
+
+  it("hides another PID's payment behind the non-disclosing not-found", async () => {
+    const { service, provider } = preflightSetup();
+    const created = await pending(service);
+    const drySpy = jest.spyOn(provider, "dryQuote");
+
+    await expectPaymentError(service.preflightUserPayment(OTHER_PID, created.id), "not_found");
+    await expectPaymentError(service.preflightUserPayment(PID, "99999999-9999-4999-8999-999999999999"), "not_found");
+    expect(drySpy).not.toHaveBeenCalled();
+  });
+
+  it("returns bounded read-only checks for pending_approval and approved intents", async () => {
+    const { service, repo, provider } = preflightSetup();
+    const created = await pending(service);
+    const row = repo.intents.get(created.id)!;
+    const drySpy = jest.spyOn(provider, "dryQuote");
+
+    for (const status of ["pending_approval", "approved"]) {
+      row.status = status;
+      const result = await service.preflightUserPayment(PID, created.id);
+      expect(result.ok).toBe(true);
+      expect(result.readOnly).toBe(true);
+      expect(result.checks.find((c) => c.id === "provider_dry_quote")?.status).toBe("pass");
+      expect(result.checks.find((c) => c.id === "preview_matches_quote")?.status).toBe("pass");
+      expect(result.checks.find((c) => c.id === "route_available")?.status).toBe("pass");
+      expect(result.checks.find((c) => c.id === "quote_not_expired")?.status).toBe("pass");
+      expect(result.checks.find((c) => c.id === "privacy_disclosure")?.status).toBe("pass");
+      expect(result.preview).toBeDefined();
+      expect(result.preview).not.toHaveProperty("depositAddress");
+      expect(result.preview).not.toHaveProperty("providerRef");
+    }
+    expect(drySpy).toHaveBeenCalledTimes(2);
+    // Status was only mutated by the test, never by preflight.
+    expect(row.status).toBe("approved");
+  });
+
+  it("refuses terminal, expired and dispatched intents without provider I/O", async () => {
+    const { service, repo, provider } = preflightSetup();
+    const drySpy = jest.spyOn(provider, "dryQuote");
+    const cases: Array<[string, string, boolean?]> = [
+      ["expired", "expired"],
+      ["rejected", "status_rejected"],
+      ["cancelled", "status_cancelled"],
+      ["completed", "status_completed"],
+      ["refunded", "status_refunded"],
+      ["failed", "status_failed"],
+      ["preparing", "status_preparing"],
+      ["submitting", "already_dispatched"],
+      ["submitted", "already_dispatched"],
+      ["settling", "already_dispatched"],
+      ["reconciliation_required", "already_dispatched"],
+    ];
+    for (const [status, reason] of cases) {
+      const id = `00000000-0000-4000-8000-${String(cases.findIndex((c) => c[0] === status)).padStart(12, "0")}`;
+      const now = new Date();
+      repo.intents.set(id, {
+        id,
+        pid: PID,
+        status,
+        version: 1,
+        expiresAt: new Date(now.getTime() + 60_000),
+        createdAt: now,
+        updatedAt: now,
+        quote: null,
+        dispatchClaimId: null,
+      });
+      await expectPaymentError(service.preflightUserPayment(PID, id), "conflict", reason);
+    }
+    expect(drySpy).not.toHaveBeenCalled();
+  });
+
+  it("checks local expiry without writing status, version or events", async () => {
+    const { service, repo, provider } = preflightSetup();
+    const created = await pending(service);
+    const row = repo.intents.get(created.id)!;
+    row.expiresAt = new Date(Date.now() - 1_000);
+    const versionBefore = row.version;
+    const drySpy = jest.spyOn(provider, "dryQuote");
+    const transitionSpy = jest.spyOn(repo, "transitionIntent");
+    const before = snapshot(repo);
+
+    await expectPaymentError(service.preflightUserPayment(PID, created.id), "conflict", "expired");
+    expect(drySpy).not.toHaveBeenCalled();
+    expect(transitionSpy).not.toHaveBeenCalled();
+    expect(snapshot(repo)).toEqual(before);
+    expect(row.status).toBe("pending_approval");
+    expect(row.version).toBe(versionBefore);
+  });
+
+  it("never writes intent, event, version, quote, digest, dispatch or deposit state", async () => {
+    const { service, repo, provider } = preflightSetup();
+    const created = await pending(service);
+    const row = repo.intents.get(created.id)!;
+    const before = snapshot(repo);
+    const rowBefore = structuredClone(row);
+    const quotes = (provider as unknown as { quotes: Map<string, unknown> }).quotes;
+    const quoteCount = quotes.size;
+    const transitionSpy = jest.spyOn(repo, "transitionIntent");
+    const claimSpy = jest.spyOn(repo, "claimDispatch");
+    const notifySpy = jest.spyOn(provider, "notifyDeposit");
+    const statusSpy = jest.spyOn(provider, "getStatus");
+    const quoteSpy = jest.spyOn(provider, "quote");
+
+    const result = await service.preflightUserPayment(PID, created.id);
+
+    expect(result.ok).toBe(true);
+    expect(transitionSpy).not.toHaveBeenCalled();
+    expect(claimSpy).not.toHaveBeenCalled();
+    expect(notifySpy).not.toHaveBeenCalled();
+    expect(statusSpy).not.toHaveBeenCalled();
+    expect(quoteSpy).not.toHaveBeenCalled();
+    expect(quotes.size).toBe(quoteCount);
+    expect(snapshot(repo)).toEqual(before);
+    expect(row).toEqual(rowBefore);
+  });
+
+  it("fails local checks for an expired frozen quote or missing/invalid disclosure", async () => {
+    const { service, repo } = preflightSetup();
+    const created = await pending(service);
+    const row = repo.intents.get(created.id)!;
+    const quote = row.quote as Record<string, any>;
+
+    row.quote = { ...quote, quoteExpiresAt: new Date(Date.now() - 1_000).toISOString() };
+    const expired = await service.preflightUserPayment(PID, created.id);
+    expect(expired.ok).toBe(false);
+    expect(expired.checks.find((c) => c.id === "quote_not_expired")?.status).toBe("fail");
+
+    row.quote = { ...quote, privacyDisclosure: null };
+    const missing = await service.preflightUserPayment(PID, created.id);
+    expect(missing.ok).toBe(false);
+    expect(missing.checks.find((c) => c.id === "privacy_disclosure")?.status).toBe("fail");
+
+    row.quote = { ...quote, privacyDisclosure: { ...quote.privacyDisclosure, hides: ["<script>x</script>"] } };
+    const invalid = await service.preflightUserPayment(PID, created.id);
+    expect(invalid.ok).toBe(false);
+    expect(invalid.checks.find((c) => c.id === "privacy_disclosure")?.status).toBe("fail");
+  });
+
+  it("fails capability checks when the provider no longer supports chain, bounds or privacy mode", async () => {
+    let narrowed = false;
+    class ToggleCapsProvider extends MockPaymentProvider {
+      override capabilities() {
+        const caps = super.capabilities();
+        if (!narrowed) return caps;
+        return { ...caps, chains: ["eip155:1"], privacyModes: ["public"], minAmount: "999999999999999999999999" };
+      }
+    }
+    const { service, repo } = preflightSetup(new ToggleCapsProvider());
+    const created = await pending(service);
+    narrowed = true;
+
+    const result = await service.preflightUserPayment(PID, repo.intents.get(created.id)!.id);
+    expect(result.ok).toBe(false);
+    expect(result.checks.find((c) => c.id === "provider_route")?.status).toBe("fail");
+    expect(result.checks.find((c) => c.id === "provider_amount")?.status).toBe("fail");
+    expect(result.checks.find((c) => c.id === "provider_privacy_mode")?.status).toBe("fail");
+  });
+
+  it("fails closed when capabilities throw", async () => {
+    let throwCaps = false;
+    class ThrowingCapsProvider extends MockPaymentProvider {
+      override capabilities() {
+        if (throwCaps) throw new Error("caps failed with SECRET");
+        return super.capabilities();
+      }
+    }
+    const { service } = preflightSetup(new ThrowingCapsProvider());
+    const created = await pending(service);
+    throwCaps = true;
+    const result = await service.preflightUserPayment(PID, created.id);
+    expect(result.ok).toBe(false);
+    expect(result.checks.find((c) => c.id === "provider_capabilities")?.status).toBe("fail");
+    expect(JSON.stringify(result)).not.toContain("SECRET");
+  });
+
+  it("fails preview mismatch checks and route-unavailable checks", async () => {
+    class MismatchProvider extends MockPaymentProvider {
+      override async dryQuote(request: any) {
+        const preview = await super.dryQuote(request);
+        return { ...preview, destinationAmount: "1" };
+      }
+    }
+    const mismatch = preflightSetup(new MismatchProvider());
+    const createdMismatch = await pending(mismatch.service);
+    const mismatchResult = await mismatch.service.preflightUserPayment(PID, createdMismatch.id);
+    expect(mismatchResult.ok).toBe(false);
+    expect(mismatchResult.checks.find((c) => c.id === "preview_matches_quote")?.status).toBe("fail");
+    expect(mismatchResult.checks.find((c) => c.id === "provider_dry_quote")?.status).toBe("pass");
+
+    for (const override of [
+      { feeAsset: "eip155:1/erc20:0x0000000000000000000000000000000000000001" },
+      { feeAmount: "1" },
+      { maxFeeAmount: "99999999999999999999999999999" },
+    ]) {
+      class FeeMismatchProvider extends MockPaymentProvider {
+        override async dryQuote(request: any) {
+          const preview = await super.dryQuote(request);
+          return { ...preview, ...override };
+        }
+      }
+      const feeMismatch = preflightSetup(new FeeMismatchProvider());
+      const createdFee = await pending(feeMismatch.service);
+      const feeResult = await feeMismatch.service.preflightUserPayment(PID, createdFee.id);
+      expect(feeResult.ok).toBe(false);
+      const check = feeResult.checks.find((c) => c.id === "preview_matches_quote");
+      expect(check?.status).toBe("fail");
+      expect(check?.detail).toMatch(/fees do not match/i);
+    }
+
+    class UnavailableProvider extends MockPaymentProvider {
+      override async dryQuote(request: any) {
+        const preview = await super.dryQuote(request);
+        return { ...preview, routeAvailable: false, reason: "no_liquidity" };
+      }
+    }
+    const unavailable = preflightSetup(new UnavailableProvider());
+    const createdUnavailable = await pending(unavailable.service);
+    const unavailableResult = await unavailable.service.preflightUserPayment(PID, createdUnavailable.id);
+    expect(unavailableResult.ok).toBe(false);
+    expect(unavailableResult.checks.find((c) => c.id === "route_available")?.status).toBe("fail");
+    expect(unavailableResult.checks.find((c) => c.id === "route_available")?.detail).toContain("no_liquidity");
+  });
+
+  it("maps provider dry-quote failures to bounded fail checks without raw messages or preview", async () => {
+    class FailingProvider extends MockPaymentProvider {
+      override async dryQuote(): Promise<any> {
+        throw new PaymentProviderError(
+          "Authorization: Bearer SECRET-TOKEN raw provider body",
+          "provider_timeout",
+          true,
+        );
+      }
+    }
+    const failing = preflightSetup(new FailingProvider());
+    const created = await pending(failing.service);
+    const result = await failing.service.preflightUserPayment(PID, created.id);
+    expect(result.ok).toBe(false);
+    expect(result.preview).toBeUndefined();
+    const check = result.checks.find((c) => c.id === "provider_dry_quote");
+    expect(check?.status).toBe("fail");
+    expect(check?.detail).toContain("timed out");
+    expect(check?.detail).toContain("provider_timeout");
+    expect(JSON.stringify(result)).not.toContain("SECRET-TOKEN");
+    expect(JSON.stringify(result)).not.toContain("raw provider body");
+
+    class MalformedPreviewProvider extends MockPaymentProvider {
+      override async dryQuote(): Promise<any> {
+        return { sourceChain: "eip155:56" };
+      }
+    }
+    const malformed = preflightSetup(new MalformedPreviewProvider());
+    const createdMalformed = await pending(malformed.service);
+    const malformedResult = await malformed.service.preflightUserPayment(PID, createdMalformed.id);
+    expect(malformedResult.ok).toBe(false);
+    expect(malformedResult.preview).toBeUndefined();
+    expect(malformedResult.checks.find((c) => c.id === "provider_dry_quote")?.status).toBe("fail");
+
+    class UnexpectedErrorProvider extends MockPaymentProvider {
+      override async dryQuote(): Promise<any> {
+        throw new Error("unexpected SECRET");
+      }
+    }
+    const unexpected = preflightSetup(new UnexpectedErrorProvider());
+    const createdUnexpected = await pending(unexpected.service);
+    const unexpectedResult = await unexpected.service.preflightUserPayment(PID, createdUnexpected.id);
+    expect(unexpectedResult.ok).toBe(false);
+    expect(JSON.stringify(unexpectedResult)).not.toContain("SECRET");
+  });
+
+  it("marks provider_dry_quote skipped (not failed) when the provider does not support dry quotes", async () => {
+    class NoDryQuoteProvider extends MockPaymentProvider {
+      override capabilities() {
+        return { ...super.capabilities(), supportsDryQuote: false };
+      }
+      override async dryQuote(request: any) {
+        return super.dryQuote(request);
+      }
+    }
+    const unsupported = preflightSetup(new NoDryQuoteProvider());
+    const created = await pending(unsupported.service);
+    const drySpy = jest.spyOn(unsupported.provider as any, "dryQuote");
+    const result = await unsupported.service.preflightUserPayment(PID, created.id);
+    expect(result.ok).toBe(true);
+    expect(result.readOnly).toBe(true);
+    expect(result.preview).toBeUndefined();
+    expect(result.checks.find((c) => c.id === "provider_dry_quote")?.status).toBe("skipped");
+    expect(drySpy).not.toHaveBeenCalled();
+  });
+
+  it("keeps the existing kill switch effective while preflight stays read-only", async () => {
+    const { service, values, provider } = preflightSetup();
+    const created = await pending(service);
+    values.PID_AGENT_PAYMENTS_ENABLED = "false";
+    const drySpy = jest.spyOn(provider, "dryQuote");
+
+    await expectPaymentError(
+      service.requestPayment(CALLER, requestInput({ idempotencyKey: "idem-key-0002" })),
+      "feature_disabled",
+      "kill_switch",
+    );
+    const result = await service.preflightUserPayment(PID, created.id);
+    expect(result.readOnly).toBe(true);
+    expect(drySpy).toHaveBeenCalledTimes(1);
+    await expectPaymentError(
+      service.approvePayment(PID, created.id, {
+        expectedVersion: 1,
+        expectedDigest: "0".repeat(64),
+      }),
+      "conflict",
+    );
+  });
+});

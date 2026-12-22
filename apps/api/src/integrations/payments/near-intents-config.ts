@@ -2,6 +2,8 @@
 // Every credential/allowlist/bound is operator-configured and fails closed;
 // nothing here is derived from caller input.
 export const NEAR_INTENTS_PROVIDER_NAME = "near_intents";
+// Also the privacy-disclosure version stamp (frozen into each quote snapshot):
+// bump it whenever the provider's disclosure semantics or wording change.
 export const NEAR_INTENTS_PROVIDER_VERSION = "1.0.0";
 export const DEFAULT_NEAR_INTENTS_API_BASE = "https://1click.chaindefuser.com";
 

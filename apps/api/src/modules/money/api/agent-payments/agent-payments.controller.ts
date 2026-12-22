@@ -19,6 +19,7 @@ import type {
   ClaimAgentPaymentDispatchResponse,
   AgentPaymentErrorCode,
   AgentPaymentPage,
+  AgentPaymentPreflightResponse,
   AgentPaymentReceipt,
   AgentPaymentView,
   ApproveAgentPaymentResponse,
@@ -196,6 +197,22 @@ export class AgentPaymentsController {
         expectedVersion: dto.expectedVersion,
         reason: dto.reason,
       });
+    } catch (err) {
+      mapError(err);
+    }
+  }
+
+  /** Read-only preflight; body is ignored — terms always come from the frozen intent. */
+  @Post(":id/preflight")
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @UseGuards(JwtAuthGuard, FirstPartySessionGuard, CsrfOriginGuard)
+  async preflight(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("id", ParseUUIDPipe) id: string,
+  ): Promise<AgentPaymentPreflightResponse> {
+    try {
+      return await this.payments.preflightUserPayment(user.pid, id);
     } catch (err) {
       mapError(err);
     }

@@ -534,7 +534,7 @@ export class FiatSubAccountService {
   // --- authoritative reads (DOKU is the ledger) ---
 
   /**
-   * Live balance from DOKU. The spendable Saldo is the Unified Ledger POINT
+   * Live balance from DOKU. The spendable balance is the Unified Ledger POINT
    * balance (1:1 IDR peg); fiat IDR/pending are backing (admin/debug).
    * Local lastBalance is a timestamped cache only.
    */
@@ -1090,7 +1090,7 @@ export class FiatSubAccountService {
     const updated = row.kind === "deposit"
       ? await this.markPayment(row.id, this.mapSacToPayment(status), res.rawResponse)
       : await this.markTx(row.id, status, res.rawResponse);
-    // Paid deposits unlock the Saldo immediately: issue Unified Ledger points
+    // Paid deposits unlock the balance immediately: issue Unified Ledger points
     // (server-corroborated above — never on caller claims). Awaited so the
     // user sees usable balance right after "Check status".
     if (status === "settled" && row.kind === "deposit") {
@@ -1147,7 +1147,7 @@ export class FiatSubAccountService {
     }
     const updated = await this.markPayment(row.id, "success", { checkoutPaid: true });
     await this.issuePointsForDeposit(row.id, "sync");
-    // Internal fiat ledger (the live Saldo rail): same corroborated payment,
+    // Internal fiat ledger (the live balance rail): same corroborated payment,
     // own gate inside (never throws — issued only after re-corroboration).
     await this.ledger.issueForDeposit(row.id, "sync");
     return (await this.attachFeeStatus([this.toTxView((await this.prisma.fiatProviderTransaction.findFirst({ where: { id: row.id, pid: row.pid } })) ?? updated)]))[0];
@@ -1395,7 +1395,7 @@ export class FiatSubAccountService {
    * corroborated gross against the invoice (amount-match) before issuing.
    * Idempotent and never-throwing: safe to call from webhook, sync, and
    * sweep paths. A failed Treasury leg leaves the parent `partial` for the
-   * sweep to complete; the user leg is what unlocks the Saldo.
+   * sweep to complete; the user leg is what unlocks the balance.
    */
   private async issuePointsForDeposit(rowId: string, source: string): Promise<void> {
     const pre = await this.prisma.fiatProviderTransaction.findUnique({ where: { id: rowId } }).catch(() => null);
@@ -2879,7 +2879,7 @@ export class FiatSubAccountService {
         }
         if (corr.outcome === "paid") {
           await this.markPayment(row.id, "success", corr.raw);
-          // Paid deposits unlock the Saldo: issue Unified Ledger points via
+          // Paid deposits unlock the balance: issue Unified Ledger points via
           // the idempotent backend-only path (fire-and-forget — ack fast;
           // the sweep completes anything missed). Never on caller claims —
           // corroborated above, re-verified inside.
@@ -2995,7 +2995,7 @@ export class FiatSubAccountService {
       },
       update: {},
     });
-    // Corroborate server-side, then unlock the Saldo via the same idempotent
+    // Corroborate server-side, then unlock the balance via the same idempotent
     // issuance path (fire-and-forget: the webhook must ack fast).
     if (checkoutShaped) {
       try {

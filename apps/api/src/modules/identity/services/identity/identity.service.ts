@@ -43,7 +43,7 @@ export class IdentityService {
       if (!credential) throw new NotFoundException("Credential not found");
 
       const count = await tx.identityCredential.count({ where: { pid } });
-      if (count <= 1) throw new BadRequestException("Kamu butuh minimal satu credential untuk login");
+      if (count <= 1) throw new BadRequestException("You need at least one credential to log in");
 
       await tx.identityCredential.delete({ where: { id: credentialId } });
     });

@@ -33,7 +33,7 @@ const PATH: Record<Screen, string> = {
   sessions: "/sessions",
   connected: "/connected",
   "app-connections": "/apps",
-  "ai-assistants": "/ai-assistants",
+  "ai-assistants": "/agents",
   "agent-payments": "/agent/payments",
   "agent-payment": "/agent/payments",
 };
@@ -65,7 +65,7 @@ const SCREEN_BY_PATH: Record<string, Screen> = {
   "/sessions": "sessions",
   "/connected": "connected",
   "/apps": "app-connections",
-  "/ai-assistants": "ai-assistants",
+  "/agents": "ai-assistants",
   "/agent/payments": "agent-payments",
 };
 

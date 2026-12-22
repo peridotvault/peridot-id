@@ -23,10 +23,12 @@ import { readPref, writePref } from "../../shared/data/db";
 import { contractOf, historyAsset, SOL_COIN_KEY, type Coin, type InsightSnapshot } from "../../feat/chain/utils/coins";
 import { useClassificationCatalog } from "../../feat/chain/hooks/useClassificationCatalog";
 import { CoinIcon } from "../../feat/chain/components/CoinHoldings";
-import { BuyDrawer, type SwapDrawerToken } from "../../feat/chain/components/BuyDrawer";
-import { SOL_MINT, USDC_MINT, USDT_MINT } from "../../shared/data/swap";
+import { BuyDrawer } from "../../feat/chain/components/BuyDrawer";
+import { getCachedChains } from "../../shared/data/selectedChains";
+import { EVM_NATIVE_TOKEN, SOL_MINT, SUPPORTED_EVM_SWAP_REFERENCES, USDC_MINT, USDT_MINT } from "../../shared/data/swap";
 import { exploreDetail } from "../../shared/data/explore";
 import { buildRebalancePlan, type RebalanceMove } from "../../feat/chain/utils/rebalance";
+import { evmCommonTokens } from "../../feat/chain/utils/evmSwapTokens";
 import { createLatestSave, type LatestSave } from "../../feat/chain/utils/latestSave";
 import {
   BUCKETS,
@@ -74,6 +76,52 @@ function normalizeTargetKey(candidates: RebalanceMove["buyCandidates"], value: s
 function mintOfCoinKey(key: string): string | null {
   if (key === SOL_COIN_KEY) return SOL_MINT;
   return contractOf(key);
+}
+
+interface SwapDrawerToken {
+  mint: string;
+  symbol: string;
+  name: string;
+  decimals: number;
+  image?: string;
+  priceUsd?: number | null;
+}
+
+interface ResolvedEvmBuy {
+  chainReference: string;
+  address: string;
+  decimals: number;
+  symbol: string;
+  name: string;
+  image?: string;
+  priceUsd?: number | null;
+}
+
+type DrawerTarget =
+  | { kind: "solana"; sell: SwapDrawerToken; buy: SwapDrawerToken }
+  | { kind: "evm"; chainReference: string; sellAddress: string; buy: ResolvedEvmBuy };
+
+// CoinGecko no longer lists some bridged common tokens per EVM chain (e.g.
+// Binance-Peg USDC on BSC under usd-coin). Fall back to the wallet's canonical
+// common-token catalogue for these well-known CoinGecko ids.
+const COMMON_EVM_FALLBACK_BY_ID: Record<string, string> = {
+  "usd-coin": "USDC",
+  tether: "USDT",
+};
+
+const EVM_NETWORK_REFERENCE: Record<string, string> = {
+  ethereum: "1",
+  "binance-smart-chain": "56",
+  base: "8453",
+  "arbitrum-one": "42161",
+  "optimistic-ethereum": "10",
+  "polygon-pos": "137",
+};
+
+function evmLegOfMint(mint: string): { chainReference: string; address: string } | null {
+  const m = /^eip155:(\d+)(?::(0x[0-9a-fA-F]{40}))?$/.exec(mint);
+  if (!m) return null;
+  return { chainReference: m[1], address: (m[2] ?? EVM_NATIVE_TOKEN).toLowerCase() };
 }
 
 const pct = (share: number) => `${formatFixed(share * 100, 1)}%`;
@@ -331,8 +379,8 @@ export function Insight({
   /** Empty state: the portfolio needs Home to load it first. */
   onGoHome: () => void;
   onOpenClassification: () => void;
-  /** Rebalance via the existing Swap flow, optionally with a token pair. */
-  onSwap: (intent?: { sell?: string; buy?: string; amount?: string }) => void;
+  /** Rebalance: open the Swap screen (no preselected pair). */
+  onSwap: () => void;
   /** Open Settings → AI assistants (MCP connect shortcut). */
   onOpenAiAssistants: () => void;
 }) {
@@ -669,7 +717,7 @@ export function Insight({
     add({ mint: USDT_MINT, symbol: "USDT", name: "Tether USD", decimals: 6, priceUsd: 1 });
     return [...byMint.values()];
   }, [coins, rates?.solUsd, rates?.usdcUsd]);
-  const [resolvedBuyTokens, setResolvedBuyTokens] = useState<Record<string, SwapDrawerToken | null>>({});
+  const [resolvedBuyTokens, setResolvedBuyTokens] = useState<Record<string, { solana?: SwapDrawerToken; evm?: ResolvedEvmBuy[] } | null>>({});
   const requestedBuyTokenRef = useRef(new Set<string>());
   useEffect(() => {
     const pending = new Map<string, string>();
@@ -685,19 +733,52 @@ export function Insight({
     Promise.all([...pending.entries()].map(async ([key, id]) => {
       try {
         const detail = await exploreDetail(id);
-        const contract = detail.contracts.find((c) => c.network === "solana");
-        const mint = contract?.address;
-        if (!mint || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint) || typeof detail.decimals !== "number") return [key, null] as const;
         const move = rebalanceMoves.find((m) => m.buy.key === key);
         if (!move) return [key, null] as const;
-        return [key, {
-          mint,
-          symbol: (detail.symbol || move.buy.symbol).toUpperCase(),
-          name: detail.name || move.buy.name,
-          decimals: detail.decimals,
-          image: move.buy.imageUrl ?? detail.image ?? undefined,
-          priceUsd: typeof detail.priceUsd === "number" ? detail.priceUsd : null,
-        }] as const;
+        const symbol = (detail.symbol || move.buy.symbol).toUpperCase();
+        const name = detail.name || move.buy.name;
+        const image = move.buy.imageUrl ?? detail.image ?? undefined;
+        const solContract = detail.contracts.find((c) => c.network === "solana" && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(c.address));
+        const solDecimals = typeof solContract?.decimals === "number" ? solContract.decimals : detail.decimals;
+        const solana: SwapDrawerToken | undefined =
+          solContract && typeof solDecimals === "number"
+            ? {
+                mint: solContract.address,
+                symbol,
+                name,
+                decimals: solDecimals,
+                image,
+                priceUsd: typeof detail.priceUsd === "number" ? detail.priceUsd : null,
+              }
+            : undefined;
+        const evm: ResolvedEvmBuy[] = [];
+        for (const contract of detail.contracts) {
+          const chainReference = EVM_NETWORK_REFERENCE[contract.network];
+          if (!chainReference || !SUPPORTED_EVM_SWAP_REFERENCES.has(chainReference)) continue;
+          if (!/^0x[0-9a-fA-F]{40}$/.test(contract.address)) continue;
+          if (typeof contract.decimals !== "number") continue;
+          const address = contract.address.toLowerCase();
+          if (evm.some((row) => row.chainReference === chainReference && row.address === address)) continue;
+          evm.push({ chainReference, address, decimals: contract.decimals, symbol, name, image, priceUsd: typeof detail.priceUsd === "number" ? detail.priceUsd : null });
+        }
+        const fallbackSymbol = COMMON_EVM_FALLBACK_BY_ID[id];
+        if (fallbackSymbol) {
+          for (const chainReference of SUPPORTED_EVM_SWAP_REFERENCES) {
+            if (evm.some((row) => row.chainReference === chainReference)) continue;
+            const common = evmCommonTokens(chainReference).find((token) => token.symbol.toUpperCase() === fallbackSymbol);
+            if (!common) continue;
+            evm.push({
+              chainReference,
+              address: common.address.toLowerCase(),
+              decimals: common.decimals,
+              symbol: common.symbol.toUpperCase(),
+              name: common.name,
+              image,
+              priceUsd: typeof detail.priceUsd === "number" ? detail.priceUsd : null,
+            });
+          }
+        }
+        return [key, solana || evm.length > 0 ? { solana, ...(evm.length > 0 ? { evm } : {}) } : null] as const;
       } catch {
         return [key, null] as const;
       }
@@ -710,30 +791,6 @@ export function Insight({
       pending.forEach((_, key) => requestedBuyTokenRef.current.delete(key));
     };
   }, [rebalanceMoves, swapTokenChoices, resolvedBuyTokens]);
-  const allSwapChoices = useMemo(() => {
-    const list = [...swapTokenChoices];
-    for (const token of Object.values(resolvedBuyTokens)) {
-      if (token && !list.some((item) => item.mint === token.mint)) list.push(token);
-    }
-    return list;
-  }, [swapTokenChoices, resolvedBuyTokens]);
-  const tokenForBuy = (move: RebalanceMove): SwapDrawerToken | null => {
-    const resolved = resolvedBuyTokens[move.buy.key];
-    if (resolved) return resolved;
-    const mint = mintOfCoinKey(move.buy.key);
-    if (!mint) return null;
-    return swapTokenChoices.find((token) => token.mint === mint) ?? null;
-  };
-  const tradeableByMove = useMemo(() => {
-    const map = new Map<string, { sell: SwapDrawerToken; buy: SwapDrawerToken }>();
-    for (const move of rebalanceMoves) {
-      const sellMint = mintOfCoinKey(move.sell.coinKey);
-      const sell = sellMint ? swapTokenChoices.find((token) => token.mint === sellMint) : null;
-      const buy = tokenForBuy(move);
-      if (sell && buy && sell.mint !== buy.mint) map.set(move.id, { sell, buy });
-    }
-    return map;
-  }, [rebalanceMoves, swapTokenChoices, resolvedBuyTokens]);
   const moveAmountText = (move: RebalanceMove) => {
     const value = Math.min(move.sell.units, move.sellAmount);
     if (!(value > 0)) return "0";
@@ -742,6 +799,64 @@ export function Insight({
     const fixed = value.toFixed(places).replace(/\.?0+$/, "") || "0";
     return formatAmountInput(fixed, move.sell.decimals);
   };
+  const drawerTargetForMove = useMemo(() => {
+    const map = new Map<string, DrawerTarget>();
+    for (const move of rebalanceMoves) {
+      const sellMint = mintOfCoinKey(move.sell.coinKey);
+      const sell = sellMint ? swapTokenChoices.find((token) => token.mint === sellMint) : null;
+      const resolved = resolvedBuyTokens[move.buy.key];
+      const buyMint = mintOfCoinKey(move.buy.key);
+      const buySolana = resolved?.solana ?? (buyMint ? swapTokenChoices.find((token) => token.mint === buyMint) ?? null : null);
+      if (sell && buySolana && sell.mint !== buySolana.mint) {
+        map.set(move.id, { kind: "solana", sell, buy: buySolana });
+        continue;
+      }
+      const sellCoin = coins.find((coin) => coin.key === move.sell.coinKey);
+      const sellLegs = (sellCoin?.holdings ?? []).flatMap((h) => {
+        const leg = evmLegOfMint(h.mint);
+        if (!leg) return [];
+        try {
+          return BigInt(h.raw) > 0n ? [leg] : [];
+        } catch {
+          return [];
+        }
+      });
+      const buyEvm: ResolvedEvmBuy[] = [...(resolved?.evm ?? [])];
+      const buyCoin = coins.find((coin) => coin.key === move.buy.key);
+      for (const h of buyCoin?.holdings ?? []) {
+        const leg = evmLegOfMint(h.mint);
+        if (!leg) continue;
+        buyEvm.push({
+          ...leg,
+          decimals: h.decimals,
+          symbol: move.buy.symbol.toUpperCase(),
+          name: move.buy.name,
+          image: move.buy.imageUrl ?? undefined,
+          priceUsd: buyCoin?.priceUsd ?? null,
+        });
+      }
+      for (const sellLeg of sellLegs) {
+        const match = buyEvm.find((buy) => buy.chainReference === sellLeg.chainReference && buy.address !== sellLeg.address);
+        if (!match) continue;
+        map.set(move.id, {
+          kind: "evm",
+          chainReference: sellLeg.chainReference,
+          sellAddress: sellLeg.address,
+          buy: match,
+        });
+        break;
+      }
+    }
+    return map;
+  }, [rebalanceMoves, swapTokenChoices, resolvedBuyTokens, coins]);
+  const allSwapChoices = useMemo(() => {
+    const list = [...swapTokenChoices];
+    for (const resolved of Object.values(resolvedBuyTokens)) {
+      const token = resolved?.solana;
+      if (token && !list.some((item) => item.mint === token.mint)) list.push(token);
+    }
+    return list;
+  }, [swapTokenChoices, resolvedBuyTokens]);
   const removeTarget = (bucket: Bucket, key: string) => {
     const base = targetKeysFor(bucket);
     if (base.length <= 1) return;
@@ -874,13 +989,38 @@ export function Insight({
       }).slice(0, pickerQuery.trim() ? 40 : 15)
     : [];
 
-  const drawerBuyChoice = swapDrawerMove ? tokenForBuy(swapDrawerMove) : null;
-  const drawerBuyPrice = drawerBuyChoice?.priceUsd ?? null;
-  const drawerAmount = swapDrawerMove && drawerBuyPrice && drawerBuyPrice > 0 && drawerBuyChoice
+  const drawerTarget = swapDrawerMove ? drawerTargetForMove.get(swapDrawerMove.id) ?? null : null;
+  const drawerBuy: SwapDrawerToken | null = drawerTarget
+    ? drawerTarget.kind === "solana"
+      ? drawerTarget.buy
+      : {
+          mint: drawerTarget.buy.address,
+          symbol: drawerTarget.buy.symbol,
+          name: drawerTarget.buy.name,
+          decimals: drawerTarget.buy.decimals,
+          image: drawerTarget.buy.image,
+          priceUsd: drawerTarget.buy.priceUsd ?? null,
+        }
+    : null;
+  const drawerBuyPrice = drawerBuy?.priceUsd ?? null;
+  const drawerAmount = swapDrawerMove && drawerBuy && drawerBuyPrice && drawerBuyPrice > 0
     ? (() => {
-        const digits = Math.min(9, Math.max(0, drawerBuyChoice.decimals));
+        const digits = Math.min(9, Math.max(0, drawerBuy.decimals));
         const fixed = (swapDrawerMove.notionalUsd / drawerBuyPrice).toFixed(digits).replace(/\.?0+$/, "");
-        return formatAmountInput(fixed || "0", drawerBuyChoice.decimals);
+        return formatAmountInput(fixed || "0", drawerBuy.decimals);
+      })()
+    : undefined;
+  const drawerEvmTargets = drawerTarget?.kind === "evm"
+    ? (() => {
+        const chain = (getCachedChains() ?? []).find(
+          (c) => c.namespace === "eip155" && c.reference === drawerTarget.chainReference,
+        );
+        return [{
+          chainReference: drawerTarget.chainReference,
+          chainName: chain?.name ?? `Chain ${drawerTarget.chainReference}`,
+          tokenAddress: drawerTarget.buy.address,
+          decimals: drawerTarget.buy.decimals,
+        }];
       })()
     : undefined;
 
@@ -1046,8 +1186,8 @@ export function Insight({
                       </Pressable>
                       <Pressable
                         onPress={() => {
-                          if (!tradeableByMove.has(move.id)) {
-                            toast.error("Maaf, token ini belum bisa di-trade.");
+                          if (!drawerTargetForMove.has(move.id)) {
+                            toast.error("This token pair isn't available to swap yet.");
                             return;
                           }
                           setSwapDrawerMove(move);
@@ -1055,9 +1195,9 @@ export function Insight({
                         accessibilityLabel={`Swap ${move.sell.symbol} to ${move.buy.symbol}`}
                       >
                         <span
-                          title={tradeableByMove.has(move.id) ? undefined : "This token pair is not available for swap on Solana"}
+                          title={drawerTargetForMove.has(move.id) ? undefined : "This token pair isn't available to swap yet"}
                           className={`flex h-9 items-center gap-1.5 rounded-md border px-3 text-xs font-medium ${
-                            tradeableByMove.has(move.id)
+                            drawerTargetForMove.has(move.id)
                               ? "border-border bg-elevated text-foreground hover:bg-hover"
                               : "cursor-not-allowed border-line bg-card text-muted-foreground opacity-50"
                           }`}
@@ -1218,19 +1358,27 @@ export function Insight({
         )}
       </BottomSheet>
 
+
       <BuyDrawer
         visible={swapDrawerMove !== null}
         onClose={() => setSwapDrawerMove(null)}
         heldCoins={coins}
-        outputMint={drawerBuyChoice?.mint ?? ""}
-        outputSymbol={swapDrawerMove?.buy.symbol ?? ""}
-        outputName={swapDrawerMove?.buy.name ?? ""}
-        outputDecimals={drawerBuyChoice?.decimals ?? 9}
-        outputImage={swapDrawerMove?.buy.imageUrl ?? undefined}
+        outputMint={drawerTarget?.kind === "solana" ? drawerTarget.buy.mint : ""}
+        outputSymbol={drawerBuy?.symbol ?? swapDrawerMove?.buy.symbol ?? ""}
+        outputName={drawerBuy?.name ?? swapDrawerMove?.buy.name ?? ""}
+        outputDecimals={drawerBuy?.decimals ?? 9}
+        outputImage={drawerBuy?.image ?? swapDrawerMove?.buy.imageUrl ?? undefined}
         outputPriceUsd={drawerBuyPrice}
         mode="swap"
         outputChoices={allSwapChoices}
-        initialPayMint={swapDrawerMove ? mintOfCoinKey(swapDrawerMove.sell.coinKey) : null}
+        evmTargets={drawerEvmTargets}
+        initialPayMint={
+          drawerTarget?.kind === "solana"
+            ? drawerTarget.sell.mint
+            : drawerTarget?.kind === "evm"
+              ? drawerTarget.sellAddress
+              : null
+        }
         initialAmount={drawerAmount}
       />
 

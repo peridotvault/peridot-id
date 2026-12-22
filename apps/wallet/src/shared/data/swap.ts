@@ -6,6 +6,8 @@ export const SUPPORTED_EVM_SWAP_REFERENCES: ReadonlySet<string> = new Set(["1", 
 
 export interface EvmSwapQuote {
   chainReference: string;
+  /** Swap aggregator that produced the route. */
+  provider: string;
   tokenIn: string;
   tokenOut: string;
   amountIn: string;
@@ -25,12 +27,70 @@ export interface EvmSwapQuote {
   deadline: number;
 }
 
+export interface SwapBrand {
+  key: string;
+  label: string;
+  /** Bundled logo path under /swap; omitted for unknown labels. */
+  logo?: string;
+}
+
+const SWAP_BRANDS: Readonly<Record<string, SwapBrand>> = {
+  kyberswap: { key: "kyberswap", label: "KyberSwap", logo: "/swap/kyberswap.jpg" },
+  jupiter: { key: "jupiter", label: "Jupiter", logo: "/swap/jupiter.png" },
+  pancakeswap: { key: "pancakeswap", label: "PancakeSwap", logo: "/swap/pancakeswap.png" },
+  uniswap: { key: "uniswap", label: "Uniswap", logo: "/swap/uniswap.png" },
+  raydium: { key: "raydium", label: "Raydium", logo: "/swap/raydium.jpg" },
+  nearintents: { key: "nearintents", label: "NEAR Intents" },
+  mock: { key: "mock", label: "Mock (simulated)" },
+};
+
+const ROUTE_MATCHERS: ReadonlyArray<{ key: string; test: RegExp }> = [
+  { key: "pancakeswap", test: /pancake/i },
+  { key: "uniswap", test: /uniswap/i },
+  { key: "kyberswap", test: /kyber/i },
+  { key: "jupiter", test: /jupiter/i },
+  { key: "raydium", test: /raydium/i },
+];
+
+/** Provider brand for the quote card (KyberSwap / Jupiter / ...). */
+export function swapProviderBrand(provider: string | null | undefined): SwapBrand {
+  const raw = (provider ?? "").trim();
+  const key = raw.toLowerCase().replace(/[_\s-]/g, "");
+  return SWAP_BRANDS[key] ?? { key, label: raw || "Unknown provider" };
+}
+
+/** Human-readable swap aggregator name for review UI. */
+export function swapProviderLabel(provider: string | null | undefined): string {
+  return swapProviderBrand(provider).label;
+}
+
+/** Map raw Kyber/Jupiter route labels to branded DEX entries, deduped by DEX. */
+export function swapRouteBrands(labels: readonly string[] | null | undefined): SwapBrand[] {
+  const out: SwapBrand[] = [];
+  const seen = new Set<string>();
+  for (const raw of labels ?? []) {
+    const label = String(raw ?? "").trim();
+    if (!label) continue;
+    const matched = ROUTE_MATCHERS.find((m) => m.test.test(label));
+    const brand: SwapBrand = matched
+      ? SWAP_BRANDS[matched.key]
+      : { key: label.toLowerCase(), label };
+    if (seen.has(brand.key)) continue;
+    seen.add(brand.key);
+    out.push(brand);
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+
 export const SOL_MINT = "So11111111111111111111111111111111111111112";
 export const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 export const USDT_MINT = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB";
 
 export interface SwapQuote {
   quoteId: string;
+  /** Swap aggregator that produced the route. */
+  provider: string;
   inputMint: string;
   outputMint: string;
   inAmount: string;

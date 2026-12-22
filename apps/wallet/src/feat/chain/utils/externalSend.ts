@@ -9,7 +9,12 @@
 // deadline, and once the extension has been asked to sign/broadcast a later
 // policy change cannot recall the transaction. The pre-signer check (including
 // the remaining deadline margin) is the last enforceable point.
-import { buildExternalSwap, buildExternalTransfer, type ExternalSwapCall } from "@peridotvault/pid-solana";
+import {
+  buildExternalSwap,
+  buildExternalTransfer,
+  simulateTransaction,
+  type ExternalSwapCall,
+} from "@peridotvault/pid-solana";
 import { EVM_NATIVE_TOKEN } from "../../../shared/data/swap.ts";
 
 interface InjectedSolana {
@@ -176,6 +181,10 @@ export async function swapWithPhantom(input: {
     calls: input.calls,
     lookupTables: input.lookupTables,
   });
+  const simulation = await simulateTransaction(transaction, input.rpcUrl);
+  if (!simulation.ok) {
+    throw new Error(simulation.error ?? "The swap transaction would fail on-chain — nothing was signed or sent.");
+  }
   const { signature } = await provider
     .signAndSendTransaction(transaction)
     .catch((e: unknown) => {
@@ -238,6 +247,169 @@ async function readEvmAllowance(rpcUrl: string, token: string, owner: string, sp
   const json = (await res.json()) as { result?: unknown };
   if (typeof json.result !== "string" || !/^0x[0-9a-fA-F]+$/.test(json.result)) throw new Error("Invalid allowance response");
   return BigInt(json.result);
+}
+
+const EVM_SIMULATION_TIMEOUT_MS = 5000;
+
+export interface EvmSimulationInput {
+  rpcUrl: string | string[];
+  from: string;
+  to: string;
+  /** Base units (decimal string): native value, or the ERC-20 transfer amount when `contract` is set. */
+  amount?: string;
+  /** ERC-20 contract — builds `transfer(to, amount)` calldata. */
+  contract?: string;
+  /** Raw calldata (overrides `contract`). */
+  data?: string;
+  timeoutMs?: number;
+}
+
+type EvmSimulationKind = "native" | "erc20_transfer" | "raw";
+
+interface EvmRpcTransaction {
+  from: string;
+  to: string;
+  value: string;
+  data?: string;
+  kind: EvmSimulationKind;
+}
+
+function evmHexAmount(amount: string | undefined): string {
+  const value = BigInt(amount || "0");
+  if (value < BigInt(0)) throw new Error("negative amount");
+  return `0x${value.toString(16)}`;
+}
+
+function evmSimulationTransaction(input: EvmSimulationInput): EvmRpcTransaction {
+  if (input.data !== undefined) {
+    return { from: input.from, to: input.to, value: evmHexAmount(input.amount), data: input.data, kind: "raw" };
+  }
+  if (input.contract) {
+    if (!input.amount) throw new Error("missing amount");
+    return {
+      from: input.from,
+      to: input.contract,
+      value: "0x0",
+      data: erc20TransferData(input.to, input.amount),
+      kind: "erc20_transfer",
+    };
+  }
+  return { from: input.from, to: input.to, value: evmHexAmount(input.amount), kind: "native" };
+}
+
+function evmRpcErrorText(error: unknown): string {
+  if (typeof error === "string") return error;
+  if (!error || typeof error !== "object") return "";
+  const e = error as { message?: unknown; data?: unknown };
+  const parts: string[] = [];
+  if (typeof e.message === "string") parts.push(e.message);
+  if (typeof e.data === "string") parts.push(e.data);
+  else if (e.data && typeof e.data === "object") {
+    const nested = (e.data as { message?: unknown }).message;
+    if (typeof nested === "string") parts.push(nested);
+  }
+  return parts.join(" ").trim();
+}
+
+/** Map a JSON-RPC simulation error to readable copy; `definitive` stops endpoint failover. */
+function evmSimulationReason(error: unknown): { message: string; definitive: boolean } {
+  const text = evmRpcErrorText(error);
+  if (/insufficient funds|insufficient balance/i.test(text)) {
+    return {
+      message: "This wallet doesn't have enough funds for the transfer and network fee. Nothing was signed or sent.",
+      definitive: true,
+    };
+  }
+  if (/execution reverted|revert/i.test(text)) {
+    return { message: "The transfer would fail on-chain (it reverted). Nothing was signed or sent.", definitive: true };
+  }
+  return { message: "The network RPC couldn't simulate the transfer. Nothing was signed or sent.", definitive: false };
+}
+
+async function evmSimulateCall(
+  method: "eth_call" | "eth_estimateGas",
+  tx: EvmRpcTransaction,
+  urls: string[],
+  timeoutMs: number,
+): Promise<void> {
+  const { kind, ...rpcTx } = tx;
+  const params = method === "eth_call" ? [rpcTx, "latest"] : [rpcTx];
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method, params });
+  let lastError = "Couldn't reach the network RPC to simulate the transfer. Nothing was signed or sent.";
+  for (const url of urls) {
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (e) {
+      const timedOut = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
+      lastError = timedOut
+        ? "The network RPC didn't respond in time — the transfer wasn't simulated. Nothing was signed or sent."
+        : "Couldn't reach the network RPC to simulate the transfer. Nothing was signed or sent.";
+      continue;
+    }
+    if (!res.ok) {
+      lastError = `The network RPC returned an error (HTTP ${res.status}) — the transfer wasn't simulated. Nothing was signed or sent.`;
+      continue;
+    }
+    let json: { result?: unknown; error?: unknown };
+    try {
+      json = (await res.json()) as { result?: unknown; error?: unknown };
+    } catch {
+      lastError = "The network RPC returned an invalid simulation response. Nothing was signed or sent.";
+      continue;
+    }
+    if (json.error !== undefined && json.error !== null) {
+      const reason = evmSimulationReason(json.error);
+      if (reason.definitive) throw new Error(reason.message);
+      lastError = reason.message;
+      continue;
+    }
+    if (typeof json.result !== "string" || !/^0x[0-9a-fA-F]*$/.test(json.result)) {
+      lastError = "The network RPC returned an invalid simulation response. Nothing was signed or sent.";
+      continue;
+    }
+    if (method === "eth_estimateGas") {
+      if (!/^0x[0-9a-fA-F]+$/.test(json.result) || BigInt(json.result) <= BigInt(0)) {
+        lastError = "The network RPC returned an invalid gas estimate — the transfer wasn't simulated. Nothing was signed or sent.";
+        continue;
+      }
+    }
+    // ERC-20 `transfer` returns ABI bool: all-zero 32-byte word = false.
+    if (method === "eth_call" && kind === "erc20_transfer" && /^0x0{64}$/i.test(json.result)) {
+      throw new Error("The token contract rejected the transfer — nothing was signed or sent.");
+    }
+    return;
+  }
+  throw new Error(lastError);
+}
+
+/**
+ * Read-only funding simulation for an external EVM wallet (PRD §5.7): runs
+ * `eth_call` + `eth_estimateGas` against the chain RPC before any signer
+ * prompt. Reverts, insufficient funds, timeouts and RPC errors throw readable
+ * messages — never treated as success.
+ */
+export async function simulateEvmTransaction(input: EvmSimulationInput): Promise<void> {
+  const urls = (Array.isArray(input.rpcUrl) ? input.rpcUrl : [input.rpcUrl]).filter(
+    (url) => typeof url === "string" && url.length > 0,
+  );
+  if (urls.length === 0) {
+    throw new Error("No network RPC is configured for this chain — the transfer wasn't simulated. Nothing was signed or sent.");
+  }
+  let tx: EvmRpcTransaction;
+  try {
+    tx = evmSimulationTransaction(input);
+  } catch {
+    throw new Error("The transfer details are invalid — it couldn't be simulated. Nothing was signed or sent.");
+  }
+  const timeoutMs = input.timeoutMs ?? EVM_SIMULATION_TIMEOUT_MS;
+  await evmSimulateCall("eth_call", tx, urls, timeoutMs);
+  await evmSimulateCall("eth_estimateGas", tx, urls, timeoutMs);
 }
 
 export async function waitForEvmTransaction(rpcUrl: string, hash: string, timeoutMs = 60_000): Promise<boolean> {
@@ -323,6 +495,16 @@ export async function swapWithEvmWallet(input: {
   } catch {
     throw new Error("Invalid transaction value");
   }
+  // Read-only router preflight after any approval has landed (PRD §7.2): throws
+  // readable errors on revert/insufficient funds/RPC failure so the wallet
+  // prompt never opens. The wallet's own confirmation stays final authority.
+  await simulateEvmTransaction({
+    rpcUrl: input.rpcUrl,
+    from: input.from,
+    to: input.routerAddress,
+    amount: input.transactionValue || "0",
+    data: input.data,
+  });
   const hash = await provider
     .request({
       method: "eth_sendTransaction",

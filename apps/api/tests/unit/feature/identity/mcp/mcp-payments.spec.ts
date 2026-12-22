@@ -185,6 +185,45 @@ describe("MCP agent payment tools", () => {
     expect(toolError(receipt)).toBe(false);
   });
 
+  it("returns nested privacy disclosure on get payment and receipt results", async () => {
+    const PAYMENT_ID = "00000000-0000-4000-8000-000000000000";
+    const disclosure = {
+      hides: ["Requested confidential swap execution on the provider's private shard."],
+      leaks: ["Source-chain deposit and destination-chain payout remain public."],
+      trust: ["The provider's private shard infrastructure."],
+      notes: "Based on provider documentation.",
+      basis: "documented",
+    };
+    const { service } = setup({
+      payments: {
+        getPayment: jest.fn(async () => ({
+          id: "pay-1",
+          status: "pending_approval",
+          version: 2,
+          quote: { privacyMode: "basic", privacyDisclosure: disclosure },
+        })),
+        getPaymentReceipt: jest.fn(async () => ({
+          id: "pay-1",
+          status: "completed",
+          privacyDisclosure: disclosure,
+        })),
+      },
+    });
+    const payment = await service.handle(
+      rpc("tools/call", { name: "peridot.get_payment", arguments: { id: PAYMENT_ID } }),
+      AUTH,
+    );
+    expect(toolError(payment)).toBe(false);
+    expect(JSON.parse(toolText(payment)).quote.privacyDisclosure).toEqual(disclosure);
+
+    const receipt = await service.handle(
+      rpc("tools/call", { name: "peridot.get_payment_receipt", arguments: { id: PAYMENT_ID } }),
+      AUTH,
+    );
+    expect(toolError(receipt)).toBe(false);
+    expect(JSON.parse(toolText(receipt)).privacyDisclosure).toEqual(disclosure);
+  });
+
   it("surfaces structured non-disclosing errors and hides unexpected failures", async () => {
     const notFound = jest.fn(async () => {
       throw new AgentPaymentError("not_found", "Payment not found");

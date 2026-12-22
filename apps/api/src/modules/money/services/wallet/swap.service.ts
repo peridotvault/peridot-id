@@ -24,6 +24,8 @@ export interface SwapQuoteInput {
 
 export interface SwapQuoteView {
   quoteId: string;
+  /** Swap aggregator that produced the route. */
+  provider: string;
   inputMint: string;
   outputMint: string;
   inAmount: string;
@@ -205,6 +207,7 @@ export class SwapService {
     }
     return {
       quoteId,
+      provider: "jupiter",
       inputMint: built.inputMint,
       outputMint: built.outputMint,
       inAmount: built.inAmount,

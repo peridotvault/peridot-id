@@ -5,7 +5,11 @@ import type {
   AdmitAgentPaymentDispatchRequest,
   AgentPaymentDetailView,
   AgentPaymentFundingPlan,
+  AgentPaymentPrivacyDisclosure,
   AgentPaymentPrivacyMode,
+  AgentPaymentPreflightCheck,
+  AgentPaymentPreflightCheckStatus,
+  AgentPaymentPreflightResponse,
   AgentPaymentSigningPlan,
   AgentPaymentStatus,
   AgentPaymentSummary,
@@ -250,6 +254,188 @@ const PRIVACY_COPY: Record<AgentPaymentPrivacyMode, { label: string; detail: str
 
 export function privacyModeInfo(mode: AgentPaymentPrivacyMode): { label: string; detail: string } {
   return PRIVACY_COPY[mode] ?? PRIVACY_COPY.public;
+}
+
+/** Human-readable provider name for review/receipt UI. */
+export function agentProviderLabel(provider: string): string {
+  const raw = (provider ?? "").trim();
+  const key = raw.toLowerCase();
+  if (key === "near_intents") return "NEAR Intents";
+  if (key === "mock") return "Mock (simulated)";
+  return raw || "Unknown provider";
+}
+
+// Mirrors the API's stored-disclosure bounds; anything outside them falls back
+// to the conservative mode copy instead of rendering untrusted text.
+const DISCLOSURE_ITEMS_MAX = 8;
+const DISCLOSURE_ITEM_MAX = 240;
+const DISCLOSURE_NOTES_MAX = 400;
+const DISCLOSURE_CONTROL_RE = /[\u0000-\u001f\u007f]/g;
+const DISCLOSURE_TAG_RE = /<\/?[A-Za-z][^>]*>/g;
+const DISCLOSURE_BASIS_LABELS: Record<string, string> = {
+  documented: "Provider documentation",
+  validated: "Validated",
+};
+
+function cleanDisclosureText(value: unknown, max: number): string | null {
+  if (typeof value !== "string") return null;
+  const cleaned = value.replace(DISCLOSURE_TAG_RE, "").replace(DISCLOSURE_CONTROL_RE, " ").replace(/\s+/g, " ").trim();
+  if (cleaned.length === 0 || cleaned.length > max) return null;
+  return cleaned;
+}
+
+function cleanDisclosureList(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length === 0 || value.length > DISCLOSURE_ITEMS_MAX) return null;
+  const out: string[] = [];
+  for (const item of value) {
+    const clean = cleanDisclosureText(item, DISCLOSURE_ITEM_MAX);
+    if (clean === null) return null;
+    out.push(clean);
+  }
+  return out;
+}
+
+function sanitizeDisclosure(value: unknown): AgentPaymentPrivacyDisclosure | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  const basisLabel = typeof row.basis === "string" ? DISCLOSURE_BASIS_LABELS[row.basis] : undefined;
+  if (!basisLabel) return null;
+  const hides = cleanDisclosureList(row.hides);
+  const leaks = cleanDisclosureList(row.leaks);
+  const trust = cleanDisclosureList(row.trust);
+  if (!hides || !leaks || !trust) return null;
+  let notes: string | undefined;
+  if (row.notes !== undefined) {
+    const clean = cleanDisclosureText(row.notes, DISCLOSURE_NOTES_MAX);
+    if (clean === null) return null;
+    notes = clean;
+  }
+  return {
+    hides,
+    leaks,
+    trust,
+    ...(notes !== undefined ? { notes } : {}),
+    basis: row.basis as AgentPaymentPrivacyDisclosure["basis"],
+  };
+}
+
+export interface PrivacyDisclosureView {
+  modeLabel: string;
+  hides: string[];
+  leaks: string[];
+  trust: string[];
+  notes: string | null;
+  basisLabel: string | null;
+  /** True when no valid stored disclosure exists and `detail` is the mode fallback copy. */
+  legacy: boolean;
+  detail: string | null;
+}
+
+/** Resolve the provider disclosure frozen with the quote/receipt, else mode copy. */
+export function privacyDisclosureView(
+  disclosure: AgentPaymentPrivacyDisclosure | null | undefined,
+  mode: AgentPaymentPrivacyMode,
+): PrivacyDisclosureView {
+  const info = privacyModeInfo(mode);
+  const clean = sanitizeDisclosure(disclosure);
+  if (!clean) {
+    return {
+      modeLabel: info.label,
+      hides: [],
+      leaks: [],
+      trust: [],
+      notes: null,
+      basisLabel: null,
+      legacy: true,
+      detail: info.detail,
+    };
+  }
+  return {
+    modeLabel: info.label,
+    hides: clean.hides,
+    leaks: clean.leaks,
+    trust: clean.trust,
+    notes: clean.notes ?? null,
+    basisLabel: DISCLOSURE_BASIS_LABELS[clean.basis],
+    legacy: false,
+    detail: null,
+  };
+}
+
+// ---- Read-only preflight display (PRD §5.6) ------------------------------
+
+const PREFLIGHT_CHECKS_MAX = 32;
+const PREFLIGHT_ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
+const PREFLIGHT_LABEL_MAX = 160;
+const PREFLIGHT_DETAIL_MAX = 400;
+
+const PREFLIGHT_STATUS_VIEW: Record<AgentPaymentPreflightCheckStatus, { label: string; tone: StatusTone }> = {
+  pass: { label: "Passed", tone: "done" },
+  warn: { label: "Warning", tone: "pending" },
+  fail: { label: "Failed", tone: "danger" },
+  skipped: { label: "Skipped", tone: "muted" },
+};
+
+export function preflightStatusView(status: unknown): { label: string; tone: StatusTone } {
+  return PREFLIGHT_STATUS_VIEW[status as AgentPaymentPreflightCheckStatus] ?? { label: "Unknown", tone: "pending" };
+}
+
+export interface PreflightCheckView {
+  id: string;
+  label: string;
+  status: AgentPaymentPreflightCheckStatus;
+  statusLabel: string;
+  tone: StatusTone;
+  detail: string | null;
+}
+
+export interface PreflightView {
+  ok: boolean;
+  checks: PreflightCheckView[];
+}
+
+/** Bounded plain-text view of the API preflight response — never renders raw provider text. */
+export function preflightView(response: AgentPaymentPreflightResponse | null | undefined): PreflightView {
+  const rawChecks = Array.isArray(response?.checks) ? response.checks : [];
+  const checks: PreflightCheckView[] = [];
+  const usedIds = new Set<string>();
+  for (let i = 0; i < rawChecks.length && checks.length < PREFLIGHT_CHECKS_MAX; i++) {
+    const raw = rawChecks[i] as Partial<AgentPaymentPreflightCheck> | null | undefined;
+    if (!raw || typeof raw !== "object") continue;
+    const label = cleanDisclosureText(raw.label, PREFLIGHT_LABEL_MAX) ?? "Preflight check";
+    const known = typeof raw.status === "string" && Object.prototype.hasOwnProperty.call(PREFLIGHT_STATUS_VIEW, raw.status);
+    const status: AgentPaymentPreflightCheckStatus = known ? (raw.status as AgentPaymentPreflightCheckStatus) : "warn";
+    const view = known ? PREFLIGHT_STATUS_VIEW[status] : { label: "Unknown", tone: "pending" as StatusTone };
+    let id = typeof raw.id === "string" && PREFLIGHT_ID_RE.test(raw.id) ? raw.id : `check_${i}`;
+    if (usedIds.has(id)) id = `${id}_${i}`;
+    usedIds.add(id);
+    const detail =
+      raw.detail === undefined || raw.detail === null ? null : cleanDisclosureText(raw.detail, PREFLIGHT_DETAIL_MAX);
+    checks.push({ id, label, status, statusLabel: view.label, tone: view.tone, detail });
+  }
+  return { ok: response?.ok === true, checks };
+}
+
+export function isPreflightUnavailable(failure: AgentPaymentFailure): boolean {
+  return failure.code === "feature_disabled" && failure.reason === "preflight_disabled";
+}
+
+/** Preflight error copy: distinguishes the server preflight flag from the payment kill switch. */
+export function preflightErrorMessage(failure: AgentPaymentFailure): string {
+  if (isPreflightUnavailable(failure)) return "Preflight isn't available on this server right now.";
+  if (failure.code === "conflict") {
+    if (failure.reason === "expired") {
+      return "This payment request expired — preflight can't run. Nothing was signed or sent.";
+    }
+    if (failure.reason === "already_dispatched") {
+      return "Preflight only runs before dispatch — this payment was already submitted.";
+    }
+    if (failure.reason === "quote_unavailable") {
+      return "The frozen quote isn't available, so preflight can't run.";
+    }
+    return "Preflight only runs while this payment awaits review — nothing was signed or sent.";
+  }
+  return agentPaymentErrorMessage(failure);
 }
 
 export function purposeSummary(purpose: string, max = 120): string {

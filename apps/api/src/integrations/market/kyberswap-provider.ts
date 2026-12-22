@@ -152,7 +152,13 @@ export class KyberSwapProvider {
         chargeFeeBy?: unknown;
         isInBps?: unknown;
       } | undefined;
-      const feeAmounts = Array.isArray(extra?.feeAmount) ? extra.feeAmount.map(String) : [];
+      // Kyber returns feeAmount as a string ("50") on /routes; accept the
+      // historical array shape too so both API shapes validate the same.
+      const feeAmounts = Array.isArray(extra?.feeAmount)
+        ? extra.feeAmount.map(String)
+        : typeof extra?.feeAmount === "string"
+          ? [extra.feeAmount]
+          : [];
       if (
         !extra
         || String(extra.feeReceiver ?? "").toLowerCase() !== normalizeEvmSwapToken(input.feeReceiver)
@@ -202,6 +208,9 @@ export class KyberSwapProvider {
     if (typeof hash !== "string" || !/^0x[0-9a-fA-F]+$/.test(hash) || hash.length <= 2) throw new Error("Invalid Kyber calldata");
     if (typeof transactionValue !== "string" || !/^\d+$/.test(transactionValue)) throw new Error("Invalid Kyber tx value");
     const amountIn = typeof data.amountIn === "string" && /^\d+$/.test(data.amountIn) ? data.amountIn : String(input.routeSummary.amountIn ?? "");
+    if (!/^\d+$/.test(amountIn) || amountIn !== String(input.routeSummary.amountIn ?? "")) {
+      throw new Error("Kyber build input amount mismatch");
+    }
     const amountOut = typeof data.amountOut === "string" && /^\d+$/.test(data.amountOut) ? data.amountOut : String(input.routeSummary.amountOut ?? "");
     if (BigInt(amountOut) <= 0n) throw new Error("Invalid Kyber build output amount");
     return {

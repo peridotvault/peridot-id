@@ -4,7 +4,7 @@ import { play } from "../../../shared/sfx/player";
 import { mutateFiat } from "../../../shared/data/fiatCache";
 
 /**
- * Check a pending deposit against DOKU and unlock the Saldo when paid.
+ * Check a pending deposit against DOKU and unlock the balance when paid.
  * Webhooks cannot reach local dev (and may lag in prod), so the wallet
  * corroborates on demand — same server-side path as the webhook, never
  * trust-based. Safe to tap repeatedly; duplicate checks are no-ops.
@@ -20,7 +20,7 @@ export function useCheckoutSync(peridot: PeridotClient) {
     try {
       const tx = await mutateFiat(() => peridot.fiat.syncTransaction(intent.id));
       if (tx.providerStatus === "settled" || tx.providerStatus === "success") {
-        setSyncMsg("Payment confirmed — your Saldo is updated. You can go back.");
+        setSyncMsg("Payment confirmed — your balance is updated. You can go back.");
         setPending(null);
         play("purchased");
       } else if (["failed", "cancelled", "expired"].includes(tx.providerStatus)) {

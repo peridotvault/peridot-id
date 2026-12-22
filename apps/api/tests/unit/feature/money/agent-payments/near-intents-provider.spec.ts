@@ -11,6 +11,7 @@ import type { NearIntentsFetch } from "../../../../../src/integrations/payments/
 import {
   PaymentProviderError,
   PAYMENT_PROVIDER,
+  validatePrivacyDisclosure,
   type PaymentQuoteRequest,
 } from "../../../../../src/integrations/payments/payment-provider";
 import { MockPaymentProvider } from "../../../../../src/integrations/payments/mock-payment-provider";
@@ -221,6 +222,7 @@ describe("NearIntentsPaymentProvider", () => {
         name: "near_intents",
         version: "1.0.0",
         simulated: false,
+        supportsDryQuote: true,
         chains: ["eip155:56", "eip155:8453"],
         assets: [BSC_USDC, BASE_USDC],
         privacyModes: ["basic", "advanced"],
@@ -283,7 +285,35 @@ describe("NearIntentsPaymentProvider", () => {
         privacyMode: "basic",
         // Provider deadline (00:04) is earlier than server TTL (00:05).
         expiresAt: new Date("2026-12-21T00:04:00Z"),
+        privacyDisclosure: expect.objectContaining({ basis: "documented" }),
       });
+    });
+
+    it("returns a valid conservative disclosure for every privacy mode", async () => {
+      const modes = ["public", "basic", "advanced"] as const;
+      for (const mode of modes) {
+        const { provider } = makeProvider(
+          () => jsonResponse(quotePayload({ quoteRequest: { confidentiality: mode } })),
+          { privacyModes: [...modes] },
+        );
+        const quote = await provider.quote({ ...baseRequest, privacyMode: mode });
+        const disclosure = validatePrivacyDisclosure(quote.privacyDisclosure);
+        expect(disclosure).toEqual(quote.privacyDisclosure);
+        expect(disclosure?.basis).toBe("documented");
+        const text = JSON.stringify(disclosure).toLowerCase();
+        for (const banned of ["anonymous", "unlinkable", "untraceable", "fully private"]) {
+          expect(text).not.toContain(banned);
+        }
+        if (mode === "public") {
+          expect(quote.privacyDisclosure.hides[0]).toMatch(/nothing/i);
+        } else {
+          expect(JSON.stringify(quote.privacyDisclosure.hides)).toContain(mode);
+          expect(quote.privacyDisclosure.hides.join(" ")).toMatch(/requested/i);
+        }
+        expect(quote.privacyDisclosure.leaks.join(" ")).toMatch(/deposit/i);
+        expect(quote.privacyDisclosure.leaks.join(" ")).toMatch(/recipient/i);
+        expect(quote.privacyDisclosure.trust.length).toBeGreaterThan(0);
+      }
     });
 
     it("supports legacy JWT auth and public confidentiality explicitly", async () => {
@@ -457,6 +487,217 @@ describe("NearIntentsPaymentProvider", () => {
       await expectInvalid(quotePayload({ quote: { amountIn: "999000000000000000" } }), "quote_mismatch");
       await expectInvalid(quotePayload({ quote: { withdrawFee: "abc" } }));
       await expectInvalid(quotePayload({ quote: { deadline: "not-a-date" } }));
+    });
+
+    it("fails closed on missing or invalid privacy disclosures", () => {
+      const valid = {
+        hides: ["Requested confidential swap execution on a private shard."],
+        leaks: ["Source-chain deposit and destination-chain payout remain public."],
+        trust: ["The provider's private shard infrastructure."],
+        notes: "Based on provider documentation.",
+        basis: "documented",
+      };
+      expect(validatePrivacyDisclosure(valid)).toEqual(valid);
+      expect(validatePrivacyDisclosure(undefined)).toBeNull();
+      expect(validatePrivacyDisclosure(null)).toBeNull();
+      expect(validatePrivacyDisclosure({ ...valid, basis: "verified" })).toBeNull();
+      expect(validatePrivacyDisclosure({ ...valid, hides: [] })).toBeNull();
+      expect(validatePrivacyDisclosure({ ...valid, hides: ["   "] })).toBeNull();
+      expect(validatePrivacyDisclosure({ ...valid, leaks: Array(9).fill("x") })).toBeNull();
+      expect(validatePrivacyDisclosure({ ...valid, trust: ["x".repeat(241)] })).toBeNull();
+      expect(validatePrivacyDisclosure({ ...valid, notes: "x".repeat(401) })).toBeNull();
+      expect(validatePrivacyDisclosure({ ...valid, hides: ["<script>alert(1)</script>"] })).toBeNull();
+      expect(validatePrivacyDisclosure({ ...valid, leaks: ["bad\u0000char"] })).toBeNull();
+      expect(validatePrivacyDisclosure({ ...valid, extra: "field" })).toBeNull();
+      expect(validatePrivacyDisclosure({ hides: valid.hides, leaks: valid.leaks, trust: valid.trust })).toBeNull();
+    });
+  });
+
+  describe("dryQuote (read-only preflight)", () => {
+    function dryPayload(overrides: { quote?: Record<string, unknown>; quoteRequest?: Record<string, unknown> } = {}) {
+      const payload = quotePayload(overrides);
+      // A dry quote allocates nothing: drop depositAddress/depositMemo.
+      delete (payload.quote as Record<string, unknown>).depositAddress;
+      delete (payload.quote as Record<string, unknown>).depositMemo;
+      return payload;
+    }
+
+    it("sends dry:true with the same validated mapping and returns a bounded preview", async () => {
+      const { provider, calls } = makeProvider(() => jsonResponse(dryPayload()));
+      const preview = await provider.dryQuote(baseRequest);
+
+      expect(calls).toHaveLength(1);
+      expect(calls[0].url).toBe("https://1click.test/v0/quote");
+      expect(calls[0].init.method).toBe("POST");
+      expect(JSON.parse(String(calls[0].init.body))).toEqual({
+        dry: true,
+        swapType: "EXACT_INPUT",
+        slippageTolerance: 100,
+        originAsset: PROVIDER_BSC_USDC,
+        depositType: "ORIGIN_CHAIN",
+        destinationAsset: PROVIDER_BASE_USDC,
+        amount: ONE_USDC_BSC,
+        refundTo: REFUND,
+        refundType: "ORIGIN_CHAIN",
+        recipient: RECIPIENT,
+        recipientType: "DESTINATION_CHAIN",
+        deadline: "2026-12-21T00:05:00.000Z",
+        confidentiality: "basic",
+      });
+      expect(preview).toEqual({
+        sourceChain: "eip155:56",
+        sourceAsset: BSC_USDC,
+        sourceAmount: ONE_USDC_BSC,
+        destinationChain: "eip155:8453",
+        destinationAsset: BASE_USDC,
+        destinationAmount: "990000",
+        destinationMinAmount: "985000",
+        feeAsset: BASE_USDC,
+        feeAmount: "1000",
+        maxFeeAmount: "1000",
+        privacyMode: "basic",
+        privacyDisclosure: expect.objectContaining({ basis: "documented" }),
+        expiresAt: "2026-12-21T00:04:00.000Z",
+        routeAvailable: true,
+      });
+      expect(preview).not.toHaveProperty("depositAddress");
+      expect(preview).not.toHaveProperty("depositMemo");
+      expect(validatePrivacyDisclosure(preview.privacyDisclosure)).toEqual(preview.privacyDisclosure);
+      // Never calls deposit submit or status.
+      for (const call of calls) expect(call.url).not.toMatch(/\/v0\/(status|deposit\/submit)/);
+    });
+
+    it("tolerates an empty or present deposit memo/address in the dry response", async () => {
+      for (const quoteOverride of [
+        { depositAddress: DEPOSIT },
+        { depositMemo: "" },
+        { depositMemo: "123456" },
+      ]) {
+        const { provider } = makeProvider(() =>
+          jsonResponse(quotePayload({ quote: { depositAddress: DEPOSIT, ...quoteOverride } })),
+        );
+        const preview = await provider.dryQuote(baseRequest);
+        expect(preview.routeAvailable).toBe(true);
+        expect(preview).not.toHaveProperty("depositAddress");
+      }
+    });
+
+    it("supports exact_out dry previews and applies the guaranteed output minimum", async () => {
+      const { provider, calls } = makeProvider(() =>
+        jsonResponse(
+          dryPayload({
+            quoteRequest: { swapType: "EXACT_OUTPUT", amount: "1000000" },
+            quote: {
+              amountIn: "1010000000000000000",
+              minAmountIn: "1000000000000000000",
+              amountOut: "1000000",
+              minAmountOut: "1000000",
+            },
+          }),
+        ),
+      );
+      const preview = await provider.dryQuote({ ...baseRequest, amount: "1000000", amountMode: "exact_out" });
+      expect(JSON.parse(String(calls[0].init.body)).swapType).toBe("EXACT_OUTPUT");
+      expect(preview.sourceAmount).toBe("1010000000000000000");
+      expect(preview.destinationAmount).toBe("1000000");
+      expect(preview.destinationMinAmount).toBe("1000000");
+    });
+
+    it("rejects echoed request mismatches (privacy, amount, route, recipient) fail-closed", async () => {
+      const cases: Array<[Record<string, unknown>, string]> = [
+        [{ quoteRequest: { confidentiality: "public" } }, "quote_mismatch"],
+        [{ quoteRequest: { confidentiality: undefined } }, "quote_mismatch"],
+        [{ quoteRequest: { amount: "999" } }, "quote_mismatch"],
+        [{ quoteRequest: { originAsset: "nep141:other.near" } }, "quote_mismatch"],
+        [{ quoteRequest: { recipient: REFUND } }, "quote_mismatch"],
+        [{ quoteRequest: { refundTo: RECIPIENT } }, "quote_mismatch"],
+        [{ quote: { amountIn: "999000000000000000" } }, "quote_mismatch"],
+      ];
+      for (const [override, code] of cases) {
+        const { provider } = makeProvider(() => jsonResponse(dryPayload(override)));
+        await expectProviderError(provider.dryQuote(baseRequest), code, false);
+      }
+      const { provider } = makeProvider(() =>
+        jsonResponse(
+          dryPayload({
+            quoteRequest: { swapType: "EXACT_OUTPUT", amount: "1000000" },
+            quote: {
+              amountIn: "1010000000000000000",
+              minAmountIn: "1000000000000000000",
+              amountOut: "1000000",
+              minAmountOut: "999999",
+            },
+          }),
+        ),
+      );
+      await expectProviderError(
+        provider.dryQuote({ ...baseRequest, amount: "1000000", amountMode: "exact_out" }),
+        "quote_minimum_not_guaranteed",
+      );
+    });
+
+    it("rejects malformed or incomplete dry responses with invalid_response", async () => {
+      const payloads: unknown[] = [
+        null,
+        {},
+        { correlationId: "corr-1" },
+        { ...dryPayload(), quote: { ...(dryPayload().quote as Record<string, unknown>), amountOut: "1.5" } },
+        { ...dryPayload(), quote: { ...(dryPayload().quote as Record<string, unknown>), deadline: "not-a-date" } },
+        { ...dryPayload(), quote: { ...(dryPayload().quote as Record<string, unknown>), deadline: "2026-12-20T23:59:00Z" } },
+        "not-json",
+      ];
+      for (const payload of payloads) {
+        const { provider } = makeProvider(() => jsonResponse(payload));
+        const promise = provider.dryQuote(baseRequest);
+        // A past deadline is quote_expired; malformed payloads are invalid_response.
+        try {
+          await promise;
+          throw new Error("expected PaymentProviderError");
+        } catch (err) {
+          expect(err).toBeInstanceOf(PaymentProviderError);
+          const code = (err as PaymentProviderError).code;
+          expect(["invalid_response", "quote_expired"]).toContain(code);
+          expect((err as PaymentProviderError).message).not.toContain(API_KEY);
+        }
+      }
+    });
+
+    it("fails closed on missing/invalid provider privacy disclosure validation", () => {
+      // The provider builds its disclosure itself; the validator still rejects
+      // missing or malformed disclosure shapes.
+      expect(validatePrivacyDisclosure(undefined)).toBeNull();
+      expect(validatePrivacyDisclosure({})).toBeNull();
+      expect(validatePrivacyDisclosure({ hides: [], leaks: ["x"], trust: ["y"], basis: "documented" })).toBeNull();
+      expect(validatePrivacyDisclosure({ hides: ["x"], leaks: ["y"], trust: ["z"], basis: "unknown" })).toBeNull();
+    });
+
+    it("surfaces routeAvailable:false with a bounded sanitized reason", async () => {
+      const { provider } = makeProvider(() =>
+        jsonResponse({ ...dryPayload(), routeAvailable: false, reason: "no_route\nsecret" }),
+      );
+      const preview = await provider.dryQuote(baseRequest);
+      expect(preview.routeAvailable).toBe(false);
+      expect(preview.reason).toBe("no_route secret");
+    });
+
+    it("reuses the bounded client (timeout, retry, size limit) and never calls submit/status", async () => {
+      const { provider, calls, sleep } = makeProvider(
+        () => {
+          throw new Error("The operation was aborted due to timeout");
+        },
+        { maxRetries: 1, retryBackoffMs: 10 },
+      );
+      await expectProviderError(provider.dryQuote(baseRequest), "provider_timeout", true);
+      expect(calls).toHaveLength(2);
+      expect(calls.every((c) => c.url === "https://1click.test/v0/quote")).toBe(true);
+      expect(sleep).toHaveBeenCalledTimes(1);
+
+      const oversized = makeProvider(
+        () => jsonResponse(JSON.stringify(dryPayload()), { headers: { "content-length": "999999" } }),
+        { maxResponseBytes: 1024 },
+      );
+      await expectProviderError(oversized.provider.dryQuote(baseRequest), "invalid_response", true);
+      expect(oversized.calls.every((c) => c.url === "https://1click.test/v0/quote")).toBe(true);
     });
   });
 

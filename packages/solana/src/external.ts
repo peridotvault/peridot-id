@@ -156,3 +156,116 @@ export async function buildExternalSwap(input: {
   for (const ix of instructions) transaction.add(ix);
   return { transaction };
 }
+
+export interface TransactionSimulationResult {
+  ok: boolean;
+  error?: string;
+}
+
+/** Hard ceiling for a read-only transaction simulation request. */
+export const SOLANA_SIMULATION_TIMEOUT_MS = 5000;
+
+function simulationErrorFromTxError(err: unknown): string {
+  let text: string;
+  try {
+    text = typeof err === "string" ? err : JSON.stringify(err);
+  } catch {
+    text = String(err);
+  }
+  if (/insufficientfunds|insufficient funds/i.test(text)) {
+    return "This wallet doesn't have enough SOL for the transfer and network fee. Nothing was signed or sent.";
+  }
+  if (/blockhashnotfound/i.test(text)) {
+    return "The prepared transfer expired before it could be simulated — try again. Nothing was signed or sent.";
+  }
+  if (/accountnotfound|invalidaccountforfee/i.test(text)) {
+    return "The wallet account wasn't found on this network — nothing was signed or sent.";
+  }
+  return "The transfer would fail on-chain — nothing was signed or sent.";
+}
+
+/**
+ * Read-only `simulateTransaction` for a prepared (unsigned) transaction before
+ * an external wallet asks the user to sign. Bounded per-endpoint timeout; any
+ * transport/RPC/revert failure returns `{ ok: false, error }`, never success.
+ */
+export async function simulateTransaction(
+  transaction: Transaction | VersionedTransaction | object,
+  rpcUrl: string | string[],
+  timeoutMs: number = SOLANA_SIMULATION_TIMEOUT_MS,
+): Promise<TransactionSimulationResult> {
+  let encoded: string;
+  try {
+    const candidate = transaction as { serialize?: unknown };
+    if (!candidate || typeof candidate !== "object" || typeof candidate.serialize !== "function") {
+      throw new Error("no transaction");
+    }
+    const raw =
+      transaction instanceof VersionedTransaction
+        ? transaction.serialize()
+        : (transaction as Transaction).serialize({ requireAllSignatures: false, verifySignatures: false });
+    encoded = Buffer.from(raw).toString("base64");
+  } catch {
+    return { ok: false, error: "The prepared transaction couldn't be serialized for simulation. Nothing was signed or sent." };
+  }
+  const urls = (Array.isArray(rpcUrl) ? rpcUrl : [rpcUrl]).filter(
+    (url) => typeof url === "string" && url.length > 0,
+  );
+  if (urls.length === 0) {
+    return { ok: false, error: "No Solana RPC is configured — the transfer couldn't be simulated. Nothing was signed or sent." };
+  }
+  const body = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "simulateTransaction",
+    params: [encoded, { encoding: "base64", commitment: "confirmed", sigVerify: false }],
+  });
+  let lastError = "Couldn't reach the Solana RPC to simulate the transfer. Nothing was signed or sent.";
+  for (const url of urls) {
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (e) {
+      const timedOut = e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
+      lastError = timedOut
+        ? "The Solana RPC didn't respond in time — the transfer wasn't simulated. Nothing was signed or sent."
+        : "Couldn't reach the Solana RPC to simulate the transfer. Nothing was signed or sent.";
+      continue;
+    }
+    if (!res.ok) {
+      lastError = `The Solana RPC returned an error (HTTP ${res.status}) — the transfer wasn't simulated. Nothing was signed or sent.`;
+      continue;
+    }
+    let json: { result?: { value?: unknown }; error?: unknown };
+    try {
+      json = (await res.json()) as { result?: { value?: unknown }; error?: unknown };
+    } catch {
+      lastError = "The Solana RPC returned an invalid simulation response. Nothing was signed or sent.";
+      continue;
+    }
+    if (json.error !== undefined && json.error !== null) {
+      lastError = "The Solana RPC couldn't simulate the transfer. Nothing was signed or sent.";
+      continue;
+    }
+    const value: unknown = json.result?.value;
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      lastError = "The Solana RPC returned an invalid simulation response. Nothing was signed or sent.";
+      continue;
+    }
+    const err = (value as { err?: unknown }).err;
+    if (err === undefined) {
+      lastError = "The Solana RPC returned an invalid simulation response. Nothing was signed or sent.";
+      continue;
+    }
+    if (err !== null) {
+      return { ok: false, error: simulationErrorFromTxError(err) };
+    }
+    return { ok: true };
+  }
+  return { ok: false, error: lastError };
+}

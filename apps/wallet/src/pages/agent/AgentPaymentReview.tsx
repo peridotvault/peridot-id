@@ -13,6 +13,7 @@ import type {
   ChainAccount,
   LinkedWallet,
 } from "@peridotvault/pid-types";
+import { simulateTransaction } from "@peridotvault/pid-solana";
 import { SOLANA_DECIMALS, type NormalizedFeeQuote } from "@peridotvault/pid-sdk-js";
 import { usePeridot } from "../../shared/app/AppContext";
 import { API_BASE_URL } from "../../shared/app/config";
@@ -38,10 +39,14 @@ import {
   preparePhantomTransfer,
   sendMetaMaskTransaction,
   sendPhantomTransaction,
+  simulateEvmTransaction,
 } from "../../feat/chain/utils/externalSend";
 import { PaymentStatusChip } from "../../feat/agent/components/PaymentStatusChip";
+import { PreflightChecks } from "../../feat/agent/components/PreflightChecks";
+import { PrivacyDisclosure } from "../../feat/agent/components/PrivacyDisclosure";
 import {
   agentPaymentErrorMessage,
+  agentProviderLabel,
   buildAbandonDispatchRequest,
   buildApproveRequest,
   buildDispatchAdmissionRequest,
@@ -54,9 +59,12 @@ import {
   formatAssetAmount,
   isAgentPaymentExpired,
   isDefinitivePreSignRejection,
+  isPreflightUnavailable,
   isTrackingStatus,
+  preflightErrorMessage,
+  preflightView,
   prepareSigning,
-  privacyModeInfo,
+  privacyDisclosureView,
   receiptDisplay,
   reviewAssets,
   shouldFetchReceipt,
@@ -68,6 +76,7 @@ import {
   submissionFromSignature,
   type AssetMetadata,
   type PreparedSigning,
+  type PreflightView,
 } from "../../feat/agent/utils/agentPaymentsModel";
 import {
   AgentPaymentsApiError,
@@ -77,6 +86,7 @@ import {
   claimAgentPaymentDispatch,
   getAgentPayment,
   getAgentPaymentReceipt,
+  preflightAgentPayment,
   rejectAgentPayment,
   toAgentPaymentFailure,
 } from "../../feat/agent/utils/agentPaymentsApi";
@@ -138,10 +148,15 @@ export function AgentPaymentReview({
   const [activePlan, setActivePlan] = useState<AgentPaymentSigningPlan | null>(null);
   const [receipt, setReceipt] = useState<AgentPaymentReceipt | null>(null);
   const [receiptFailure, setReceiptFailure] = useState<string | null>(null);
+  const [preflight, setPreflight] = useState<PreflightView | null>(null);
+  const [preflightBusy, setPreflightBusy] = useState(false);
+  const [preflightError, setPreflightError] = useState<string | null>(null);
+  const [preflightUnavailable, setPreflightUnavailable] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const feeDecisionRef = useRef<((ok: boolean) => void) | null>(null);
   const mountedRef = useRef(true);
   const pendingMemoryRef = useRef(createPendingActionMemory());
+  const preflightSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -288,6 +303,48 @@ export function AgentPaymentReview({
     void load();
   }, [load]);
 
+  // Preflight checks are advisory per frozen version: clear them on id/version
+  // change and drop any in-flight response from the previous snapshot.
+  useEffect(() => {
+    preflightSeqRef.current += 1;
+    setPreflight(null);
+    setPreflightError(null);
+    setPreflightBusy(false);
+  }, [payment?.id, payment?.version]);
+
+  useEffect(() => {
+    preflightSeqRef.current += 1;
+    setPreflightUnavailable(false);
+  }, [payment?.id]);
+
+  const runPreflight = async () => {
+    if (!payment || preflightBusy || action !== null) return;
+    const paymentId = payment.id;
+    const seq = ++preflightSeqRef.current;
+    setPreflightBusy(true);
+    setPreflightError(null);
+    try {
+      const res = await preflightAgentPayment(peridot, paymentId);
+      if (!mountedRef.current || preflightSeqRef.current !== seq) return;
+      setPreflight(preflightView(res));
+      setPreflightUnavailable(false);
+      setPreflightError(null);
+    } catch (e) {
+      if (!mountedRef.current || preflightSeqRef.current !== seq) return;
+      const failure = toAgentPaymentFailure(e);
+      setPreflight(null);
+      if (isPreflightUnavailable(failure)) {
+        setPreflightUnavailable(true);
+        setPreflightError(null);
+      } else {
+        setPreflightError(preflightErrorMessage(failure));
+        if (shouldRefetchPayment(failure)) void load({ silent: true });
+      }
+    } finally {
+      if (mountedRef.current && preflightSeqRef.current === seq) setPreflightBusy(false);
+    }
+  };
+
   useEffect(() => {
     if (!payment || (payment.status !== "pending_approval" && payment.status !== "approved")) return;
     const timer = setInterval(() => setNowMs(Date.now()), 1000);
@@ -323,7 +380,12 @@ export function AgentPaymentReview({
     () => (payment ? classifySource(payment.source, accounts, wallets) : null),
     [payment, accounts, wallets],
   );
-  const privacy = payment ? privacyModeInfo(payment.privacyMode) : null;
+  const privacy = payment
+    ? privacyDisclosureView(payment.quote.privacyDisclosure, payment.privacyMode)
+    : null;
+  const receiptPrivacy = receipt
+    ? privacyDisclosureView(receipt.privacyDisclosure, receipt.privacyMode)
+    : null;
   const receiptView = receipt ? receiptDisplay(receipt, meta) : null;
   const expired = payment ? isAgentPaymentExpired(payment, nowMs) : false;
   const support = payment
@@ -553,6 +615,28 @@ export function AgentPaymentReview({
           from: prepared.from,
           providerCode: prepared.providerCode,
         });
+        let evmChain = meta.chains.find(
+          (c) => c.namespace === "eip155" && c.reference === prepared.reference,
+        );
+        if (!evmChain?.rpcUrls?.length) {
+          let cached = getCachedChains();
+          if (!cached) cached = await refreshRegistryChains(API_BASE_URL).catch(() => []);
+          evmChain = (cached ?? []).find(
+            (c) => c.namespace === "eip155" && c.reference === prepared.reference,
+          );
+        }
+        if (!evmChain?.rpcUrls?.length) {
+          throw new Error(
+            "No network RPC is configured for this source chain — the transfer wasn't simulated. Nothing was signed or sent.",
+          );
+        }
+        await simulateEvmTransaction({
+          rpcUrl: evmChain.rpcUrls,
+          from: prepared.from,
+          to: prepared.to,
+          amount: prepared.amount,
+          ...(prepared.contract ? { contract: prepared.contract } : {}),
+        });
         await checkClaimPolicy(current);
         await admitExternalClaim(current, prepared);
         admitted = true;
@@ -592,6 +676,12 @@ export function AgentPaymentReview({
           depositAddress: prepared.to,
           ...(prepared.mint ? { mint: prepared.mint } : {}),
         });
+        const simulation = await simulateTransaction(preparedTx.transaction, chainRow.rpcUrls);
+        if (!simulation.ok) {
+          throw new Error(
+            simulation.error ?? "The transfer failed simulation — nothing was signed or sent.",
+          );
+        }
         await checkClaimPolicy(current);
         await admitExternalClaim(current, prepared);
         admitted = true;
@@ -982,9 +1072,9 @@ export function AgentPaymentReview({
         <DetailRow label="Refund address" value={refundAddress} />
         <DetailRow label="Wallet network" value={getNetworkMode() === "testnet" ? "Testnet (test money)" : "Mainnet (real money)"} />
         <DetailRow label="Payment environment" value={payment.environment} />
-        <DetailRow label="Provider" value={`${payment.provider} · v${payment.providerVersion}`} />
+        <DetailRow label="Provider" value={`${agentProviderLabel(payment.provider)} · v${payment.providerVersion}`} />
         <DetailRow label="Quote version" value={payment.quote.quoteVersion || "—"} />
-        <DetailRow label="Privacy mode" value={privacy?.label ?? payment.privacyMode} />
+        <DetailRow label="Privacy mode" value={privacy?.modeLabel ?? payment.privacyMode} />
         <DetailRow label="Expires" value={fmtDate(payment.expiresAt)} />
         <DetailRow label="Quote expires" value={fmtDate(payment.quoteExpiresAt)} />
         <DetailRow label="Status" value={statusLabel(statusShown)} />
@@ -995,14 +1085,31 @@ export function AgentPaymentReview({
         {payment.signedOperationRef && <DetailRow label="Signed operation" value={payment.signedOperationRef} />}
       </Section>
 
-      {privacy && (
+      {privacy && <PrivacyDisclosure view={privacy} title="Privacy limits" />}
+
+      {(payment.status === "pending_approval" || payment.status === "approved") && !expired && (
         <Section>
-          <SectionHead className="flex flex-col gap-2">
-            <h2 className="font-sans text-base font-semibold text-foreground">Privacy limits</h2>
-            <Card className="flex flex-col gap-2 px-4 py-3">
-              <Label>{privacy.label}</Label>
-              <p className="font-sans text-sm text-muted-foreground">{privacy.detail}</p>
-            </Card>
+          <SectionHead className="flex flex-col gap-3">
+            <h2 className="font-sans text-base font-semibold text-foreground">Preflight</h2>
+            <p className="font-sans text-xs text-muted-foreground">
+              Read-only preflight. Nothing was signed or sent.
+            </p>
+            <UIButton
+              title={preflightBusy ? "Running preflight…" : "Run preflight"}
+              onPress={() => void runPreflight()}
+              disabled={busy || preflightBusy || preflightUnavailable}
+            />
+            {preflightUnavailable && (
+              <p role="status" className="font-sans text-xs text-muted-foreground">
+                Preflight isn&apos;t available on this server right now.
+              </p>
+            )}
+            {preflightError && (
+              <p role="alert" className="font-sans text-sm text-danger">
+                {preflightError}
+              </p>
+            )}
+            {preflight && <PreflightChecks view={preflight} />}
           </SectionHead>
         </Section>
       )}
@@ -1027,7 +1134,7 @@ export function AgentPaymentReview({
                   </div>
                 )}
                 <span className="font-sans text-xs text-muted-foreground">
-                  Corroborated {fmtDate(receiptView.corroboratedAt)} · {receipt?.provider} v{receipt?.providerVersion}
+                  Corroborated {fmtDate(receiptView.corroboratedAt)} · {agentProviderLabel(receipt?.provider ?? payment.provider)} v{receipt?.providerVersion}
                 </span>
               </Card>
             ) : receiptFailure ? (
@@ -1044,6 +1151,10 @@ export function AgentPaymentReview({
             )}
           </SectionHead>
         </Section>
+      )}
+
+      {receiptPrivacy && (
+        <PrivacyDisclosure view={receiptPrivacy} title="Privacy disclosure" />
       )}
 
       <Section>

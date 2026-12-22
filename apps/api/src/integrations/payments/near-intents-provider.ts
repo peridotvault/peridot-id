@@ -10,6 +10,7 @@
 // The adapter never signs or broadcasts and never holds user signing authority.
 import {
   PaymentProviderError,
+  validatePrivacyDisclosure,
   type PaymentFundingPlan,
   type PaymentProvider,
   type PaymentProviderCapabilities,
@@ -24,6 +25,7 @@ import {
   NEAR_INTENTS_PROVIDER_VERSION,
   type NearIntentsConfig,
 } from "./near-intents-config";
+import type { AgentPaymentPrivacyDisclosure, PaymentProviderPreview } from "@peridotvault/pid-types";
 import { NearIntentsClient, type NearIntentsFetch } from "./near-intents-client";
 
 export interface NearIntentsProviderOptions {
@@ -112,6 +114,49 @@ function extractStringHashes(value: unknown): string[] {
   return out;
 }
 
+const PUBLIC_LEAKS = [
+  "Your source-chain deposit to the provider deposit address is public, including amount and timing.",
+  "The provider payout to the recipient on the destination chain is public, including amount and timing.",
+  "Deposit and payout transactions may be linked by address, amount and timing.",
+];
+
+/**
+ * Conservative provider-owned disclosure for the requested privacy mode.
+ * Wording follows PRD §3.3: requested mode / provider documentation, never a
+ * guarantee that the payment or its parties cannot be observed or linked.
+ */
+function nearIntentsDisclosure(privacyMode: string): AgentPaymentPrivacyDisclosure {
+  if (privacyMode === "public") {
+    return {
+      hides: ["Nothing. Public mode does not hide payment details from public observers."],
+      leaks: [...PUBLIC_LEAKS],
+      trust: [
+        "The provider's swap execution and settlement infrastructure.",
+        "The provider's handling and retention of quote and deposit data.",
+      ],
+      notes: "Requested public mode, based on provider documentation. Not independently verified by PeridotID.",
+      basis: "documented",
+    };
+  }
+  const mode = privacyMode === "advanced" ? "advanced" : "basic";
+  return {
+    hides: [
+      `Requested confidential mode (${mode}): swap execution details on the provider's private shard, only when the provider grants confidential execution.`,
+    ],
+    leaks: [
+      ...PUBLIC_LEAKS,
+      "This does not hide who pays or who is paid; public entry and exit remain visible to observers.",
+      "Swap route and fee details remain visible to the provider and its infrastructure.",
+    ],
+    trust: [
+      "The provider's private shard and solver infrastructure for confidential execution.",
+      "The provider's retention, access and disclosure controls for transaction data.",
+    ],
+    notes: `Requested ${mode} mode, based on provider documentation and subject to provider entitlement. Not independently verified by PeridotID.`,
+    basis: "documented",
+  };
+}
+
 export class NearIntentsPaymentProvider implements PaymentProvider {
   readonly name = NEAR_INTENTS_PROVIDER_NAME;
   readonly version = NEAR_INTENTS_PROVIDER_VERSION;
@@ -148,6 +193,7 @@ export class NearIntentsPaymentProvider implements PaymentProvider {
       // Live-capable adapter (not simulated). Dispatch remains gated by
       // PID_AGENT_PAYMENTS_ENABLED and PID_PAYMENT_PROVIDER selection.
       simulated: false,
+      supportsDryQuote: true,
       chains: [...this.config.chains],
       assets: [...this.config.assets],
       privacyModes: [...this.config.privacyModes],
@@ -161,32 +207,72 @@ export class NearIntentsPaymentProvider implements PaymentProvider {
     const sourceProviderAsset = this.assertQuoteRequest(request);
     const destinationProviderAsset = this.config.assetMap[request.destinationAsset];
     const now = this.now();
-    const amount = BigInt(request.amount).toString();
     const requestDeadline = new Date(now.getTime() + this.config.quoteTtlMs);
     const swapType = request.amountMode === "exact_in" ? "EXACT_INPUT" : "EXACT_OUTPUT";
 
     // dry:false allocates a real deposit address for the reviewed quote; the
     // quote call itself never moves funds (funding happens only after approval
     // and the user's wallet signature).
-    const body: Record<string, unknown> = {
-      dry: false,
+    const body = this.buildQuoteBody(
+      request,
+      sourceProviderAsset,
+      destinationProviderAsset,
+      swapType,
+      requestDeadline,
+      false,
+    );
+
+    const raw = await this.client.quote(body);
+    return this.mapQuoteResponse(raw, request, sourceProviderAsset, destinationProviderAsset, swapType, now);
+  }
+
+  /**
+   * Read-only dry quote (preflight). Same validated request mapping as
+   * `quote`, but `dry: true`: the provider must not allocate a deposit
+   * address, and this adapter never persists state or calls submit/status.
+   */
+  async dryQuote(request: PaymentQuoteRequest): Promise<PaymentProviderPreview> {
+    const sourceProviderAsset = this.assertQuoteRequest(request);
+    const destinationProviderAsset = this.config.assetMap[request.destinationAsset];
+    const now = this.now();
+    const requestDeadline = new Date(now.getTime() + this.config.quoteTtlMs);
+    const swapType = request.amountMode === "exact_in" ? "EXACT_INPUT" : "EXACT_OUTPUT";
+    const body = this.buildQuoteBody(
+      request,
+      sourceProviderAsset,
+      destinationProviderAsset,
+      swapType,
+      requestDeadline,
+      true,
+    );
+    const raw = await this.client.quote(body);
+    return this.mapDryQuoteResponse(raw, request, sourceProviderAsset, destinationProviderAsset, swapType, now);
+  }
+
+  private buildQuoteBody(
+    request: PaymentQuoteRequest,
+    sourceProviderAsset: string,
+    destinationProviderAsset: string,
+    swapType: "EXACT_INPUT" | "EXACT_OUTPUT",
+    deadline: Date,
+    dry: boolean,
+  ): Record<string, unknown> {
+    return {
+      dry,
       swapType,
       slippageTolerance: this.config.slippageBps,
       originAsset: sourceProviderAsset,
       depositType: "ORIGIN_CHAIN",
       destinationAsset: destinationProviderAsset,
-      amount,
+      amount: BigInt(request.amount).toString(),
       refundTo: request.refundAddress,
       refundType: "ORIGIN_CHAIN",
       recipient: request.recipient,
       recipientType: "DESTINATION_CHAIN",
-      deadline: requestDeadline.toISOString(),
+      deadline: deadline.toISOString(),
       // Explicitly bind confidentiality; public is the API default.
       confidentiality: request.privacyMode,
     };
-
-    const raw = await this.client.quote(body);
-    return this.mapQuoteResponse(raw, request, sourceProviderAsset, destinationProviderAsset, swapType, now);
   }
 
   async prepareFunding(quote: PaymentProviderQuote, recipient: string): Promise<PaymentFundingPlan> {
@@ -379,6 +465,109 @@ export class NearIntentsPaymentProvider implements PaymentProvider {
     swapType: "EXACT_INPUT" | "EXACT_OUTPUT",
     now: Date,
   ): PaymentProviderQuote {
+    const parsed = this.parseQuoteResponse(raw, request, sourceProviderAsset, destinationProviderAsset, swapType, now);
+    const quote = parsed.quote;
+
+    if (typeof quote.depositAddress !== "string" || !isValidAddress(request.sourceChain, quote.depositAddress)) {
+      throw this.invalidResponse("NEAR Intents quote has an invalid deposit address");
+    }
+    // The provider quote contract has no memo field; fail closed instead of
+    // silently dropping a required memo.
+    if (quote.depositMemo !== undefined && quote.depositMemo !== null) {
+      if (typeof quote.depositMemo !== "string") {
+        throw this.invalidResponse("NEAR Intents quote depositMemo is invalid");
+      }
+      if (quote.depositMemo.trim() !== "") {
+        throw new PaymentProviderError(
+          "Quote requires a deposit memo, which this adapter does not support",
+          "unsupported_deposit_memo",
+          false,
+        );
+      }
+    }
+
+    return {
+      providerRef: parsed.correlationId,
+      quoteId: parsed.quoteId,
+      quoteVersion: parsed.quoteVersion,
+      sourceChain: request.sourceChain,
+      sourceAsset: request.sourceAsset,
+      sourceAmount: parsed.sourceAmount,
+      destinationChain: request.destinationChain,
+      destinationAsset: request.destinationAsset,
+      destinationAmount: parsed.destinationAmount,
+      destinationMinAmount: parsed.destinationMinAmount,
+      feeAsset: parsed.feeAsset,
+      feeAmount: parsed.feeAmount,
+      maxFeeAmount: parsed.maxFeeAmount,
+      depositAddress: quote.depositAddress,
+      // Echo the server-bound refund address (already matched above).
+      refundAddress: request.refundAddress,
+      privacyMode: request.privacyMode,
+      expiresAt: parsed.expiresAt,
+      privacyDisclosure: parsed.privacyDisclosure,
+    };
+  }
+
+  private mapDryQuoteResponse(
+    raw: unknown,
+    request: PaymentQuoteRequest,
+    sourceProviderAsset: string,
+    destinationProviderAsset: string,
+    swapType: "EXACT_INPUT" | "EXACT_OUTPUT",
+    now: Date,
+  ): PaymentProviderPreview {
+    const parsed = this.parseQuoteResponse(raw, request, sourceProviderAsset, destinationProviderAsset, swapType, now);
+    // Dry quotes never allocate a deposit address: tolerate a missing
+    // depositAddress/depositMemo and never surface one in the preview.
+    const quote = parsed.quote;
+    const routeAvailable = raw !== null && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>).routeAvailable !== false && quote.routeAvailable !== false
+      : true;
+    const reason = routeAvailable
+      ? undefined
+      : sanitizeReason((raw as Record<string, unknown>).reason ?? quote.reason) ?? "route_unavailable";
+    return {
+      sourceChain: request.sourceChain,
+      sourceAsset: request.sourceAsset,
+      sourceAmount: parsed.sourceAmount,
+      destinationChain: request.destinationChain,
+      destinationAsset: request.destinationAsset,
+      destinationAmount: parsed.destinationAmount,
+      destinationMinAmount: parsed.destinationMinAmount,
+      feeAsset: parsed.feeAsset,
+      feeAmount: parsed.feeAmount,
+      maxFeeAmount: parsed.maxFeeAmount,
+      privacyMode: request.privacyMode,
+      privacyDisclosure: parsed.privacyDisclosure,
+      expiresAt: parsed.expiresAt.toISOString(),
+      routeAvailable,
+      ...(reason !== undefined ? { reason } : {}),
+    };
+  }
+
+  /** Validates the quote envelope, echoed request, amounts, fees, deadline and disclosure. */
+  private parseQuoteResponse(
+    raw: unknown,
+    request: PaymentQuoteRequest,
+    sourceProviderAsset: string,
+    destinationProviderAsset: string,
+    swapType: "EXACT_INPUT" | "EXACT_OUTPUT",
+    now: Date,
+  ): {
+    correlationId: string;
+    quoteId: string;
+    quoteVersion: string;
+    quote: Record<string, unknown>;
+    sourceAmount: string;
+    destinationAmount: string;
+    destinationMinAmount: string;
+    feeAsset: string;
+    feeAmount: string;
+    maxFeeAmount: string;
+    expiresAt: Date;
+    privacyDisclosure: AgentPaymentPrivacyDisclosure;
+  } {
     if (!isRecord(raw)) {
       throw this.invalidResponse("NEAR Intents quote response is invalid");
     }
@@ -423,24 +612,6 @@ export class NearIntentsPaymentProvider implements PaymentProvider {
         : "public";
     if (echoedPrivacy !== request.privacyMode) {
       throw new PaymentProviderError("Quote privacy mode does not match the request", "quote_mismatch", false);
-    }
-
-    if (typeof quote.depositAddress !== "string" || !isValidAddress(request.sourceChain, quote.depositAddress)) {
-      throw this.invalidResponse("NEAR Intents quote has an invalid deposit address");
-    }
-    // The provider quote contract has no memo field; fail closed instead of
-    // silently dropping a required memo.
-    if (quote.depositMemo !== undefined && quote.depositMemo !== null) {
-      if (typeof quote.depositMemo !== "string") {
-        throw this.invalidResponse("NEAR Intents quote depositMemo is invalid");
-      }
-      if (quote.depositMemo.trim() !== "") {
-        throw new PaymentProviderError(
-          "Quote requires a deposit memo, which this adapter does not support",
-          "unsupported_deposit_memo",
-          false,
-        );
-      }
     }
 
     const amountIn = parseDigits(quote.amountIn);
@@ -517,25 +688,23 @@ export class NearIntentsPaymentProvider implements PaymentProvider {
         ? quote.quoteVersion
         : "1";
 
+    const disclosure = validatePrivacyDisclosure(nearIntentsDisclosure(request.privacyMode));
+    if (!disclosure) {
+      throw this.invalidResponse("NEAR Intents privacy disclosure is invalid");
+    }
     return {
-      providerRef: correlationId,
+      correlationId,
       quoteId,
       quoteVersion,
-      sourceChain: request.sourceChain,
-      sourceAsset: request.sourceAsset,
+      quote,
       sourceAmount: amountIn,
-      destinationChain: request.destinationChain,
-      destinationAsset: request.destinationAsset,
       destinationAmount: amountOut,
       destinationMinAmount: minAmountOut,
       feeAsset,
       feeAmount,
       maxFeeAmount,
-      depositAddress: quote.depositAddress,
-      // Echo the server-bound refund address (already matched above).
-      refundAddress: request.refundAddress,
-      privacyMode: request.privacyMode,
       expiresAt: new Date(expiresAtMs),
+      privacyDisclosure: disclosure,
     };
   }
 

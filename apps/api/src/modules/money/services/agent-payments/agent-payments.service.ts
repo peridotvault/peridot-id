@@ -10,9 +10,13 @@ import type {
   AgentPaymentDetailView,
   AgentPaymentFundingPlan,
   AgentPaymentPage,
+  AgentPaymentPreflightCheck,
+  AgentPaymentPreflightResponse,
   AgentPaymentPrivacyMode,
   AgentPaymentQuoteView,
   AgentPaymentReceipt,
+  AgentPaymentAmountMode,
+  PaymentProviderPreview,
   AgentPaymentRequestInput,
   AgentPaymentRequestResult,
   AgentPaymentSigningPlan,
@@ -25,6 +29,7 @@ import { randomUUID } from "node:crypto";
 import {
   PaymentProviderError,
   PAYMENT_PROVIDER,
+  validatePrivacyDisclosure,
   type PaymentFundingPlan,
   type PaymentProvider,
   type PaymentProviderCapabilities,
@@ -48,6 +53,7 @@ import {
   AGENT_PAYMENT_LIST_DEFAULT,
   AGENT_PAYMENT_LIST_MAX,
   AGENT_PAYMENT_MAX_OPEN_PER_CLIENT,
+  AGENT_PAYMENT_PREFLIGHT_ENABLED_KEY,
   AGENT_PAYMENTS_ENABLED_KEY,
   APPROVAL_DIGEST_RE,
   CHAIN_TX_HASH_RE,
@@ -104,6 +110,110 @@ const FAILED_STATUS_REASON: Record<string, string> = {
 
 function json(value: unknown): Prisma.InputJsonValue {
   return value as Prisma.InputJsonValue;
+}
+
+const PREFLIGHT_DIGITS_RE = /^\d{1,30}$/;
+const PREFLIGHT_UNSAFE_RE = /[\u0000-\u001f\u007f]/;
+const DISPATCHED_STATUSES: ReadonlySet<string> = new Set([
+  "submitting",
+  "submitted",
+  "settling",
+  "reconciliation_required",
+]);
+
+const PREFLIGHT_PROVIDER_ERRORS: Record<string, string> = {
+  quote_expired: "Provider quote is expired.",
+  quote_mismatch: "Provider preview does not match the requested terms.",
+  quote_minimum_not_guaranteed: "Provider cannot guarantee the requested recipient amount.",
+  unsupported_chain: "Provider does not support the requested chain.",
+  unsupported_asset: "Provider does not support the requested asset.",
+  unsupported_privacy: "Provider does not support the requested privacy mode.",
+  amount_out_of_bounds: "Requested amount is outside provider bounds.",
+  unsupported_route: "Provider does not support the requested route.",
+  unsupported_deposit_memo: "Provider requires a deposit memo, which is not supported.",
+  invalid_request: "Provider rejected the preflight request.",
+  invalid_response: "Provider returned an invalid dry quote response.",
+  provider_timeout: "Provider dry quote timed out.",
+  provider_unavailable: "Provider is temporarily unavailable.",
+  provider_network: "Provider dry quote request failed.",
+  rate_limited: "Provider rate limited the dry quote request.",
+  provider_rejected: "Provider rejected the dry quote request.",
+  provider_redirect: "Provider redirect was rejected.",
+  provider_auth: "Provider credentials were rejected.",
+  provider_config: "Provider is not configured for dry quotes.",
+};
+
+function safePreflightProviderError(err: unknown): string {
+  if (!(err instanceof PaymentProviderError)) return "Provider dry quote failed.";
+  const code = /^[a-z0-9_]{1,64}$/.test(err.code) ? err.code : "provider_error";
+  const message = PREFLIGHT_PROVIDER_ERRORS[code] ?? "Provider dry quote failed.";
+  return `${message} (${code})`;
+}
+
+function boundedPreviewString(value: unknown, max: number): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > max || PREFLIGHT_UNSAFE_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+/** Bounded, shape-validated provider preview — never forwards unknown fields. */
+function parsePreflightPreview(value: unknown): PaymentProviderPreview | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  const disclosure = validatePrivacyDisclosure(raw.privacyDisclosure);
+  if (!disclosure) return null;
+  const sourceChain = boundedPreviewString(raw.sourceChain, 128);
+  const sourceAsset = boundedPreviewString(raw.sourceAsset, 256);
+  const destinationChain = boundedPreviewString(raw.destinationChain, 128);
+  const destinationAsset = boundedPreviewString(raw.destinationAsset, 256);
+  const feeAsset = boundedPreviewString(raw.feeAsset, 256);
+  const privacyMode = boundedPreviewString(raw.privacyMode, 32);
+  const expiresAt = boundedPreviewString(raw.expiresAt, 64);
+  if (
+    !sourceChain ||
+    !sourceAsset ||
+    !destinationChain ||
+    !destinationAsset ||
+    !feeAsset ||
+    !privacyMode ||
+    !expiresAt ||
+    !Number.isFinite(Date.parse(expiresAt)) ||
+    typeof raw.routeAvailable !== "boolean"
+  ) {
+    return null;
+  }
+  const amounts: Array<string | null> = [
+    raw.sourceAmount,
+    raw.destinationAmount,
+    raw.destinationMinAmount,
+    raw.feeAmount,
+    raw.maxFeeAmount,
+  ].map((v) => (typeof v === "string" && PREFLIGHT_DIGITS_RE.test(v) ? BigInt(v).toString() : null));
+  if (amounts.some((v) => v === null)) return null;
+  let reason: string | undefined;
+  if (raw.reason !== undefined) {
+    if (typeof raw.reason !== "string") return null;
+    const cleaned = raw.reason.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 128);
+    if (cleaned.length > 0) reason = cleaned;
+  }
+  return {
+    sourceChain,
+    sourceAsset,
+    sourceAmount: amounts[0] as string,
+    destinationChain,
+    destinationAsset,
+    destinationAmount: amounts[1] as string,
+    destinationMinAmount: amounts[2] as string,
+    feeAsset,
+    feeAmount: amounts[3] as string,
+    maxFeeAmount: amounts[4] as string,
+    privacyMode,
+    privacyDisclosure: disclosure,
+    expiresAt,
+    routeAvailable: raw.routeAvailable,
+    ...(reason !== undefined ? { reason } : {}),
+  };
 }
 
 @Injectable()
@@ -826,6 +936,224 @@ export class AgentPaymentsService implements AgentPaymentsPort {
     return this.buildReceipt(synced);
   }
 
+  /**
+   * Read-only preflight for a reviewable intent (PRD §5.5). Never writes the
+   * intent, emits events, bumps versions, changes quotes/digests, allocates a
+   * deposit or calls notifyDeposit. Advisory only: not an approval or dispatch.
+   */
+  async preflightUserPayment(pid: string, id: string): Promise<AgentPaymentPreflightResponse> {
+    if (!this.preflightEnabled()) {
+      throw new AgentPaymentError("feature_disabled", "Payment preflight is disabled", "preflight_disabled");
+    }
+    const intent = await this.repo.findUserIntent(pid, id);
+    if (!intent) throw this.notFound();
+    const now = new Date();
+    if (intent.status === "expired") {
+      throw new AgentPaymentError("conflict", "Payment request has expired", "expired");
+    }
+    const reviewable = intent.status === "pending_approval" || intent.status === "approved";
+    if (!reviewable) {
+      if (intent.dispatchClaimId || DISPATCHED_STATUSES.has(intent.status)) {
+        throw new AgentPaymentError("conflict", "Payment has already been dispatched", "already_dispatched");
+      }
+      throw new AgentPaymentError("conflict", "Payment is not awaiting review", `status_${intent.status}`);
+    }
+    if (intent.expiresAt.getTime() <= now.getTime()) {
+      throw new AgentPaymentError("conflict", "Payment request has expired", "expired");
+    }
+    const quote = this.intentQuote(intent);
+    const amountMode = intent.amountMode as AgentPaymentAmountMode;
+    if (!quote || (amountMode !== "exact_in" && amountMode !== "exact_out")) {
+      throw new AgentPaymentError("conflict", "Payment quote is unavailable", "quote_unavailable");
+    }
+    const amount = baseUnitsString(intent.amount);
+    const request: PaymentQuoteRequest = {
+      sourceChain: intent.sourceChain,
+      sourceAsset: intent.sourceAsset,
+      sourceAddress: intent.sourceAddress,
+      destinationChain: intent.destinationChain,
+      destinationAsset: intent.destinationAsset,
+      recipient: intent.recipient,
+      amount,
+      amountMode,
+      privacyMode: intent.privacyMode,
+      refundAddress: quote.refundAddress,
+    };
+
+    const checks: AgentPaymentPreflightCheck[] = [];
+    const add = (
+      checkId: string,
+      label: string,
+      status: AgentPaymentPreflightCheck["status"],
+      detail?: string,
+    ): void => {
+      checks.push({ id: checkId, label, status, ...(detail !== undefined ? { detail } : {}) });
+    };
+
+    const quoteExpiresMs = Date.parse(quote.quoteExpiresAt);
+    if (Number.isFinite(quoteExpiresMs) && quoteExpiresMs > now.getTime()) {
+      add("quote_not_expired", "Frozen quote is not expired", "pass", `Quote valid until ${quote.quoteExpiresAt}.`);
+    } else {
+      add("quote_not_expired", "Frozen quote is not expired", "fail", "The frozen quote has expired.");
+    }
+
+    const storedDisclosure = validatePrivacyDisclosure(quote.privacyDisclosure);
+    if (storedDisclosure) {
+      add("privacy_disclosure", "Privacy disclosure is present and valid", "pass");
+    } else {
+      add(
+        "privacy_disclosure",
+        "Privacy disclosure is present and valid",
+        "fail",
+        "The stored quote privacy disclosure is missing or invalid.",
+      );
+    }
+
+    let caps: PaymentProviderCapabilities | null = null;
+    try {
+      caps = await this.provider.capabilities();
+    } catch {
+      add(
+        "provider_capabilities",
+        "Provider capabilities are available",
+        "fail",
+        "Provider capabilities could not be loaded.",
+      );
+    }
+
+    let preview: PaymentProviderPreview | undefined;
+    if (caps) {
+      const routeSupported =
+        caps.chains.includes(intent.sourceChain) &&
+        caps.chains.includes(intent.destinationChain) &&
+        caps.assets.includes(intent.sourceAsset) &&
+        caps.assets.includes(intent.destinationAsset);
+      add(
+        "provider_route",
+        "Provider supports the frozen route",
+        routeSupported ? "pass" : "fail",
+        routeSupported ? undefined : "Provider no longer supports the frozen chain or asset.",
+      );
+
+      let amountSupported = false;
+      try {
+        const value = BigInt(amount);
+        amountSupported = value >= BigInt(caps.minAmount) && value <= BigInt(caps.maxAmount);
+      } catch {
+        amountSupported = false;
+      }
+      add(
+        "provider_amount",
+        "Provider supports the frozen amount",
+        amountSupported ? "pass" : "fail",
+        amountSupported ? undefined : "The frozen amount is outside provider bounds.",
+      );
+
+      const privacySupported = caps.privacyModes.includes(intent.privacyMode);
+      add(
+        "provider_privacy_mode",
+        "Provider supports the requested privacy mode",
+        privacySupported ? "pass" : "fail",
+        privacySupported ? undefined : "Provider no longer supports the requested privacy mode.",
+      );
+
+      const supportsDryQuote = caps.supportsDryQuote === true && typeof this.provider.dryQuote === "function";
+      if (!supportsDryQuote) {
+        add(
+          "provider_dry_quote",
+          "Provider dry quote",
+          "skipped",
+          "Provider does not support read-only dry quotes; route preflight is unavailable.",
+        );
+      } else {
+        try {
+          const rawPreview = await this.provider.dryQuote!(request);
+          const parsed = parsePreflightPreview(rawPreview);
+          if (!parsed) {
+            add(
+              "provider_dry_quote",
+              "Provider dry quote",
+              "fail",
+              "Provider returned an invalid dry quote preview.",
+            );
+          } else {
+            preview = parsed;
+            add("provider_dry_quote", "Provider dry quote", "pass", "Provider returned a read-only preview.");
+            add(
+              "route_available",
+              "Route is available",
+              parsed.routeAvailable ? "pass" : "fail",
+              parsed.routeAvailable
+                ? undefined
+                : `Provider reports the route is unavailable${parsed.reason ? `: ${parsed.reason}` : "."}`,
+            );
+            const mismatch = this.previewQuoteMismatch(parsed, quote, amount, amountMode);
+            add(
+              "preview_matches_quote",
+              "Provider preview matches the frozen quote",
+              mismatch === null ? "pass" : "fail",
+              mismatch ?? undefined,
+            );
+          }
+        } catch (err) {
+          add("provider_dry_quote", "Provider dry quote", "fail", safePreflightProviderError(err));
+        }
+      }
+    }
+
+    const ok = checks.every((check) => check.status !== "fail");
+    return {
+      ok,
+      readOnly: true,
+      checks,
+      ...(preview ? { preview } : {}),
+    };
+  }
+
+  /** Returns a bounded mismatch reason, or null when the preview matches the frozen quote. */
+  private previewQuoteMismatch(
+    preview: PaymentProviderPreview,
+    quote: AgentPaymentQuoteView,
+    amount: string,
+    amountMode: AgentPaymentAmountMode,
+  ): string | null {
+    if (
+      preview.sourceChain !== quote.sourceChain ||
+      preview.sourceAsset !== quote.sourceAsset ||
+      preview.destinationChain !== quote.destinationChain ||
+      preview.destinationAsset !== quote.destinationAsset ||
+      preview.privacyMode !== quote.privacyMode
+    ) {
+      return "Provider preview route or privacy mode does not match the frozen quote.";
+    }
+    if (
+      preview.sourceAmount !== quote.sourceAmount ||
+      preview.destinationAmount !== quote.destinationAmount ||
+      preview.destinationMinAmount !== quote.destinationMinAmount
+    ) {
+      return "Provider preview amounts do not match the frozen quote.";
+    }
+    if (
+      preview.feeAsset !== quote.feeAsset ||
+      preview.feeAmount !== quote.feeAmount ||
+      preview.maxFeeAmount !== quote.maxFeeAmount
+    ) {
+      return "Provider preview fees do not match the frozen quote.";
+    }
+    if (!validatePrivacyDisclosure(preview.privacyDisclosure)) {
+      return "Provider preview privacy disclosure is invalid.";
+    }
+    const requested = BigInt(amount);
+    if (amountMode === "exact_in") {
+      if (BigInt(preview.sourceAmount) !== requested) {
+        return "Provider preview source amount does not match the requested amount.";
+      }
+    } else if (BigInt(preview.destinationMinAmount) < requested) {
+      return "Provider preview cannot guarantee the requested recipient amount.";
+    }
+    return null;
+  }
+
   // ---- internals: request + quote ---------------------------------------
 
   private async replayOrResume(
@@ -1006,6 +1334,9 @@ export class AgentPaymentsService implements AgentPaymentsPort {
     }
     if (terms.amountMode === "exact_out" && destinationMinAmount < requested) {
       throw new RequestValidationError("Quote cannot guarantee the requested recipient amount");
+    }
+    if (!validatePrivacyDisclosure(quote.privacyDisclosure)) {
+      throw new RequestValidationError("Quote privacy disclosure is invalid");
     }
     if (!isSaneTimestamp(quote.expiresAt) || quote.expiresAt.getTime() <= now.getTime()) {
       throw new RequestValidationError("Quote is already expired");
@@ -1874,17 +2205,24 @@ export class AgentPaymentsService implements AgentPaymentsPort {
       approvalDigest: intent.approvalDigest,
       corroboratedAt: outcome.observedAt,
       createdAt: intent.createdAt.toISOString(),
+      privacyDisclosure: validatePrivacyDisclosure(
+        (this.intentQuote(intent) as { privacyDisclosure?: unknown } | null)?.privacyDisclosure,
+      ),
     };
   }
 
   // ---- internals: misc ---------------------------------------------------
 
   private enabled(): boolean {
-    return this.config.get<string>(AGENT_PAYMENTS_ENABLED_KEY, "false") === "true";
+    return this.config.get<string>(AGENT_PAYMENTS_ENABLED_KEY, "true") === "true";
   }
 
   private mockExecutionEnabled(): boolean {
-    return this.config.get<string>(AGENT_PAYMENTS_MOCK_EXECUTION_KEY, "false") === "true";
+    return this.config.get<string>(AGENT_PAYMENTS_MOCK_EXECUTION_KEY, "true") === "true";
+  }
+
+  private preflightEnabled(): boolean {
+    return this.config.get<string>(AGENT_PAYMENT_PREFLIGHT_ENABLED_KEY, "true") === "true";
   }
 
   private assertEnabled(): void {

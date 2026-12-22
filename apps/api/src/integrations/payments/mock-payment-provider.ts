@@ -4,6 +4,7 @@
 import { randomUUID, createHash } from "node:crypto";
 import {
   PaymentProviderError,
+  validatePrivacyDisclosure,
   type PaymentFundingPlan,
   type PaymentProvider,
   type PaymentProviderCapabilities,
@@ -13,6 +14,19 @@ import {
   type PaymentQuoteRequest,
   type PaymentStatusRequest,
 } from "./payment-provider";
+
+import type { AgentPaymentPrivacyDisclosure, PaymentProviderPreview } from "@peridotvault/pid-types";
+
+const MOCK_PRIVACY_DISCLOSURE: AgentPaymentPrivacyDisclosure = {
+  hides: ["Nothing. The mock provider does not hide any payment details."],
+  leaks: [
+    "Mock payments are simulated in API memory and never broadcast on-chain.",
+    "No real funds move and no on-chain privacy is provided in any mode.",
+  ],
+  trust: ["No provider trust is required; the mock provider runs inside this API."],
+  notes: "Local mock provider for testing only. Simulated payments, not a real payment or privacy service.",
+  basis: "documented",
+};
 
 const BPS = 10_000n;
 const MOCK_FEE_BPS = 25n; // 0.25% (ceil)
@@ -27,6 +41,7 @@ export interface MockPaymentProviderOptions {
   minAmount?: string;
   maxAmount?: string;
   quoteTtlMs?: number;
+  now?: () => Date;
 }
 
 export interface MockOutcome {
@@ -71,6 +86,7 @@ export class MockPaymentProvider implements PaymentProvider {
   readonly name: string;
   readonly version: string;
   private readonly config: MockPaymentProviderConfig;
+  private readonly now: () => Date;
   private readonly quotes = new Map<
     string,
     { quote: PaymentProviderQuote; destinationAmount: bigint; sourceAmount: bigint; recipient: string }
@@ -79,9 +95,11 @@ export class MockPaymentProvider implements PaymentProvider {
   private readonly depositOutcomes = new Map<string, MockOutcome>();
 
   constructor(options: MockPaymentProviderOptions = {}) {
-    this.config = { ...DEFAULTS, ...options };
+    const { now, ...configOverrides } = options;
+    this.config = { ...DEFAULTS, ...configOverrides };
     this.name = this.config.name;
     this.version = this.config.version;
+    this.now = now ?? (() => new Date());
   }
 
   capabilities(): PaymentProviderCapabilities {
@@ -89,6 +107,7 @@ export class MockPaymentProvider implements PaymentProvider {
       name: this.config.name,
       version: this.config.version,
       simulated: true,
+      supportsDryQuote: true,
       chains: [...this.config.chains],
       assets: [...this.config.assets],
       privacyModes: [...this.config.privacyModes],
@@ -99,6 +118,78 @@ export class MockPaymentProvider implements PaymentProvider {
   }
 
   async quote(request: PaymentQuoteRequest): Promise<PaymentProviderQuote> {
+    const cfg = this.config;
+    const { sourceAmount, destinationAmount, destinationMinAmount, fee } = this.quoteAmounts(request);
+    const quoteId = randomUUID();
+    const providerRef = `mockq_${quoteId}`;
+    const depositAddress = `0x${createHash("sha256").update(quoteId).digest("hex").slice(0, 40)}`;
+    const disclosure = validatePrivacyDisclosure(MOCK_PRIVACY_DISCLOSURE);
+    if (!disclosure) {
+      throw new PaymentProviderError("Mock privacy disclosure is invalid", "invalid_response");
+    }
+    const quote: PaymentProviderQuote = {
+      providerRef,
+      quoteId,
+      quoteVersion: "1",
+      sourceChain: request.sourceChain,
+      sourceAsset: request.sourceAsset,
+      sourceAmount: sourceAmount.toString(),
+      destinationChain: request.destinationChain,
+      destinationAsset: request.destinationAsset,
+      destinationAmount: destinationAmount.toString(),
+      destinationMinAmount: destinationMinAmount.toString(),
+      feeAsset: request.sourceAsset,
+      feeAmount: fee.toString(),
+      maxFeeAmount: fee.toString(),
+      depositAddress,
+      refundAddress: request.refundAddress,
+      privacyMode: request.privacyMode,
+      expiresAt: new Date(Date.now() + cfg.quoteTtlMs),
+      privacyDisclosure: disclosure,
+    };
+    // Evict expired quotes on insert so the map stays bounded by live quotes.
+    const now = Date.now();
+    for (const [id, stored] of this.quotes) {
+      if (stored.quote.expiresAt.getTime() <= now) this.quotes.delete(id);
+    }
+    this.quotes.set(quoteId, { quote, destinationAmount, sourceAmount, recipient: request.recipient });
+    return { ...quote, expiresAt: new Date(quote.expiresAt) };
+  }
+
+  /**
+   * Deterministic read-only preview: same validation and fee math as `quote`,
+   * but no random ids, no deposit address and no state mutation.
+   */
+  async dryQuote(request: PaymentQuoteRequest): Promise<PaymentProviderPreview> {
+    const { sourceAmount, destinationAmount, destinationMinAmount, fee } = this.quoteAmounts(request);
+    const disclosure = validatePrivacyDisclosure(MOCK_PRIVACY_DISCLOSURE);
+    if (!disclosure) {
+      throw new PaymentProviderError("Mock privacy disclosure is invalid", "invalid_response");
+    }
+    return {
+      sourceChain: request.sourceChain,
+      sourceAsset: request.sourceAsset,
+      sourceAmount: sourceAmount.toString(),
+      destinationChain: request.destinationChain,
+      destinationAsset: request.destinationAsset,
+      destinationAmount: destinationAmount.toString(),
+      destinationMinAmount: destinationMinAmount.toString(),
+      feeAsset: request.sourceAsset,
+      feeAmount: fee.toString(),
+      maxFeeAmount: fee.toString(),
+      privacyMode: request.privacyMode,
+      privacyDisclosure: disclosure,
+      expiresAt: new Date(this.now().getTime() + this.config.quoteTtlMs).toISOString(),
+      routeAvailable: true,
+    };
+  }
+
+  private quoteAmounts(request: PaymentQuoteRequest): {
+    sourceAmount: bigint;
+    destinationAmount: bigint;
+    destinationMinAmount: bigint;
+    fee: bigint;
+  } {
     const cfg = this.config;
     if (!cfg.chains.includes(request.sourceChain)) {
       throw new PaymentProviderError("Source chain is not supported", "unsupported_chain");
@@ -138,35 +229,7 @@ export class MockPaymentProvider implements PaymentProvider {
       destinationMinAmount = amount;
       sourceAmount = amount + fee;
     }
-    const quoteId = randomUUID();
-    const providerRef = `mockq_${quoteId}`;
-    const depositAddress = `0x${createHash("sha256").update(quoteId).digest("hex").slice(0, 40)}`;
-    const quote: PaymentProviderQuote = {
-      providerRef,
-      quoteId,
-      quoteVersion: "1",
-      sourceChain: request.sourceChain,
-      sourceAsset: request.sourceAsset,
-      sourceAmount: sourceAmount.toString(),
-      destinationChain: request.destinationChain,
-      destinationAsset: request.destinationAsset,
-      destinationAmount: destinationAmount.toString(),
-      destinationMinAmount: destinationMinAmount.toString(),
-      feeAsset: request.sourceAsset,
-      feeAmount: fee.toString(),
-      maxFeeAmount: fee.toString(),
-      depositAddress,
-      refundAddress: request.refundAddress,
-      privacyMode: request.privacyMode,
-      expiresAt: new Date(Date.now() + cfg.quoteTtlMs),
-    };
-    // Evict expired quotes on insert so the map stays bounded by live quotes.
-    const now = Date.now();
-    for (const [id, stored] of this.quotes) {
-      if (stored.quote.expiresAt.getTime() <= now) this.quotes.delete(id);
-    }
-    this.quotes.set(quoteId, { quote, destinationAmount, sourceAmount, recipient: request.recipient });
-    return { ...quote, expiresAt: new Date(quote.expiresAt) };
+    return { sourceAmount, destinationAmount, destinationMinAmount, fee };
   }
 
   async prepareFunding(quote: PaymentProviderQuote, recipient: string): Promise<PaymentFundingPlan> {

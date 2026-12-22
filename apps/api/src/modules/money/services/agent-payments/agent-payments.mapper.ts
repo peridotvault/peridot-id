@@ -17,6 +17,7 @@ import type {
   AgentPaymentIntentRow,
 } from "../../repositories/agent-payments/agent-payments.repository";
 import { baseUnitsString } from "../../../../shared/agent-payment-dispatch";
+import { validatePrivacyDisclosure } from "../../../../integrations/payments/payment-provider";
 
 export interface PaymentLinks {
   approvalUrl: (id: string) => string;
@@ -64,6 +65,7 @@ function fallbackQuote(intent: AgentPaymentIntentRow): AgentPaymentQuoteView {
     refundAddress: intent.refundAddress ?? "",
     privacyMode: intent.privacyMode as AgentPaymentPrivacyMode,
     quoteExpiresAt: (intent.quoteExpiresAt ?? intent.expiresAt).toISOString(),
+    privacyDisclosure: null,
   };
 }
 
@@ -71,7 +73,11 @@ export function mapQuote(intent: AgentPaymentIntentRow): AgentPaymentQuoteView {
   if (!intent.quote || typeof intent.quote !== "object" || Array.isArray(intent.quote)) {
     return fallbackQuote(intent);
   }
-  return intent.quote as unknown as AgentPaymentQuoteView;
+  const stored = intent.quote as unknown as AgentPaymentQuoteView;
+  // Legacy rows have no disclosure (or an invalid one): return null so the
+  // wallet applies its conservative mode copy instead of trusting bad data.
+  const disclosure = validatePrivacyDisclosure((stored as { privacyDisclosure?: unknown }).privacyDisclosure);
+  return { ...stored, privacyDisclosure: disclosure };
 }
 
 export function mapSummary(intent: AgentPaymentIntentRow, links: PaymentLinks): AgentPaymentSummary {

@@ -84,11 +84,11 @@ export class AgentPaymentDispatchGate {
   ) {}
 
   private killSwitchEnabled(): boolean {
-    return this.config.get<string>(AGENT_PAYMENTS_ENABLED_KEY, "false") === "true";
+    return this.config.get<string>(AGENT_PAYMENTS_ENABLED_KEY, "true") === "true";
   }
 
   private mockExecutionEnabled(): boolean {
-    return this.config.get<string>(AGENT_PAYMENTS_MOCK_EXECUTION_KEY, "false") === "true";
+    return this.config.get<string>(AGENT_PAYMENTS_MOCK_EXECUTION_KEY, "true") === "true";
   }
 
   private async providerInfo(): Promise<{

@@ -38,6 +38,23 @@ export const AGENT_PAYMENT_STATUSES: readonly AgentPaymentStatus[] = [
   "failed",
 ];
 
+/** Evidence level behind a provider privacy disclosure. */
+export type AgentPaymentPrivacyBasis = "documented" | "validated";
+
+/** Provider-owned, versioned privacy disclosure frozen with the quote. */
+export interface AgentPaymentPrivacyDisclosure {
+  /** What the provider claims is not visible to public observers. */
+  hides: string[];
+  /** What remains visible or linkable on public chains / to third parties. */
+  leaks: string[];
+  /** Who the user must trust for the privacy claim to hold. */
+  trust: string[];
+  /** Optional provider-specific caveat (bounded, plain text). */
+  notes?: string;
+  /** Evidence level behind the strings. */
+  basis: AgentPaymentPrivacyBasis;
+}
+
 export type AgentPaymentPrivacyMode = "public" | "basic" | "advanced";
 export type AgentPaymentAmountMode = "exact_in" | "exact_out";
 
@@ -109,6 +126,8 @@ export interface AgentPaymentQuoteView {
   refundAddress: string;
   privacyMode: AgentPaymentPrivacyMode;
   quoteExpiresAt: string;
+  /** Absent/null on legacy rows — wallet falls back to conservative mode copy. */
+  privacyDisclosure?: AgentPaymentPrivacyDisclosure | null;
 }
 
 /** Bound funding plan frozen at approval — the exact terms the wallet signs. */
@@ -237,6 +256,48 @@ export interface AgentPaymentReceipt {
   approvalDigest: string;
   corroboratedAt: string;
   createdAt: string;
+  /** Disclosure copied from the frozen quote snapshot; null on legacy intents. */
+  privacyDisclosure: AgentPaymentPrivacyDisclosure | null;
+}
+
+/**
+ * Bounded provider preview from a read-only dry quote (PRD §5.4). Never
+ * contains a deposit address or raw provider body.
+ */
+export interface PaymentProviderPreview {
+  sourceChain: string;
+  sourceAsset: string;
+  sourceAmount: string;
+  destinationChain: string;
+  destinationAsset: string;
+  destinationAmount: string;
+  destinationMinAmount: string;
+  feeAsset: string;
+  feeAmount: string;
+  maxFeeAmount: string;
+  privacyMode: string;
+  privacyDisclosure: AgentPaymentPrivacyDisclosure;
+  /** ISO-8601 expiry (providers map their Date deadline to ISO). */
+  expiresAt: string;
+  routeAvailable: boolean;
+  reason?: string;
+}
+
+export type AgentPaymentPreflightCheckStatus = "pass" | "warn" | "fail" | "skipped";
+
+export interface AgentPaymentPreflightCheck {
+  id: string;
+  label: string;
+  status: AgentPaymentPreflightCheckStatus;
+  detail?: string;
+}
+
+/** `POST /v1/agent/payments/:id/preflight` — advisory, read-only. */
+export interface AgentPaymentPreflightResponse {
+  ok: boolean;
+  readOnly: true;
+  checks: AgentPaymentPreflightCheck[];
+  preview?: PaymentProviderPreview;
 }
 
 // ---- REST request/response shapes ---------------------------------------

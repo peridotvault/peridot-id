@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { evmSwapCatalog, hasPositiveRaw } from "../src/feat/chain/utils/evmSwapTokens.ts";
 import { EVM_NATIVE_TOKEN, requestEvmSwapQuote } from "../src/shared/data/swap.ts";
-import { erc20ApproveData } from "../src/feat/chain/utils/externalSend.ts";
+import { erc20ApproveData, swapWithEvmWallet } from "../src/feat/chain/utils/externalSend.ts";
 
 const BSC = { reference: "56", name: "BNB Smart Chain", nativeSymbol: "BNB", decimals: 18 };
 const USDT = "0x55d398326f99059ff775485246999027b3197955";
@@ -80,4 +80,107 @@ test("requestEvmSwapQuote rejects a mismatched chain/token echo", async () => {
   const input = { chainReference: "56", tokenIn: EVM_NATIVE_TOKEN, tokenOut: USDT, amountIn: "1", owner: quote.owner };
   assert.equal((await requestEvmSwapQuote(client, input)).tokenOut, USDT);
   await assert.rejects(() => requestEvmSwapQuote(client, { ...input, chainReference: "1" }), /mismatch/);
+});
+
+const OWNER = "0x" + "a".repeat(40);
+const ROUTER = "0x6131B5fae19EA4f9D964eAc0408E4408b66337b5";
+const TX_HASH = "0x" + "c".repeat(64);
+const SWAP = {
+  chainReference: "56",
+  rpcUrl: "https://bsc.example",
+  from: OWNER,
+  tokenIn: EVM_NATIVE_TOKEN,
+  tokenOut: USDT,
+  amountIn: "1000000000000000000",
+  routerAddress: ROUTER,
+  data: "0x1234",
+  transactionValue: "1000000000000000000",
+};
+
+async function withEvm(events, rpc, fn) {
+  const prevWindow = globalThis.window;
+  const prevFetch = globalThis.fetch;
+  globalThis.window = {
+    ethereum: {
+      isMetaMask: true,
+      request: async ({ method, params }) => {
+        events.push(`provider:${method}`);
+        if (method === "eth_requestAccounts") return [OWNER];
+        if (method === "eth_sendTransaction") return TX_HASH;
+        return null;
+      },
+    },
+  };
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    events.push(`rpc:${body.method}:${body.params?.[0]?.to ?? ""}`);
+    return rpc(body);
+  };
+  try {
+    return await fn();
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+  }
+}
+
+const rpcResult = (result) => ({ ok: true, status: 200, json: async () => ({ jsonrpc: "2.0", id: 1, result }) });
+const rpcError = (error) => ({ ok: true, status: 200, json: async () => ({ jsonrpc: "2.0", id: 1, error }) });
+
+test("evm swap simulates the router call then sends the transaction", async () => {
+  const events = [];
+  const hash = await withEvm(
+    events,
+    (body) => rpcResult(body.method === "eth_estimateGas" ? "0x5208" : "0x"),
+    () => swapWithEvmWallet(SWAP),
+  );
+  assert.equal(hash, TX_HASH);
+  assert.deepEqual(events.slice(0, 3), [
+    "provider:eth_requestAccounts",
+    "provider:wallet_switchEthereumChain",
+    `rpc:eth_call:${ROUTER}`,
+  ]);
+  assert.equal(events[3], `rpc:eth_estimateGas:${ROUTER}`);
+  assert.equal(events[4], "provider:eth_sendTransaction");
+  assert.equal(events.length, 5);
+});
+
+test("evm swap aborts before eth_sendTransaction on revert, insufficient funds and timeout", async () => {
+  const cases = [
+    [() => rpcError({ code: 3, message: "execution reverted: KYBER: insufficient output" }), /reverted/i],
+    [() => rpcError({ code: -32000, message: "insufficient funds for gas * price + value" }), /enough funds/i],
+    [() => { throw new DOMException("The operation timed out.", "TimeoutError"); }, /didn't respond in time/i],
+  ];
+  for (const [rpc, pattern] of cases) {
+    const events = [];
+    await withEvm(events, rpc, () =>
+      assert.rejects(
+        () => swapWithEvmWallet(SWAP),
+        (e) => pattern.test(e.message) && /nothing was signed or sent/i.test(e.message),
+      ),
+    );
+    assert.equal(events.includes("provider:eth_sendTransaction"), false, "router send must not run");
+  }
+});
+
+test("evm swap approves first, waits for the approval receipt, then simulates and sends", async () => {
+  const events = [];
+  const hash = await withEvm(
+    events,
+    (body) => {
+      if (body.method === "eth_call" && String(body.params?.[0]?.data).startsWith("0xdd62ed3e")) return rpcResult("0x" + "0".repeat(64));
+      if (body.method === "eth_getTransactionReceipt") return rpcResult({ status: "0x1" });
+      return rpcResult(body.method === "eth_estimateGas" ? "0x5208" : "0x");
+    },
+    () => swapWithEvmWallet({ ...SWAP, tokenIn: USDT }),
+  );
+  assert.equal(hash, TX_HASH);
+  const firstSim = events.findIndex((e) => e === `rpc:eth_call:${ROUTER}`);
+  const receipt = events.indexOf("rpc:eth_getTransactionReceipt:");
+  const sends = events.reduce((acc, e, i) => (e === "provider:eth_sendTransaction" ? [...acc, i] : acc), []);
+  assert.equal(sends.length, 2, "approve + router send");
+  assert.ok(events.includes(`rpc:eth_call:${USDT}`), "allowance read");
+  assert.ok(receipt >= 0 && receipt < firstSim, "simulation waits for the approval to land");
+  assert.ok(firstSim < sends[1], "simulation runs before the router send");
 });

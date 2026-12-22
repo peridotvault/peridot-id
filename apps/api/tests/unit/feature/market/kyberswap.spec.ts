@@ -7,7 +7,7 @@ const ROUTER = "0x6131b5fae19ea4f9d964eac0408e4408b66337b5";
 const routeSummary = {
   tokenIn: TOKEN, tokenOut: NATIVE_EVM, amountIn: "1000000", amountOut: "2000",
   gas: "123", routerAddress: ROUTER, route: [[{ exchange: "pancake-v3" }]],
-  extraFee: { feeAmount: ["50"], chargeFeeBy: "currency_in", isInBps: true, feeReceiver: FEER },
+  extraFee: { feeAmount: "50", chargeFeeBy: "currency_in", isInBps: true, feeReceiver: FEER },
 };
 
 test("Kyber provider quotes with fee params and validates the applied fee/build", async () => {

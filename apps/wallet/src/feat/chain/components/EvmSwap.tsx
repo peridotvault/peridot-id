@@ -2,8 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { RegistryToken } from "@peridotvault/pid-types";
 import { Section, SectionHead } from "../../../shared/components/ui/Section";
 import { PushHeader } from "../../../shared/components/ui/PushHeader";
-import { Card } from "../../../shared/components/ui/Card";
-import { NumberField } from "../../../shared/components/ui/NumberField";
 import { TextField } from "../../../shared/components/ui/TextField";
 import { SelectField } from "../../../shared/components/ui/Select";
 import { registryTokens } from "../../../shared/data/tokenRegistry";
@@ -12,6 +10,7 @@ import { ListRow } from "../../../shared/components/ui/ListRow";
 import { Pressable } from "../../../shared/components/ui/Pressable";
 import { UIButton } from "../../../shared/components/ui/UIButton";
 import { toast } from "../../../shared/components/ui/Toast";
+import { cn } from "../../../shared/styles/cn";
 import { usePeridot } from "../../../shared/app/AppContext";
 import { getCachedChains } from "../../../shared/data/selectedChains";
 import { getNetworkMode } from "../../../shared/data/networkMode";
@@ -19,51 +18,31 @@ import {
   EVM_NATIVE_TOKEN,
   SUPPORTED_EVM_SWAP_REFERENCES,
   requestEvmSwapQuote,
+  swapProviderBrand,
   type EvmSwapQuote,
 } from "../../../shared/data/swap";
 import { notifyWalletMutated } from "../../../shared/data/walletRefresh";
-import { CoinIcon, type CoinBadge } from "./CoinHoldings";
+import { StackedLogo, type CoinBadge } from "./CoinHoldings";
+import {
+  SwapAmountField,
+  SwapChip,
+  SwapQuoteCard,
+  SwapReceiveCard,
+  SwapBrandBadge,
+  SwapRouteBadges,
+  SwapSummaryRow,
+  SwapTokenSelector,
+} from "./SwapFields";
 import { ProviderTabs } from "./ProviderTabs";
-import { ArrowDownUp, ChevronDown } from "../../../shared/components/icons";
+import { ArrowDownUp } from "../../../shared/components/icons";
 import { fromUnits } from "../utils/units";
-import { displayUnits } from "../utils/swapTokens";
+import { displayUnits, humanAmount } from "../utils/swapTokens";
 import { evmSwapCatalog, hasPositiveRaw, type EvmSwapToken } from "../utils/evmSwapTokens";
 import { swapWithEvmWallet, waitForEvmTransaction } from "../utils/externalSend";
 import type { SendProvider } from "../utils/sendProviders";
 import type { Coin } from "../utils/coins";
 
 const shortAddress = (address: string) => `${address.slice(0, 6)}…${address.slice(-4)}`;
-
-function TokenButton({
-  token,
-  label,
-  onPress,
-  badge,
-}: {
-  token: EvmSwapToken | null;
-  label: string;
-  onPress: () => void;
-  badge?: CoinBadge;
-}) {
-  return (
-    <Pressable onPress={onPress} accessibilityLabel={token ? `${label}, ${token.symbol}` : label} className="shrink-0 rounded-xl">
-      <div className="flex h-11 items-center gap-2 rounded-xl border border-border bg-elevated px-3 hover:bg-hover">
-        {token && <CoinIcon symbol={token.symbol} image={token.image} className="h-7 w-7" badge={badge} />}
-        <span className="font-sans text-base font-semibold text-foreground">{token?.symbol ?? "Select token"}</span>
-        <ChevronDown size={18} aria-hidden="true" className="text-muted-foreground" />
-      </div>
-    </Pressable>
-  );
-}
-
-function SummaryRow({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="flex items-baseline justify-between gap-4">
-      <span className="font-sans text-sm text-muted-foreground">{label}</span>
-      <span className="text-right font-sans text-sm tabular-nums text-foreground">{value}</span>
-    </div>
-  );
-}
 
 export function EvmSwap({
   provider,
@@ -142,7 +121,6 @@ export function EvmSwap({
   useEffect(() => {
     setSellAddress("");
     setBuyAddress("");
-    setAmount("");
     setQuote(null);
     setError(null);
   }, [chain?.reference]);
@@ -224,7 +202,6 @@ export function EvmSwap({
     } else {
       setBuyAddress(token.address);
     }
-    setAmount("");
     setPickerOpen(false);
   };
 
@@ -232,7 +209,6 @@ export function EvmSwap({
     if (!sell || !buy || !hasPositiveRaw(buy)) return;
     setSellAddress(buy.address);
     setBuyAddress(sell.address);
-    setAmount("");
   };
 
   const confirm = async () => {
@@ -305,39 +281,47 @@ export function EvmSwap({
       <Section className="border-t-0">
         <SectionHead className="flex flex-col gap-4 pt-0 pb-4">
           <PushHeader onBack={onDone} title="Swap" />
+          {providers.length > 0 && (
+            <ProviderTabs providers={providers} activeKey={activeKey} onSelect={onSelectProvider} a11yPrefix="Swap from" />
+          )}
         </SectionHead>
       </Section>
 
       <Section>
-        <SectionHead className="flex flex-col gap-2 pb-6">
-          <Card className="relative flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
-            <span className="font-sans text-sm font-medium text-muted-foreground">Sell</span>
+        <SectionHead className="flex flex-col gap-3">
+          <SwapAmountField
+            id="evm-swap-sell-amount"
+            label="You're selling"
+            value={amount}
+            onChangeText={setAmount}
+            symbol={sell?.symbol ?? ""}
+            decimals={sell?.decimals ?? 18}
+            editable={canSwap}
+          >
             <div className="flex items-center gap-3">
-              <NumberField
-                aria-label={`Sell amount (${sell?.symbol ?? ""})`}
-                value={amount}
-                onChangeText={setAmount}
-                decimals={sell?.decimals ?? 18}
-                placeholder="0"
-                editable={canSwap}
-                className="min-w-0 flex-1 border-0 bg-transparent px-0 py-0 text-4xl font-medium leading-[1.2] tabular-nums"
-              />
-              <TokenButton
+              <SwapTokenSelector
                 token={sell}
-                label="Select token to sell"
                 badge={chainBadge}
+                meta={`Balance: ${sell?.balance ?? "0"} ${sell?.symbol ?? ""} · ${chain.name} · ${provider.label}`}
+                label="Select token to sell"
                 onPress={() => {
                   setPicker("sell");
                   setPickerOpen(true);
                   setQuery("");
                 }}
+                disabled={!canSwap}
               />
+              <SwapChip
+                onPress={() => {
+                  if (sell && hasPositiveRaw(sell)) setAmount(humanAmount(sell.raw, sell.decimals));
+                }}
+                accessibilityLabel="Use maximum balance"
+                disabled={!sell || !hasPositiveRaw(sell)}
+              >
+                Max
+              </SwapChip>
             </div>
-            <span className="min-w-0 truncate font-sans text-xs tabular-nums text-muted-foreground">
-              Balance: {sell?.balance ?? "0"} {sell?.symbol ?? ""} · {chain.name} · {provider.label}
-              {provider.address ? ` · ${shortAddress(provider.address)}` : ""}
-            </span>
-          </Card>
+          </SwapAmountField>
 
           <div className="relative z-10 -my-3 flex justify-center">
             <Pressable
@@ -346,72 +330,82 @@ export function EvmSwap({
               accessibilityState={{ disabled: !buy || !hasPositiveRaw(buy) }}
               className="rounded-xl"
             >
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl border-4 border-background bg-elevated hover:bg-hover">
-                <ArrowDownUp size={18} aria-hidden="true" className="text-foreground" />
+              <div
+                className={cn(
+                  "flex h-10 w-10 items-center justify-center rounded-xl border-4 border-background",
+                  buy && hasPositiveRaw(buy) ? "bg-elevated hover:bg-hover" : "bg-card",
+                )}
+              >
+                <ArrowDownUp
+                  size={18}
+                  aria-hidden="true"
+                  className={buy && hasPositiveRaw(buy) ? "text-foreground" : "text-muted-foreground"}
+                />
               </div>
             </Pressable>
           </div>
 
-          <Card className="relative flex flex-col gap-3 rounded-xl border border-border bg-card p-4">
-            <span className="font-sans text-sm font-medium text-muted-foreground">Buy</span>
-            <div className="flex items-center gap-3">
-              <span className="min-w-0 flex-1 truncate font-sans text-4xl font-medium leading-[1.2] tabular-nums text-foreground">
-                {quoting ? "…" : quote && buy ? displayUnits(quote.amountOut, buy.decimals) : "0"}
-              </span>
-              <TokenButton
-                token={buy}
-                label="Select token to buy"
-                badge={chainBadge}
-                onPress={() => {
-                  setPicker("buy");
-                  setPickerOpen(true);
-                  setQuery("");
-                }}
-              />
-            </div>
-            <span className="min-w-0 truncate font-sans text-xs tabular-nums text-muted-foreground">
-              Balance: {buy?.balance ?? "0"} {buy?.symbol ?? ""} · {chain.name}
-            </span>
-          </Card>
+          <SwapReceiveCard
+            label="You receive"
+            value={quoting ? "…" : quote && buy ? displayUnits(quote.amountOut, buy.decimals) : "0"}
+            symbol={buy?.symbol ?? ""}
+          >
+            <SwapTokenSelector
+              token={buy}
+              badge={chainBadge}
+              meta={`Balance: ${buy?.balance ?? "0"} ${buy?.symbol ?? ""}`}
+              label="Select token to buy"
+              onPress={() => {
+                setPicker("buy");
+                setPickerOpen(true);
+                setQuery("");
+              }}
+              disabled={!canSwap}
+            />
+          </SwapReceiveCard>
 
-          {quoting && <p className="mt-2 font-sans text-xs text-muted-foreground">Fetching quote…</p>}
-          {error && <p role="alert" className="mt-2 font-sans text-sm text-danger">{error}</p>}
+          {quoting && <p role="status" className="font-sans text-xs text-muted-foreground">Fetching quote…</p>}
+          {error && (
+            <p role="alert" className="font-sans text-sm text-danger">
+              {error}
+            </p>
+          )}
 
           {quote && sell && buy && (
-            <Card className="mt-2 flex flex-col gap-2 rounded-xl p-4">
-              <SummaryRow
+            <SwapQuoteCard>
+              <SwapSummaryRow
                 label={`Fee (${quote.feeBps / 100}%)`}
                 value={`${displayUnits(quote.feeAmount, sell.decimals)} ${sell.symbol}`}
               />
-              <SummaryRow
+              <SwapSummaryRow
                 label="Minimum received"
                 value={`${displayUnits(quote.minOut, buy.decimals)} ${buy.symbol}`}
               />
+              <SwapSummaryRow
+                label="Provider"
+                value={<SwapBrandBadge brand={swapProviderBrand(quote.provider)} />}
+              />
               {quote.routeLabels.length > 0 && (
-                <SummaryRow label="Route" value={quote.routeLabels.join(" · ")} />
+                <SwapSummaryRow label="Route" value={<SwapRouteBadges labels={quote.routeLabels} />} />
               )}
-              <p className="font-sans text-xs text-muted-foreground">
-                Network gas is paid by {provider.label} when it signs.
-              </p>
-            </Card>
+            </SwapQuoteCard>
           )}
 
-          <div className="mt-2 flex flex-col">
-            <UIButton
-              title={busy ? "Waiting for wallet…" : "Review & Swap"}
-              variant="primary"
-              disabled={busy || quoting || !quote || !canSwap}
-              className="min-h-12 rounded-xl"
-              onPress={() => void confirm()}
-            />
-          </div>
+          <UIButton
+            title={busy ? "Waiting for wallet…" : "Review & Swap"}
+            variant="primary"
+            disabled={busy || quoting || !quote || !canSwap}
+            className="min-h-12 rounded-xl"
+            onPress={() => void confirm()}
+          />
         </SectionHead>
       </Section>
 
-      <BottomSheet visible={pickerOpen} title={picker === "sell" ? "Select token to sell" : "Select token to buy"} onClose={() => setPickerOpen(false)}>
-        {providers.length > 0 && (
-          <ProviderTabs providers={providers} activeKey={activeKey} onSelect={onSelectProvider} a11yPrefix="Swap from" />
-        )}
+      <BottomSheet
+        visible={pickerOpen}
+        title={picker === "sell" ? "Select token to sell" : "Select token to buy"}
+        onClose={() => setPickerOpen(false)}
+      >
         <div className="flex items-center gap-2">
           <TextField
             aria-label="Search tokens"
@@ -430,7 +424,7 @@ export function EvmSwap({
             items={chains.map((c) => ({ value: c.reference, label: c.name }))}
           />
         </div>
-        <p className="pb-2 pl-1 font-sans text-xs text-muted-foreground">
+        <p className="pb-2 pt-3 pl-1 font-sans text-xs text-muted-foreground">
           Trading on {chain.name} — only {chain.nativeSymbol} and {chain.name} tokens are listed.
         </p>
         {registryError && (
@@ -448,9 +442,9 @@ export function EvmSwap({
                 onPress={() => chooseToken(token)}
                 accessibilityLabel={`Select ${token.symbol}`}
               >
-                <CoinIcon symbol={token.symbol} image={token.image} badge={chainBadge} />
+                <StackedLogo base={{ label: token.symbol, image: token.image }} badge={chainBadge ?? { label: "" }} />
                 <div className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate font-sans text-sm font-medium text-foreground">{token.symbol}</span>
+                  <span className="truncate font-sans text-base font-semibold text-foreground">{token.symbol}</span>
                   <span className="truncate font-sans text-xs text-muted-foreground">
                     {token.name} · {token.address === EVM_NATIVE_TOKEN ? "Native" : shortAddress(token.address)}
                   </span>
@@ -465,5 +459,4 @@ export function EvmSwap({
       </BottomSheet>
     </div>
   );
-
 }

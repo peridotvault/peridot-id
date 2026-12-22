@@ -12,6 +12,7 @@ import {
   SOL_MINT,
   type EvmSwapQuote,
   type SwapQuote,
+  swapProviderBrand,
 } from "../../../shared/data/swap";
 import { cachedRead, peekCached } from "../../../shared/data/apiCache";
 import { fromUnits } from "../utils/units";
@@ -19,6 +20,7 @@ import { SOL_COIN_KEY, shortMint, type Coin, type InsightSnapshot } from "../uti
 import { buildSendProviders, type SendProvider } from "../utils/sendProviders";
 import { StackedLogo, CoinIcon } from "./CoinHoldings";
 import { ProviderTabs } from "./ProviderTabs";
+import { SwapBrandBadge, SwapRouteBadges } from "./SwapFields";
 import { swapWithEvmWallet, swapWithPhantom, waitForEvmTransaction, waitForSignature } from "../utils/externalSend";
 import { toast } from "../../../shared/components/ui/Toast";
 import { notifyWalletMutated } from "../../../shared/data/walletRefresh";
@@ -382,7 +384,7 @@ export function BuyDrawer({
       request.catch((e) => {
         if (current !== gen.current) return;
         const message = e instanceof Error ? e.message : "Swap quote unavailable";
-        setError(/no swap route|unexpected error|swap quote unavailable/i.test(message) ? "Maaf, token ini belum bisa di-trade." : message);
+        setError(/no swap route|unexpected error|swap quote unavailable/i.test(message) ? "This token pair isn't available to swap yet." : message);
         setQuoting(false);
       });
     }, 350);
@@ -400,6 +402,7 @@ export function BuyDrawer({
         feeAmount: evmQuote.feeAmount,
         feeMint: evmQuote.feeToken,
         priceImpactPct: null as string | null,
+        provider: evmQuote.provider,
         routeLabels: evmQuote.routeLabels,
       } : null)
     : (quote ? {
@@ -409,6 +412,7 @@ export function BuyDrawer({
         feeAmount: quote.feeAmount,
         feeMint: quote.feeMint,
         priceImpactPct: quote.priceImpactPct,
+        provider: quote.provider,
         routeLabels: quote.routeLabels,
       } : null);
   const feeDecimals = review ? (review.feeMint === pay?.mint ? pay?.decimals ?? 0 : outDecimals) : 0;
@@ -527,10 +531,15 @@ export function BuyDrawer({
                 <span className="font-sans text-sm text-foreground">{review.priceImpactPct}</span>
               </div>
             )}
+            <div className="flex items-center justify-between gap-3">
+              <span className="font-sans text-sm text-muted-foreground">Provider</span>
+              <SwapBrandBadge brand={swapProviderBrand(review.provider)} />
+            </div>
             {review.routeLabels.length > 0 && (
-              <p className="font-sans text-xs text-muted-foreground">
-                Route: {review.routeLabels.join(" · ")} · {provider?.kind === "peridot" ? "network fee shown at passkey approval" : "network gas paid by your wallet"}
-              </p>
+              <div className="flex flex-col gap-1">
+                <span className="font-sans text-xs text-muted-foreground">Route</span>
+                <SwapRouteBadges labels={review.routeLabels} />
+              </div>
             )}
           </div>
           {error && <p role="alert" className="text-sm text-danger">{error}</p>}

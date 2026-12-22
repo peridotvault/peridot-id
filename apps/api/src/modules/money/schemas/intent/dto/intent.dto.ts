@@ -4,7 +4,7 @@ import { IsEnum, IsNotEmpty, IsObject, IsOptional, IsString, Matches, ValidateNe
 const SOLANA_PUBKEY_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 class IntentPayloadDto {
-  @Matches(/^\d+$/, { message: "Jumlah harus lebih dari 0" })
+  @Matches(/^\d+$/, { message: "Amount must be greater than 0" })
   amount!: string;
 
   @IsOptional()
@@ -67,7 +67,7 @@ export class RecordActivityDto {
   @IsEnum(["DEPOSIT", "WITHDRAW", "ACTIVATION"])
   type!: "DEPOSIT" | "WITHDRAW" | "ACTIVATION";
 
-  @Matches(/^\d+$/, { message: "Jumlah harus lebih dari 0" })
+  @Matches(/^\d+$/, { message: "Amount must be greater than 0" })
   amount!: string;
 
   @IsString()
