@@ -131,6 +131,10 @@ export const IX_BATCH = { execute: 36 } as const;
  * leg, identically to v1, on every chain. */
 export const FEE_POLICY_V2 = 2;
 export const PROTOCOL_FEE_BPS_V2 = 5000;
+/** Fee-policy v3: EVM 10% (1000 bps); SVM flat 10_000 lamports per sponsored action. */
+export const FEE_POLICY_V3 = 3;
+export const PROTOCOL_FEE_BPS_V3 = 1000;
+export const SVM_PROTOCOL_FEE_LAMPORTS_V3 = 10_000n;
 /**
  * Historical v2 chain floor (ANT-544 B2: 0.000017 SOL = 17_000 lamports).
  * ANT-747 removed the floor leg on-chain — pinned at 0. Kept exported so
@@ -593,6 +597,20 @@ export function splitAttestedFeeV2(
   if (networkFee < 0n) throw new Error("fees must be non-negative");
   const protocolFee = (networkFee * BigInt(bps)) / 10_000n;
   return { relayerFee: networkFee, protocolFee, totalFee: networkFee + protocolFee };
+}
+
+/** SVM policy v3: `(networkFee, flat 10_000 lamports)` — mirrors `fee::split_fee_v4`. */
+export function splitAttestedFeeV3(networkFee: bigint): {
+  relayerFee: bigint;
+  protocolFee: bigint;
+  totalFee: bigint;
+} {
+  if (networkFee < 0n) throw new Error("fees must be non-negative");
+  return {
+    relayerFee: networkFee,
+    protocolFee: SVM_PROTOCOL_FEE_LAMPORTS_V3,
+    totalFee: networkFee + SVM_PROTOCOL_FEE_LAMPORTS_V3,
+  };
 }
 
 /** Solana v2 row: `(5000 bps, 0)` — pure-percent alias, match `fee.rs`. */

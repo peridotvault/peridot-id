@@ -2,10 +2,10 @@
 pragma solidity ^0.8.20;
 
 import {Script, console} from "forge-std/Script.sol";
-import {PeridotAccount} from "../src/PeridotAccount.sol";
-import {PeridotAccountBatch} from "../src/PeridotAccountBatch.sol";
-import {PeridotFactory} from "../src/PeridotFactory.sol";
-import {PeridotPermissionExecutor} from "../src/PeridotPermissionExecutor.sol";
+import {PeridotAccount} from "../src/smart-account/PeridotAccount.sol";
+import {PeridotAccountBatch} from "../src/smart-account/PeridotAccountBatch.sol";
+import {PeridotFactory} from "../src/smart-account/PeridotFactory.sol";
+import {PeridotPermissionExecutor} from "../src/smart-account/PeridotPermissionExecutor.sol";
 
 /// @notice Deploy implementation + factory. Env: IMPLEMENTATION (optional reuse),
 /// USE_BATCH_IMPL (optional "1": deploy the V4-only batch implementation

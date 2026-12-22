@@ -106,7 +106,7 @@ describe("FeePolicyService — DB-first reads (pure percentage)", () => {
   it("falls back to the frozen table when the DB is unavailable", async () => {
     const { service } = setup(new Error("relation does not exist"));
     const sol = await service.minFeeFor(SOLANA_NAMESPACE, SOLANA_DEVNET_REFERENCE);
-    expect(sol).toEqual({ minFee: 0n, version: 2, bps: 5000 });
+    expect(sol).toEqual({ minFee: 0n, version: 3, bps: 1000 });
     expect((await service.minFeeFor("eip155", "10143")).minFee).toBe(0n);
     expect((await service.minFeeFor("eip155", "421614")).minFee).toBe(0n);
   });

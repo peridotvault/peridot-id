@@ -117,7 +117,7 @@ describe("fee policy versioning (spec B7/B-AC7/B-AC9)", () => {
 
   it("rejects unknown versions (UnknownFeePolicy — fail closed before any state write)", () => {
     expect(() => protocolFeeBps(0)).toThrow();
-    expect(() => protocolFeeBps(3)).toThrow();
+    expect(() => protocolFeeBps(4)).toThrow();
     expect(() => protocolFeeBps(99)).toThrow();
     expect(() => platformFeeOf(1000n, "solana", 99)).toThrow();
     expect(() => chainMinBaseUnits("solana", 99)).toThrow();
@@ -126,6 +126,13 @@ describe("fee policy versioning (spec B7/B-AC7/B-AC9)", () => {
   it("enforces bps ≤ MAX_PROTOCOL_FEE_BPS = 5000", () => {
     expect(MAX_PROTOCOL_FEE_BPS).toBe(5000);
     expect(FEE_POLICY_TABLE[2].bps).toBeLessThanOrEqual(MAX_PROTOCOL_FEE_BPS);
+  });
+
+  it("v3 row: EVM 10% and Solana flat 10_000 lamports", () => {
+    expect(protocolFeeBps(3)).toBe(1000);
+    expect(platformFeeOf(1_000_000n, "ethereum", 3)).toBe(100_000n);
+    expect(platformFeeOf(5_000n, "solana", 3)).toBe(10_000n);
+    expect(totalFeeOf(5_000n, "solana", 3)).toBe(15_000n);
   });
 });
 

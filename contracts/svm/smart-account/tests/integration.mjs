@@ -27,8 +27,8 @@
 //   cd contracts/svm/smart-account
 //   cargo build-sbf   (no PID_BACKEND / PID_TREASURY since ANT-661: PDA vault)
 //   solana-test-validator --reset > /tmp/validator.log 2>&1 &
-//   solana program deploy target/deploy/peridot_smart_account.so \
-//     --program-id target/deploy/peridot_smart_account-keypair.json
+//   solana program deploy ../target/deploy/peridot_smart_account.so \
+//     --program-id ../target/deploy/peridot_smart_account-keypair.json
 //   node tests/integration.mjs <program-id>   # ~67 cases incl. vault admin/withdraw + V3 hard-close pins (count printed at end)
 import assert from "node:assert/strict";
 import crypto from "node:crypto";

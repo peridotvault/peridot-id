@@ -31,8 +31,8 @@
 //   cd contracts/svm
 //   solana-test-validator --reset --ledger test-ledger-b1 --rpc-port 18999 --gossip-port 18901 &
 //   cd smart-account && cargo build-sbf
-//   solana program deploy target/deploy/peridot_smart_account.so \
-//     --program-id target/deploy/peridot_smart_account-keypair.json --url http://127.0.0.1:18999
+//   solana program deploy ../target/deploy/peridot_smart_account.so \
+//     --program-id ../target/deploy/peridot_smart_account-keypair.json --url http://127.0.0.1:18999
 //   node tests/b1-close.mjs <program-id> [rpc-url]
 import assert from "node:assert/strict";
 import crypto from "node:crypto";

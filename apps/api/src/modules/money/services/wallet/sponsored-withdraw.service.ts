@@ -36,7 +36,7 @@ import {
   exceedsMaxTotalFee,
   feePolicyVersion as configuredPolicyVersion,
   protocolFeeBps,
-  protocolFeeOf,
+  solanaProtocolFeeOf,
   QUOTE_TTL_SECS,
   relayerKeypair,
   solanaAdapter,
@@ -721,7 +721,7 @@ export class SponsoredWithdrawService {
     chainTime: number,
     treasury: string,
   ) {
-    const platformFee = protocolFeeOf(networkFee, leg.bps);
+    const platformFee = solanaProtocolFeeOf(networkFee, leg.version);
     const totalFee = networkFee + platformFee;
     const quotedAt = new Date(chainTime * 1000);
     const expiresAt = new Date(quotedAt.getTime() + QUOTE_TTL_SECS * 1000);
@@ -1079,7 +1079,7 @@ export class SponsoredWithdrawService {
           new ConflictException("Network fee moved — re-quote and try again"),
         );
       }
-      protocolFee = protocolFeeOf(networkFee, leg.bps);
+      protocolFee = solanaProtocolFeeOf(networkFee, leg.version);
       const totalFee = networkFee + protocolFee;
       maxTotalFee = this.amountOr400(dto.maxTotalFeeLamports, "Max total fee");
       if (exceedsMaxTotalFee(totalFee, maxTotalFee)) {
@@ -2117,7 +2117,7 @@ export class SponsoredWithdrawService {
           new ConflictException("Network fee moved — re-quote and try again"),
         );
       }
-      protocolFee = protocolFeeOf(networkFee, leg.bps);
+      protocolFee = solanaProtocolFeeOf(networkFee, leg.version);
     }
     let totalFee = networkFee + protocolFee;
 
@@ -2515,7 +2515,7 @@ export class SponsoredWithdrawService {
     leg: { version: number; bps: number; chainMin: bigint },
     kind: SponsoredEntryPoint = "withdraw",
   ): Promise<void> {
-    const expectedProtocol = protocolFeeOf(networkFee, leg.bps);
+    const expectedProtocol = solanaProtocolFeeOf(networkFee, leg.version);
     const parsed = await adapter.parseTransaction(signature).catch(() => null);
     const actual = parsed?.fee != null ? BigInt(parsed.fee) : null;
     const absorbed = absorbedLoss(networkFee, actual);
@@ -2766,7 +2766,7 @@ export class SponsoredWithdrawService {
         new ConflictException("Network fee moved — re-quote and try again"),
       );
     }
-    const protocolFee = protocolFeeOf(networkFee, leg.bps);
+    const protocolFee = solanaProtocolFeeOf(networkFee, leg.version);
     const totalFee = networkFee + protocolFee;
     const maxTotalFee = this.amountOr400(dto.maxTotalFeeLamports, "Max total fee");
     if (exceedsMaxTotalFee(totalFee, maxTotalFee)) {
@@ -3028,7 +3028,7 @@ export class SponsoredWithdrawService {
         new ConflictException("Network fee moved — re-quote and try again"),
       );
     }
-    const protocolFee = protocolFeeOf(networkFee, leg.bps);
+    const protocolFee = solanaProtocolFeeOf(networkFee, leg.version);
     const totalFee = networkFee + protocolFee;
 
     // V4 user bound (spec B5/B-AC5): fail-closed pre-broadcast, like withdraw.
@@ -3293,7 +3293,7 @@ export class SponsoredWithdrawService {
       await this.driftRejected(pid, "execute-batch", quoted, networkFee);
       return this.reject(pid, "execute-batch", dto.nonce, "drift", new ConflictException("Network fee moved — re-quote and try again"));
     }
-    const protocolFee = protocolFeeOf(networkFee, leg.bps);
+    const protocolFee = solanaProtocolFeeOf(networkFee, leg.version);
     const totalFee = networkFee + protocolFee;
     const maxTotalFee = this.amountOr400(dto.maxTotalFeeLamports, "Max total fee");
     if (exceedsMaxTotalFee(totalFee, maxTotalFee)) {

@@ -4,8 +4,10 @@ import {
   QUOTE_DRIFT_NUMERATOR,
   exceedsDriftBound,
   parseRelayerSvmSecretBytes,
+  platformFeeOf,
   protocolFeeBps,
   protocolFeeOf,
+  totalFeeOf,
   relayerKeypair,
 } from "../../../../src/shared/solana-relay";
 
@@ -56,8 +58,17 @@ describe("protocol fee math", () => {
   });
 
   it("rejects unknown policy versions", () => {
-    expect(() => protocolFeeBps(3)).toThrow();
+    expect(() => protocolFeeBps(4)).toThrow();
     expect(() => protocolFeeBps(0)).toThrow();
+  });
+
+  it("resolves v3: EVM 1000 bps, Solana flat 10_000 lamports", () => {
+    expect(protocolFeeBps(3)).toBe(1000);
+    expect(protocolFeeOf(1_000_000n, 1000)).toBe(100_000n);
+    expect(platformFeeOf(5_000n, "solana", 3)).toBe(10_000n);
+    expect(platformFeeOf(1_000_000n, "solana", 3)).toBe(10_000n);
+    expect(platformFeeOf(0n, "solana", 3)).toBe(10_000n);
+    expect(totalFeeOf(5_000n, "solana", 3)).toBe(15_000n);
   });
 
   it("floors the protocol fee (user-favorable rounding)", () => {

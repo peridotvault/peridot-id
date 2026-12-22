@@ -36,7 +36,7 @@ solana --version  # 2.3.13
 
 ```sh
 cd contracts/svm/smart-account
-PID_TREASURY=<treasury-pubkey-base58> cargo build-sbf   # -> target/deploy/peridot_smart_account.so
+PID_TREASURY=<treasury-pubkey-base58> cargo build-sbf   # -> contracts/svm/target/deploy/peridot_smart_account.so (workspace root)
 PID_TREASURY=<treasury-pubkey-base58> cargo test        # unit tests (auth vectors, fee policy, domain separation, ANT-612 pins)
 ```
 
@@ -72,12 +72,12 @@ cd contracts/svm
 solana config set --url http://127.0.0.1:8899 && solana airdrop 5
 solana config set --url http://127.0.0.1:8931 && solana airdrop 5
 cd smart-account
-solana program deploy target/deploy/peridot_smart_account.so \
-  --program-id target/deploy/peridot_smart_account-keypair.json --url http://127.0.0.1:8899
+solana program deploy ../target/deploy/peridot_smart_account.so \
+  --program-id ../target/deploy/peridot_smart_account-keypair.json --url http://127.0.0.1:8899
 PID_RPC_URL=http://127.0.0.1:8899 node tests/integration.mjs <program-id>   # 44 cases (PID_TREASURY test-key build; permissionless-creation proofs)
 # Session suite (needs the mock forwarder deployed on ITS ledger; forwarder id passed as argv[3]):
 solana-keygen new -o /tmp/forwarder-keypair.json --no-bip39-passphrase
-solana program deploy ../mock-forwarder/target/deploy/peridot_mock_forwarder.so \
+solana program deploy ../target/deploy/peridot_mock_forwarder.so \
   --program-id /tmp/forwarder-keypair.json --url http://127.0.0.1:8931
 PID_RPC_URL=http://127.0.0.1:8931 node tests/session.mjs <program-id> <forwarder-id>   # 24 session cases (WHITEPAPER.md §11)
 kill "$(cat /tmp/ledger-int.pid)" "$(cat /tmp/ledger-ses.pid)"
@@ -98,18 +98,18 @@ cd contracts/svm
 solana-test-validator --reset > /tmp/validator.log 2>&1 &
 solana config set --url http://127.0.0.1:8899 && solana airdrop 5
 cd smart-account
-solana program deploy target/deploy/peridot_smart_account.so \
-  --program-id target/deploy/peridot_smart_account-keypair.json
+solana program deploy ../target/deploy/peridot_smart_account.so \
+  --program-id ../target/deploy/peridot_smart_account-keypair.json
 node tests/integration.mjs <program-id>   # 44 cases (PID_TREASURY test-key build; permissionless-creation proofs)
 # Session suite (needs the mock forwarder deployed; forwarder id passed as argv[3]):
 solana-keygen new -o /tmp/forwarder-keypair.json --no-bip39-passphrase
-solana program deploy ../mock-forwarder/target/deploy/peridot_mock_forwarder.so \
+solana program deploy ../target/deploy/peridot_mock_forwarder.so \
   --program-id /tmp/forwarder-keypair.json
 node tests/session.mjs <program-id> <forwarder-id>   # 24 session cases (WHITEPAPER.md §11)
 ```
 No deploy key handy (the declared id's keypair is secret)? Load the binary at its
 declared address instead — program-id check passes, upgrades don't apply locally:
-`solana-test-validator --reset --bpf-program CiwLJ1hMNjSRdZj2yMVt9BseRTjVd4pjz7Mxr9yXf6NT target/deploy/peridot_smart_account.so`.
+`solana-test-validator --reset --bpf-program CiwLJ1hMNjSRdZj2yMVt9BseRTjVd4pjz7Mxr9yXf6NT ../target/deploy/peridot_smart_account.so`.
 
 Wire the API to it (`apps/api/.env`):
 
@@ -134,7 +134,7 @@ built with the matching `PID_PROGRAM_ID`.
 cd contracts/svm/smart-account
 PID_PROGRAM_ID=D6TpM7caN3tG31Trq6cffKKnWbS4pP7nWJJbd2ALVsg3 cargo build-sbf
 solana config set --url https://api.testnet.solana.com
-solana program upgrade target/deploy/peridot_smart_account.so \
+solana program upgrade ../target/deploy/peridot_smart_account.so \
   --program-id <testnet-keypair.json>   # upgrade authority held by DevOps
 node tests/integration.mjs D6TpM7caN3tG31Trq6cffKKnWbS4pP7nWJJbd2ALVsg3
 ```
@@ -165,7 +165,7 @@ a pure function, so **reusing one program keypair on every cluster gives one pid
 one address on localnet, devnet, testnet and mainnet** (balances stay per-chain;
 only the address unifies — the EVM equivalent of the shared factory).
 
-Rule: `target/deploy/peridot-smart-account-keypair.json` is canonical. Deploy
+Rule: `contracts/svm/target/deploy/peridot_smart_account-keypair.json` is canonical. Deploy
 testnet and mainnet with `--program-id` pointing at that same file. Never
 `solana-keygen new` per env — a fresh id moves every wallet. Guard the file like
 a secret until the upgrade authority is on the multisig.
@@ -207,7 +207,7 @@ PID_PROGRAM_ID=<program-id> cargo build-sbf
   --program-keypair <program-keypair.json> \
   --operator-keypair <operator-keypair.json> \
   --rpc-url <cluster-rpc> \
-  --so-path contracts/svm/smart-account/target/deploy/peridot_smart_account.so
+  --so-path contracts/svm/target/deploy/peridot_smart_account.so
 # fresh program: omit --upgrade. Existing program: add --upgrade.
 ```
 

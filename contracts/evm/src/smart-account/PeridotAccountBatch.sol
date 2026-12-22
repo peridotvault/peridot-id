@@ -49,6 +49,9 @@ contract PeridotAccountBatch {
     /// row is `(5000, 0)` on every chain.
     uint16 internal constant FEE_POLICY_V2 = 2;
     uint256 internal constant PROTOCOL_FEE_BPS_V2 = 5000; // ANT-747: floor leg removed; percentage leg only.
+    /// Policy v3: 10% of the attested network fee (market rate: 8-10%).
+    uint16 internal constant FEE_POLICY_V3 = 3;
+    uint256 internal constant PROTOCOL_FEE_BPS_V3 = 1000;
 
     /// @dev Sanity-bound multiplier: attested networkFee must fit within 2× the
     /// measured execution cost. A bound, not pricing — covers verification/payout
@@ -466,6 +469,7 @@ contract PeridotAccountBatch {
     function _policyProtocolBpsV4(uint16 feePolicyVersion) internal pure returns (uint256 bps) {
         if (feePolicyVersion == FEE_POLICY_V1) bps = PROTOCOL_FEE_BPS_V1;
         else if (feePolicyVersion == FEE_POLICY_V2) bps = PROTOCOL_FEE_BPS_V2;
+        else if (feePolicyVersion == FEE_POLICY_V3) bps = PROTOCOL_FEE_BPS_V3;
         else revert UnknownFeePolicy();
         if (bps > MAX_PROTOCOL_FEE_BPS) revert ExceedsMaxBps();
     }

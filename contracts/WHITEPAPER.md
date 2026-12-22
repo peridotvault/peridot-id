@@ -157,7 +157,7 @@ canonical PID normalization/hash + seeds + program ID (TREASURY/vault/RPC
 never enter derivation — no BACKEND allowlist exists since ANT-612). State, nonce, balances, history stay chain-local. New
 factory bytecode ⇒ new factory/account addresses (testnet reset; nothing on mainnet).
 
-## 3. EVM — `src/PeridotAccount.sol` (V3 semantics + V4 permission layer)
+## 3. EVM — `src/smart-account/PeridotAccount.sol` (V3 semantics + V4 permission layer)
 
 V3 below is frozen. V4 (§10) keeps the
 account the permanent asset-owning account and adds scoped capabilities:
@@ -187,10 +187,10 @@ distinction, enforced on-chain and proven by the adversarial suite.
 - `_checkGasSanity` — `networkFee ≤ (startGas − gasleft()) × tx.gasprice × 2` else `GasAnomaly`.
 - Errors: `AlreadyInitialized/NotInitialized/Unauthorized/InvalidChallenge/Expired/CallFailed/ZeroAuthority/SaltNotBound/InsufficientFunds/UnknownFeePolicy/ExceedsMaxBps/GasAnomaly/InvalidTarget`. No `FeeExceedsMax` (retired — no caps), no per-call treasury.
   V4 adds: `PermissionNotFound/AlreadyRevoked/PermissionExpired/BadSeq/ScopeMismatch/DeniedSelector/LimitExceeded/BadPermissionId/PermissionTTLExceeded/UnsupportedExecutionMode/UnsupportedModuleType/NotModule/AlreadyInstalled/Reentrancy`.
-- `src/PeridotPermissionExecutor.sol` — ERC-7579 type-2 module, thin forwarder to
+- `src/smart-account/PeridotPermissionExecutor.sol` — ERC-7579 type-2 module, thin forwarder to
   `executeFromExecutor` (enforces nothing itself; all checks run in the account).
 
-## 4. EVM — `src/Base64Url.sol`, `src/PeridotFactory.sol`
+## 4. EVM — `src/smart-account/Base64Url.sol`, `src/smart-account/PeridotFactory.sol`
 
 - `Base64Url.decode(input)` — minimal RFC-4648§5 no-padding decoder (`A-Z/a-z/0-9/-/_`), reverts `InvalidChar` (incl. `len%4==1`). Only what challenge parsing needs.
 - `PeridotFactory.deployAndInit(pidHash, x, y, feePolicyVersion, deadline, networkFee, …assertion…)` — **permissionless but user-authorized** (ANT-610): any submitter may call — no `msg.sender` allowlist; the factory derives `salt = keccak256(pidHash ‖ x ‖ y)` itself (no raw-salt entrypoint exists) and the account itself verifies a valid passkey signature binding `(salt, x, y, feePolicyVersion, deadline, chainid, factory)`. Admin-only `setDeploysPaused(bool)` is the narrow creation kill-switch (default off; reverts `Paused()`; spend + revenue paths unaffected). `predict(salt)` stays open (legacy view); `predictBound(pidHash, x, y)` is the canonical view.

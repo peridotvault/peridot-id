@@ -2,9 +2,9 @@
 pragma solidity ^0.8.20;
 
 import {Test, console} from "forge-std/Test.sol";
-import {PeridotAccountBatch} from "../src/PeridotAccountBatch.sol";
-import {PeridotFactory} from "../src/PeridotFactory.sol";
-import {PeridotPermissionExecutor} from "../src/PeridotPermissionExecutor.sol";
+import {PeridotAccountBatch} from "../../src/smart-account/PeridotAccountBatch.sol";
+import {PeridotFactory} from "../../src/smart-account/PeridotFactory.sol";
+import {PeridotPermissionExecutor} from "../../src/smart-account/PeridotPermissionExecutor.sol";
 
 /// @dev Nonfinancial mock target: storage write + event, no value movement.
 /// Same-target+selector batches of `recordScore` are the v1 batch shape.
@@ -578,6 +578,35 @@ contract PeridotBatchTest is Test {
         _execBatchOwner(targets, values, datas, netFee, netFee + netFee / 2);
         assertEq(game.scores(address(account)), before + expectedTotal, "exact sum");
         assertEq(account.nonce(), nonceBefore + 1, "one nonce per batch");
+    }
+
+    function test_ExecuteV4PolicyV3TenPercent() public {
+        uint256 netFee = 0.002 ether;
+        uint256 protocolFee = netFee / 10;
+        uint16 policy = 3;
+        uint256 maxFee = netFee + protocolFee;
+        bytes32 payload = keccak256(
+            abi.encodePacked(
+                DOMAIN_V4,
+                uint8(0x01),
+                block.chainid,
+                address(account),
+                account.nonce(),
+                address(0x1234),
+                uint256(0),
+                keccak256(""),
+                DEADLINE,
+                policy,
+                maxFee
+            )
+        );
+        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigOwner(payload);
+        uint256 factoryBefore = address(factory).balance;
+        uint256 relayerBefore = address(this).balance;
+        account.executeV4(address(0x1234), 0, "", DEADLINE, policy, maxFee, netFee, auth, client, r, s);
+        assertEq(address(factory).balance, factoryBefore + protocolFee, "10% protocol fee");
+        assertEq(address(this).balance, relayerBefore + netFee, "exact relayer reimbursement");
+        assertEq(account.nonce(), 1);
     }
 
     // --- base64url (mirrors the V3/V4 suites) ---
