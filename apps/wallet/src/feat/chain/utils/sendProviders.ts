@@ -126,3 +126,19 @@ export function sendTokensFor(coins: Coin[], match: (holding: CoinHolding) => bo
   // Largest value first, unpriced rows last (Home's order).
   return rows.sort((a, b) => (b.valueUsd ?? -1) - (a.valueUsd ?? -1));
 }
+
+/** Provider tab that can actually pay with `mint` (largest balance), or null. */
+export function bestProviderForMint<
+  T extends { provider: { key: string }; pay: Array<{ mint: string; raw: string }> },
+>(choices: readonly T[], mint: string): string | null {
+  let best: { key: string; raw: bigint } | null = null;
+  for (const choice of choices) {
+    const token = choice.pay.find((o) => o.mint === mint);
+    if (!token) continue;
+    let raw = 0n;
+    try { raw = BigInt(token.raw); } catch { continue; }
+    if (raw <= 0n) continue;
+    if (!best || raw > best.raw) best = { key: choice.provider.key, raw };
+  }
+  return best?.key ?? null;
+}

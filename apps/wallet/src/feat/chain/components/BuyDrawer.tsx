@@ -17,7 +17,7 @@ import {
 import { cachedRead, peekCached } from "../../../shared/data/apiCache";
 import { fromUnits } from "../utils/units";
 import { SOL_COIN_KEY, shortMint, type Coin, type InsightSnapshot } from "../utils/coins";
-import { buildSendProviders, type SendProvider } from "../utils/sendProviders";
+import { bestProviderForMint, buildSendProviders, type SendProvider } from "../utils/sendProviders";
 import { StackedLogo, CoinIcon } from "./CoinHoldings";
 import { ProviderTabs } from "./ProviderTabs";
 import { SwapBrandBadge, SwapRouteBadges } from "./SwapFields";
@@ -305,21 +305,37 @@ export function BuyDrawer({
     });
   }, [visible, evmTargetSig, provider?.key, cachedCoins]);
 
-  const appliedInitial = useRef(false);
+  // Preselect the provider tab that actually holds the requested pay token:
+  // a rebalance row's left token lives in one wallet/smart account, which is
+  // often not the default (largest-value) tab. Without this the drawer fell
+  // back to the default wallet's pay token and swapped the wrong direction.
+  useEffect(() => {
+    if (!visible || !initialPayMint) return;
+    if (options.some((o) => o.mint === initialPayMint)) return;
+    const key = bestProviderForMint(providerChoices, initialPayMint);
+    if (key && key !== providerKey) setProviderKey(key);
+  }, [visible, initialPayMint, options, providerChoices, providerKey]);
+
+  // Applied per pair+amount, not once per mount: a different rebalance row
+  // (or the same row after its target changes) must re-seed pay and amount.
+  const appliedInitial = useRef<string | null>(null);
+  const initialSig = `${initialPayMint ?? ""}|${initialAmount ?? ""}`;
   useEffect(() => {
     if (!visible) {
-      appliedInitial.current = false;
+      appliedInitial.current = null;
       return;
     }
-    if (appliedInitial.current || !pay) return;
-    const match = initialPayMint
-      ? options.find((o) => o.mint === initialPayMint)
-      : null;
-    if (initialPayMint && !match) return;
-    if (match) setPayMint(match.mint);
+    if (appliedInitial.current === initialSig) return;
+    if (initialPayMint) {
+      const match = options.find((o) => o.mint === initialPayMint);
+      if (!match) return; // provider auto-switch above has not landed yet
+      setPayMint(match.mint);
+    } else if (!pay) {
+      return;
+    }
     if (initialAmount) setBuyAmount(initialAmount);
-    appliedInitial.current = true;
-  }, [visible, initialPayMint, initialAmount, options, pay]);
+    appliedInitial.current = initialSig;
+  }, [visible, initialSig, initialPayMint, initialAmount, options, pay]);
 
   useEffect(() => {
     if (!visible) {
@@ -331,6 +347,7 @@ export function BuyDrawer({
       setError(null);
       setReviewing(false);
       setEvmChainRef("");
+      setPayMint("");
     }
   }, [visible]);
 
