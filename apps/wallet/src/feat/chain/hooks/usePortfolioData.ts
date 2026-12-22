@@ -11,8 +11,10 @@ import {
   getCachedChains,
   getSelection,
   isSolanaSelected,
+  refreshRegistryChains,
   subscribeSelectedChains,
 } from "../../../shared/data/selectedChains";
+import { apiBaseUrl } from "../../../shared/app/config";
 import {
   buildCoins,
   isSpamToken,
@@ -267,12 +269,10 @@ export function usePortfolioData(peridot: PeridotClient, active = true, enabled 
       const identityP = cachedRead("identity.me", { ttlMs: 60_000, tier: "device", staleOnError: true }, () => peridot.identity.me());
       const fiatP = cachedRead("fiat.balance", { ttlMs: 10_000, tier: "device", staleOnError: true }, () => peridot.fiat.balance());
       const passkeysP = cachedRead("passkey.list", { ttlMs: 60_000, tier: "device", staleOnError: true }, () => peridot.passkey.list());
-      const allChains = getCachedChains() ?? [];
-      const evmChains = filterChainAccountsForNetwork(allChains, getNetworkMode());
-      const solanaRow = allChains.find(
-        (c) => c.namespace === "solana" && c.isTestnet === (getNetworkMode() === "testnet"),
-      );
-      const solanaLogo = solanaRow?.logoUrl ?? SOL_IMAGE;
+      // Registry rows (RPC URLs, chain metadata) are needed to read linked EVM
+      // wallets. Refresh them here too: on a cold device that opens /insight
+      // directly, Home never mounted its useSelectedChains() to fetch them.
+      const chainsP = refreshRegistryChains(apiBaseUrl()).catch(() => null);
       const src = source;
       const linkedP: Promise<LinkedWallet[]> =
         src.kind === "account"
@@ -283,6 +283,10 @@ export function usePortfolioData(peridot: PeridotClient, active = true, enabled 
       // Wallet assets depend only on the linked-wallet list; they run in
       // parallel with the smart-account reads below instead of after them.
       const walletExtrasP: Promise<WalletExtras> = linkedP.then(async (wallets): Promise<WalletExtras> => {
+        const evmChains = filterChainAccountsForNetwork(
+          (await chainsP) ?? getCachedChains() ?? [],
+          getNetworkMode(),
+        );
         if (src.kind === "wallet") {
           const wallet = wallets.find((w) => w.namespace === src.namespace && w.address === src.address);
           const tag = walletProvider(wallet?.providerCode, src.namespace);
@@ -374,6 +378,12 @@ export function usePortfolioData(peridot: PeridotClient, active = true, enabled 
       // record and the fiat ledger stay account-level. An external wallet is
       // read straight from the registry RPCs: its own assets never depend on
       // the PeridotID program or factory.
+      const chainRows = (await chainsP) ?? getCachedChains() ?? [];
+      const evmChains = filterChainAccountsForNetwork(chainRows, getNetworkMode());
+      const solanaRow = chainRows.find(
+        (c) => c.namespace === "solana" && c.isTestnet === (getNetworkMode() === "testnet"),
+      );
+      const solanaLogo = solanaRow?.logoUrl ?? SOL_IMAGE;
       const balances = lamports.status === "fulfilled" ? lamports.value : 0;
       const smartTokens: TokenBalance[] =
         tok.status === "fulfilled" && Array.isArray(tok.value) ? tok.value : [];
