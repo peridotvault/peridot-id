@@ -120,8 +120,8 @@ function BlueprintRows({ rows }: { rows: BlueprintRow[] }) {
         <div key={row.key} className="flex items-center gap-3">
           <CoinIcon symbol={row.symbol} image={row.image} className="bg-black" />
           <span className="flex min-w-0 flex-1 flex-col">
-            <span className="truncate font-sans text-sm font-medium text-foreground">{row.symbol}</span>
-            <span className="truncate font-sans text-xs text-muted-foreground">{row.name}</span>
+            <span className="truncate font-sans text-sm font-medium text-foreground">{row.name}</span>
+            <span className="truncate font-sans text-xs text-muted-foreground">{row.symbol}</span>
           </span>
           <span className="shrink-0 font-sans text-sm tabular-nums text-foreground">
             {formatFixed(row.percent, 1)}%
@@ -1725,8 +1725,8 @@ export function Insight({
                 >
                   <CoinIcon symbol={candidate.symbol} image={candidate.imageUrl ?? undefined} className="bg-black" />
                   <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate font-sans text-sm font-medium text-foreground">{candidate.symbol}</span>
-                    <span className="truncate font-sans text-xs text-muted-foreground">{candidate.name}</span>
+                    <span className="truncate font-sans text-sm font-medium text-foreground">{candidate.name}</span>
+                    <span className="truncate font-sans text-xs text-muted-foreground">{candidate.symbol}</span>
                   </span>
                   <span className="shrink-0 font-sans text-xs tabular-nums text-muted-foreground">
                     {candidate.classKey ? ASSET_STANDARDS[candidate.classKey].risk.toFixed(1) : "Unrated"}
@@ -1758,10 +1758,10 @@ export function Insight({
                   >
                     <CoinIcon symbol={asset.symbol} image={asset.imageUrl ?? undefined} className="bg-black" />
                     <span className="flex min-w-0 flex-1 flex-col">
-                      <span className="truncate font-sans text-sm font-medium text-foreground">
+                      <span className="truncate font-sans text-sm font-medium text-foreground">{asset.name}</span>
+                      <span className="truncate font-sans text-xs text-muted-foreground">
                         {asset.symbol.toUpperCase()}
                       </span>
-                      <span className="truncate font-sans text-xs text-muted-foreground">{asset.name}</span>
                     </span>
                     <span className="shrink-0 font-sans text-xs tabular-nums text-muted-foreground">
                       {asset.classification ? ASSET_STANDARDS[asset.classification].risk.toFixed(1) : "Unrated"}
@@ -1861,8 +1861,8 @@ export function Insight({
                             <div key={item.key} className="flex items-center gap-2">
                               <CoinIcon symbol={item.symbol} image={item.image} className="bg-black" />
                               <span className="flex min-w-0 flex-1 flex-col">
-                                <span className="truncate font-sans text-sm font-medium text-foreground">{item.symbol}</span>
-                                <span className="truncate font-sans text-xs text-muted-foreground">{item.name}</span>
+                                <span className="truncate font-sans text-sm font-medium text-foreground">{item.name}</span>
+                                <span className="truncate font-sans text-xs text-muted-foreground">{item.symbol}</span>
                               </span>
                               <NumberField
                                 aria-label={`${item.symbol} target percentage`}
