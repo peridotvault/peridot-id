@@ -27,7 +27,7 @@ import { BuyDrawer } from "../../feat/chain/components/BuyDrawer";
 import { getCachedChains } from "../../shared/data/selectedChains";
 import { EVM_NATIVE_TOKEN, SOL_MINT, SUPPORTED_EVM_SWAP_REFERENCES, USDC_MINT, USDT_MINT } from "../../shared/data/swap";
 import { exploreDetail } from "../../shared/data/explore";
-import { buildRebalancePlan, type RebalanceMove } from "../../feat/chain/utils/rebalance";
+import { bucketCandidates, bucketOfStandard, buildRebalancePlan, type RebalanceMove } from "../../feat/chain/utils/rebalance";
 import { evmCommonTokens } from "../../feat/chain/utils/evmSwapTokens";
 import { createLatestSave, type LatestSave } from "../../feat/chain/utils/latestSave";
 import {
@@ -60,8 +60,74 @@ import {
 
 
 const RISK_PREF_KEY = "pid:insight:risk";
+const BLUEPRINT_PREF_KEY = "pid:insight:blueprint";
 /** Middle of the scale, i.e. the Moderate band. */
 const DEFAULT_LEVEL = 6;
+
+type BlueprintMode = "auto" | "manual";
+interface BlueprintItem {
+  key: string;
+  symbol: string;
+  name: string;
+  image?: string;
+  classKey: StandardKey | null;
+  percent: number;
+}
+
+/** Stored blueprint rows are untrusted: keep only well-formed entries. */
+function parseBlueprintItems(raw: unknown): BlueprintItem[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((row) => {
+    if (!row || typeof row !== "object") return [];
+    const r = row as Record<string, unknown>;
+    if (typeof r.key !== "string" || typeof r.symbol !== "string" || typeof r.name !== "string") return [];
+    const percent = typeof r.percent === "number" && Number.isFinite(r.percent)
+      ? Math.min(100, Math.max(0, r.percent))
+      : 0;
+    const classKey = typeof r.classKey === "string" && Object.hasOwn(ASSET_STANDARDS, r.classKey)
+      ? r.classKey as StandardKey
+      : null;
+    return [{
+      key: r.key,
+      symbol: r.symbol,
+      name: r.name,
+      image: typeof r.image === "string" ? r.image : undefined,
+      classKey,
+      percent,
+    }];
+  }).filter((item, index, list) => list.findIndex((other) => other.key === item.key) === index);
+}
+
+interface BlueprintRow {
+  key: string;
+  symbol: string;
+  name: string;
+  image?: string;
+  risk: number | null;
+  percent: number;
+}
+
+function BlueprintRows({ rows }: { rows: BlueprintRow[] }) {
+  return (
+    <div className="flex flex-col gap-2">
+      {rows.map((row) => (
+        <div key={row.key} className="flex items-center gap-3">
+          <CoinIcon symbol={row.symbol} image={row.image} className="bg-black" />
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="truncate font-sans text-sm font-medium text-foreground">{row.symbol}</span>
+            <span className="truncate font-sans text-xs text-muted-foreground">
+              {row.name}
+              {row.risk === null ? " · Unrated" : ` · risk ${row.risk.toFixed(1)}`}
+            </span>
+          </span>
+          <span className="shrink-0 font-sans text-sm tabular-nums text-foreground">
+            {formatFixed(row.percent, 1)}%
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
 /** The level's animal: slow and safe → fast → predator. Lucide has no deer or
  *  tiger, so the ladder is rabbit → bird → cat. */
 const PROFILE_ICONS = { conservative: Rabbit, balanced: Bird, aggressive: Cat } as const;
@@ -575,40 +641,80 @@ export function Insight({
   const riskPreset = classRows.length > 0
     ? Math.max(1, ...classRows.map((a) => ASSET_STANDARDS[a.standard!].risk)) : null;
 
-  // Optional helper: each held asset's class risk preset, balance-weighted
-  // into a suggested level. Users can ignore it and pick a level directly.
-  const riskAssets = useMemo(() => {
-    const list: { key: string; symbol: string; name: string; image?: string; risk: number | null; weightUsd: number }[] =
-      standards.map(({ coin, standard, valueUsd }) => ({
-        key: coin.key,
-        symbol: coin.symbol || coin.name,
-        name: coin.name,
-        image: coin.image,
-        risk: standard ? ASSET_STANDARDS[standard].risk : null,
-        weightUsd: valueUsd ?? 0,
-      }));
-    if (cashUsd > 0) {
-      list.push({ key: "cash", symbol: "Cash", name: "Cash balance", risk: ASSET_STANDARDS.cash.risk, weightUsd: cashUsd });
-    }
-    return list;
-  }, [standards, cashUsd]);
-  const [excludedAssets, setExcludedAssets] = useState<string[]>([]);
+  // Blueprint: the target mix. Automatic follows the risk-profile preset;
+  // Manual lets the user pick tokens and percentages, and the risk profile
+  // follows that selection instead.
+  const [blueprintMode, setBlueprintModeState] = useState<BlueprintMode>("auto");
+  const [blueprintItems, setBlueprintItemsState] = useState<BlueprintItem[]>([]);
+  const [showBlueprint, setShowBlueprint] = useState(false);
+  const [showBlueprintPicker, setShowBlueprintPicker] = useState(false);
+  const [blueprintQuery, setBlueprintQuery] = useState("");
   useEffect(() => {
-    readPref<{ excluded?: string[] }>("pid:insight:risk-assets").then((stored) => {
-      if (Array.isArray(stored?.excluded)) setExcludedAssets(stored.excluded.filter((k) => typeof k === "string"));
+    readPref<{ mode?: unknown; items?: unknown }>(BLUEPRINT_PREF_KEY).then((stored) => {
+      if (stored?.mode === "manual" || stored?.mode === "auto") setBlueprintModeState(stored.mode);
+      if (stored && "items" in stored) setBlueprintItemsState(parseBlueprintItems(stored.items));
     });
   }, []);
-  const selectedRiskAssets = riskAssets.filter((a) => a.risk !== null && !excludedAssets.includes(a.key));
-  const suggestedScore = profileScoreFromAssets(
-    selectedRiskAssets.map((a) => ({ risk: a.risk, weight: a.weightUsd })),
+  const persistBlueprint = (mode: BlueprintMode, items: BlueprintItem[]) => {
+    setBlueprintModeState(mode);
+    setBlueprintItemsState(items);
+    void writePref(BLUEPRINT_PREF_KEY, { mode, items });
+  };
+  const blueprintTotal = blueprintItems.reduce((sum, item) => sum + item.percent, 0);
+  const manualScore = profileScoreFromAssets(
+    blueprintItems.map((item) => ({
+      risk: item.classKey ? ASSET_STANDARDS[item.classKey].risk : null,
+      weight: item.percent,
+    })),
   );
-  const suggestedLevel = suggestedScore === null ? null : roundHalfStep(suggestedScore);
-  const toggleRiskAsset = (key: string) => {
-    const selected = !excludedAssets.includes(key);
-    if (selected && selectedRiskAssets.length <= 1) return;
-    const next = selected ? [...excludedAssets, key] : excludedAssets.filter((k) => k !== key);
-    setExcludedAssets(next);
-    void writePref("pid:insight:risk-assets", { excluded: next });
+  const manualLevel = manualScore === null ? null : roundHalfStep(manualScore);
+  const manualTargetShares = useMemo(() => {
+    if (blueprintTotal <= 0) return null;
+    const sums = Object.fromEntries(BUCKETS.map((bucket) => [bucket, 0])) as Record<Bucket, number>;
+    for (const item of blueprintItems) {
+      const bucket = bucketOfStandard(item.classKey) ?? bucketOf({ symbol: item.symbol, name: item.name });
+      if (bucket) sums[bucket] += item.percent;
+    }
+    return Object.fromEntries(
+      BUCKETS.map((bucket) => [bucket, sums[bucket] / blueprintTotal]),
+    ) as Record<Bucket, number>;
+  }, [blueprintItems, blueprintTotal]);
+  const manualKeysByBucket = useMemo(() => {
+    const map: Partial<Record<Bucket, string[]>> = {};
+    for (const item of [...blueprintItems].sort((a, b) => b.percent - a.percent)) {
+      const bucket = bucketOfStandard(item.classKey) ?? bucketOf({ symbol: item.symbol, name: item.name });
+      if (!bucket) continue;
+      (map[bucket] ??= []).push(item.key);
+    }
+    return map;
+  }, [blueprintItems]);
+  const blueprintOptions = useMemo(() => {
+    const have = new Set(blueprintItems.map((item) => item.key));
+    const query = blueprintQuery.trim().toLowerCase();
+    return catalog.assets
+      .filter((asset) => asset.classification !== null && bucketOfStandard(asset.classification) !== null && !have.has(asset.key))
+      .filter((asset) => !query || `${asset.symbol} ${asset.name}`.toLowerCase().includes(query))
+      .slice(0, query ? 40 : 20);
+  }, [catalog.assets, blueprintItems, blueprintQuery]);
+  const addBlueprintItem = (asset: (typeof catalog.assets)[number]) => {
+    const percent = Math.max(0, 100 - blueprintTotal);
+    persistBlueprint("manual", [...blueprintItems, {
+      key: asset.key,
+      symbol: asset.symbol.toUpperCase(),
+      name: asset.name,
+      image: asset.imageUrl ?? undefined,
+      classKey: asset.classification,
+      percent,
+    }]);
+    setShowBlueprintPicker(false);
+    setBlueprintQuery("");
+  };
+  const updateBlueprintPercent = (key: string, percent: number) => {
+    const clamped = Math.min(100, Math.max(0, Math.round(percent)));
+    persistBlueprint("manual", blueprintItems.map((item) => item.key === key ? { ...item, percent: clamped } : item));
+  };
+  const removeBlueprintItem = (key: string) => {
+    persistBlueprint("manual", blueprintItems.filter((item) => item.key !== key));
   };
 
   // Risk level (1–10) is a user-set preference: IndexedDB pref, same store the
@@ -674,11 +780,25 @@ export function Insight({
     setLevel(clamped);
     void writePref(RISK_PREF_KEY, { level: clamped });
     saveRiskProfile(clamped);
+    // Touching the level picks the automatic blueprint.
+    if (blueprintMode === "manual") persistBlueprint("auto", blueprintItems);
   };
-  const activeProfile = PROFILES[profileOfLevel(level)];
-  const ProfileIcon = PROFILE_ICONS[profileOfLevel(level)];
-  const targetSlices = BUCKETS.map((bucket) => ({ bucket, share: activeProfile.target[bucket] / 100 }));
-  const riskGap = riskPreset === null ? 0 : Math.max(0, Math.round(riskPreset - level));
+  // Manual Blueprint: keep the cloud risk level in step with the token mix.
+  const lastBlueprintLevelRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (blueprintMode !== "manual" || manualLevel === null) return;
+    if (lastBlueprintLevelRef.current === manualLevel) return;
+    lastBlueprintLevelRef.current = manualLevel;
+    riskSaveRef.current?.schedule(manualLevel);
+  }, [blueprintMode, manualLevel]);
+  const blueprintActive = blueprintMode === "manual" && manualTargetShares !== null;
+  const effectiveLevel = blueprintMode === "manual" && manualLevel !== null ? manualLevel : level;
+  const activeProfile = PROFILES[profileOfLevel(effectiveLevel)];
+  const ProfileIcon = PROFILE_ICONS[profileOfLevel(effectiveLevel)];
+  const targetSlices = blueprintActive && manualTargetShares
+    ? BUCKETS.map((bucket) => ({ bucket, share: manualTargetShares[bucket] }))
+    : BUCKETS.map((bucket) => ({ bucket, share: activeProfile.target[bucket] / 100 }));
+  const riskGap = riskPreset === null ? 0 : Math.max(0, Math.round(riskPreset - effectiveLevel));
   const mismatch = riskGap > 0 ? { gap: riskGap, severe: riskGap >= 3 } : null;
 
   const toUsd = currency === "USD" ? 1 : idrPerUsd;
@@ -687,10 +807,11 @@ export function Insight({
       coins,
       totalUsd: total / toUsd,
       cashUsd,
-      level,
+      level: effectiveLevel,
       catalog: catalog.assets,
+      targetShares: blueprintActive && manualTargetShares ? manualTargetShares : undefined,
     }),
-    [coins, total, toUsd, cashUsd, level, catalog.assets],
+    [coins, total, toUsd, cashUsd, effectiveLevel, catalog.assets, blueprintActive, manualTargetShares],
   );
   const candidatesByBucket = useMemo(() => {
     const map = new Map<Bucket, RebalanceMove["buyCandidates"]>();
@@ -700,7 +821,7 @@ export function Insight({
     return map;
   }, [rebalancePlan.moves]);
   const targetKeysFor = (bucket: Bucket): string[] => {
-    const chosen = bucketTargets[bucket];
+    const chosen = blueprintMode === "manual" ? manualKeysByBucket[bucket] : bucketTargets[bucket];
     const candidates = candidatesByBucket.get(bucket) ?? [];
     if (chosen && chosen.length > 0) {
       return [...new Set(chosen.map((value) => normalizeTargetKey(candidates, value)))];
@@ -710,7 +831,7 @@ export function Insight({
   const rebalanceMoves = useMemo<RebalanceMove[]>(() => {
     const out: RebalanceMove[] = [];
     for (const move of rebalancePlan.moves) {
-      const chosen = bucketTargets[move.toBucket];
+      const chosen = blueprintMode === "manual" ? manualKeysByBucket[move.toBucket] : bucketTargets[move.toBucket];
       const keys = chosen && chosen.length > 0
         ? chosen.map((value) => normalizeTargetKey(move.buyCandidates, value))
         : [...new Set(rebalancePlan.moves.filter((m) => m.toBucket === move.toBucket).map((m) => m.buy.key))];
@@ -735,7 +856,7 @@ export function Insight({
       });
     }
     return out;
-  }, [rebalancePlan, bucketTargets]);
+  }, [rebalancePlan, bucketTargets, blueprintMode, manualKeysByBucket]);
   const swapTokenChoices = useMemo<SwapDrawerToken[]>(() => {
     const byMint = new Map<string, SwapDrawerToken>();
     const add = (token: SwapDrawerToken) => {
@@ -974,7 +1095,7 @@ export function Insight({
   if (status === "loading") {
     return (
       <SkeletonStatus label="Loading your portfolio" className="flex flex-1 flex-col">
-        <InsightHead icon={ProfileIcon} label={activeProfile.label} level={level} />
+        <InsightHead icon={ProfileIcon} label={activeProfile.label} level={effectiveLevel} />
         <Section>
           <SectionTitle>Forecast</SectionTitle>
           <SectionHead className="flex flex-col gap-3 pt-0">
@@ -996,7 +1117,7 @@ export function Insight({
   if (status === "error") {
     return (
       <div className="flex flex-1 flex-col">
-        <InsightHead icon={ProfileIcon} label={activeProfile.label} level={level} />
+        <InsightHead icon={ProfileIcon} label={activeProfile.label} level={effectiveLevel} />
         <Section>
           <SectionHead className="flex flex-col items-start gap-4">
             <p role="alert" className="text-sm leading-5 text-muted-foreground">
@@ -1012,7 +1133,7 @@ export function Insight({
   if (status === "empty") {
     return (
       <div className="flex flex-1 flex-col">
-        <InsightHead icon={ProfileIcon} label={activeProfile.label} level={level} />
+        <InsightHead icon={ProfileIcon} label={activeProfile.label} level={effectiveLevel} />
         <Section>
           <SectionHead className="flex flex-col items-start gap-4">
             <p className="text-sm leading-5 text-muted-foreground">
@@ -1081,6 +1202,46 @@ export function Insight({
       })()
     : undefined;
 
+  // Watchlist rows: manual Blueprint uses the picked tokens; auto shows the
+  // profile's target tokens per bucket (evenly split across a bucket's picks).
+  const autoBlueprintRows = useMemo(() => {
+    const profile = profileOfLevel(effectiveLevel);
+    const rows: BlueprintRow[] = [];
+    for (const bucket of BUCKETS) {
+      const share = activeProfile.target[bucket];
+      if (share <= 0) continue;
+      const candidates = bucketCandidates({ bucket, coins, catalog: catalog.assets, profile });
+      const chosen = bucketTargets[bucket];
+      const picked = chosen && chosen.length > 0
+        ? chosen
+            .map((value) => candidates.find((candidate) => candidate.key === normalizeTargetKey(candidates, value)) ?? null)
+            .filter((token): token is (typeof candidates)[number] => token !== null)
+        : [];
+      const tokens = picked.length > 0 ? picked : candidates.slice(0, 1);
+      for (const token of tokens) {
+        rows.push({
+          key: token.key,
+          symbol: token.symbol,
+          name: token.name,
+          image: token.imageUrl ?? undefined,
+          risk: token.classKey ? ASSET_STANDARDS[token.classKey].risk : null,
+          percent: share / tokens.length,
+        });
+      }
+    }
+    return rows;
+  }, [effectiveLevel, activeProfile, coins, catalog.assets, bucketTargets]);
+  const blueprintRows = blueprintMode === "manual"
+    ? blueprintItems.map((item) => ({
+        key: item.key,
+        symbol: item.symbol,
+        name: item.name,
+        image: item.image,
+        risk: item.classKey ? ASSET_STANDARDS[item.classKey].risk : null,
+        percent: item.percent,
+      }))
+    : autoBlueprintRows;
+
   return (
     <div className="graph-fade flex flex-1 flex-col">
       {saveError && (
@@ -1089,7 +1250,7 @@ export function Insight({
       <InsightHead
         icon={ProfileIcon}
         label={activeProfile.label}
-        level={level}
+        level={effectiveLevel}
         warning={mismatch}
         onPress={() => setShowRisk(true)}
         actions={
@@ -1163,6 +1324,40 @@ export function Insight({
               Forecast · range
             </span>
           </div>
+        </SectionHead>
+      </Section>
+
+      <Section>
+        <SectionTitle>Blueprint</SectionTitle>
+        <SectionHead className="pt-0">
+          <Card className="flex flex-col gap-3 p-4">
+            <div className="flex items-center justify-between gap-3">
+              <span className="flex flex-wrap items-center gap-x-2 text-sm text-foreground">
+                <span className="font-medium">{blueprintMode === "manual" ? "Manual" : "Automatic"}</span>
+                <span className="font-sans text-xs text-muted-foreground">
+                  {blueprintMode === "manual"
+                    ? `· ${formatFixed(blueprintTotal, 0)}% allocated`
+                    : `· follows ${activeProfile.label} ${effectiveLevel.toFixed(1)}`}
+                </span>
+              </span>
+              <UIButton
+                title="Edit"
+                variant="outline"
+                onPress={() => {
+                  setShowBlueprintPicker(false);
+                  setBlueprintQuery("");
+                  setShowBlueprint(true);
+                }}
+              />
+            </div>
+            {blueprintRows.length === 0 ? (
+              <p className="text-xs leading-5 text-muted-foreground">
+                {blueprintMode === "manual" ? "Add tokens to build your target mix." : "Targets follow your risk profile."}
+              </p>
+            ) : (
+              <BlueprintRows rows={blueprintRows} />
+            )}
+          </Card>
         </SectionHead>
       </Section>
 
@@ -1440,6 +1635,177 @@ export function Insight({
       />
 
       <BottomSheet
+        visible={showBlueprint}
+        title={showBlueprintPicker ? "Add token" : "Blueprint"}
+        onClose={() => {
+          setShowBlueprint(false);
+          setShowBlueprintPicker(false);
+          setBlueprintQuery("");
+        }}
+        onBack={showBlueprintPicker ? () => setShowBlueprintPicker(false) : undefined}
+        backLabel="Back to Blueprint"
+      >
+        {showBlueprintPicker ? (
+          <div className="flex flex-col gap-4">
+            <TextField
+              aria-label="Search tokens"
+              value={blueprintQuery}
+              onChangeText={setBlueprintQuery}
+              placeholder="Search token"
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+            <div className="-mx-5 flex flex-col">
+              {blueprintOptions.length === 0 ? (
+                <p className="px-5 py-3 text-sm text-muted-foreground">No token matches.</p>
+              ) : (
+                blueprintOptions.map((asset) => (
+                  <ListRow
+                    key={asset.key}
+                    onPress={() => addBlueprintItem(asset)}
+                    accessibilityLabel={`Add ${asset.symbol} ${asset.name}`}
+                  >
+                    <CoinIcon symbol={asset.symbol} image={asset.imageUrl ?? undefined} className="bg-black" />
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate font-sans text-sm font-medium text-foreground">
+                        {asset.symbol.toUpperCase()}
+                      </span>
+                      <span className="truncate font-sans text-xs text-muted-foreground">{asset.name}</span>
+                    </span>
+                    <span className="shrink-0 font-sans text-xs tabular-nums text-muted-foreground">
+                      {asset.classification ? ASSET_STANDARDS[asset.classification].risk.toFixed(1) : "Unrated"}
+                    </span>
+                  </ListRow>
+                ))
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-4">
+            <SegmentedControl
+              value={blueprintMode}
+              onValueChange={(value) => {
+                if (value !== "auto" && value !== "manual") return;
+                persistBlueprint(value, blueprintItems);
+              }}
+              aria-label="Blueprint mode"
+              className="flex w-full gap-1 rounded-md border border-border p-1"
+            >
+              <SegmentedControlItem
+                value="auto"
+                className="flex-1 rounded-sm px-2 py-1.5 text-center font-sans text-xs font-medium text-muted-foreground hover:bg-hover hover:text-foreground data-checked:bg-accent data-checked:text-accent-foreground"
+              >
+                Automatic
+              </SegmentedControlItem>
+              <SegmentedControlItem
+                value="manual"
+                className="flex-1 rounded-sm px-2 py-1.5 text-center font-sans text-xs font-medium text-muted-foreground hover:bg-hover hover:text-foreground data-checked:bg-accent data-checked:text-accent-foreground"
+              >
+                Manual
+              </SegmentedControlItem>
+            </SegmentedControl>
+            {blueprintMode === "auto" ? (
+              <div className="flex flex-col gap-4">
+                <p className="text-xs leading-5 text-muted-foreground">
+                  Target mix follows your risk profile. The hatched bars show these targets; adjust the level to change them.
+                </p>
+                {blueprintRows.length > 0 && <BlueprintRows rows={blueprintRows} />}
+                <UIButton
+                  title="Adjust risk profile"
+                  variant="outline"
+                  onPress={() => {
+                    setShowBlueprint(false);
+                    setShowRisk(true);
+                  }}
+                />
+              </div>
+            ) : (
+              <>
+                <Card className="flex flex-col gap-3 p-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-sm text-foreground">Target mix</span>
+                    <span
+                      className={`font-sans text-sm tabular-nums ${
+                        Math.round(blueprintTotal) === 100 ? "text-foreground" : "text-risk-moderate"
+                      }`}
+                    >
+                      {formatFixed(blueprintTotal, 0)}%
+                    </span>
+                  </div>
+                  {blueprintTotal > 0 && Math.abs(blueprintTotal - 100) > 0.01 && (
+                    <p className="text-xs leading-5 text-muted-foreground">
+                      Percentages are normalized to 100%.
+                    </p>
+                  )}
+                  {blueprintItems.length === 0 ? (
+                    <p className="text-xs leading-5 text-muted-foreground">
+                      Pick tokens and set their target percentage.
+                    </p>
+                  ) : (
+                    blueprintItems.map((item) => (
+                      <div key={item.key} className="flex items-center gap-2">
+                        <CoinIcon symbol={item.symbol} image={item.image} className="bg-black" />
+                        <span className="flex min-w-0 flex-1 flex-col">
+                          <span className="truncate font-sans text-sm font-medium text-foreground">{item.symbol}</span>
+                          <span className="truncate font-sans text-xs text-muted-foreground">
+                            {item.name}
+                            {item.classKey ? ` · risk ${ASSET_STANDARDS[item.classKey].risk.toFixed(1)}` : " · Unrated"}
+                          </span>
+                        </span>
+                        <NumberField
+                          aria-label={`${item.symbol} target percentage`}
+                          decimals={0}
+                          className="w-16 px-2 py-2 text-right font-sans text-sm"
+                          value={String(item.percent)}
+                          onChangeText={(text) => updateBlueprintPercent(item.key, parseAmountInput(text))}
+                        />
+                        <span className="shrink-0 font-sans text-xs text-muted-foreground">%</span>
+                        <Pressable
+                          onPress={() => removeBlueprintItem(item.key)}
+                          accessibilityLabel={`Remove ${item.symbol}`}
+                        >
+                          <span className="flex h-9 w-9 items-center justify-center rounded-md text-danger hover:bg-danger/10">
+                            <X size={16} aria-hidden />
+                          </span>
+                        </Pressable>
+                      </div>
+                    ))
+                  )}
+                  <Pressable
+                    onPress={() => {
+                      setBlueprintQuery("");
+                      setShowBlueprintPicker(true);
+                    }}
+                    accessibilityLabel="Add token to blueprint"
+                    style={{ flexDirection: "row" }}
+                    className="items-center gap-3 rounded-md py-1 hover:bg-hover"
+                  >
+                    <span className="flex h-9 w-9 items-center justify-center rounded-md bg-elevated text-muted-foreground">
+                      <Plus size={16} aria-hidden />
+                    </span>
+                    <span className="font-sans text-sm text-muted-foreground">Add token</span>
+                  </Pressable>
+                </Card>
+                <Card className="flex items-center gap-3 p-4">
+                  <span className="font-sans text-2xl font-semibold tabular-nums text-foreground">
+                    {manualLevel === null ? "—" : manualLevel.toFixed(1)}
+                  </span>
+                  <span className="flex min-w-0 flex-col">
+                    <span className="font-sans text-sm font-semibold text-foreground">
+                      {manualLevel === null ? "Risk profile unrated" : PROFILES[profileOfLevel(manualLevel)].label}
+                    </span>
+                    <span className="font-sans text-xs text-muted-foreground">
+                      Risk profile follows your tokens, weighted by target %.
+                    </span>
+                  </span>
+                </Card>
+              </>
+            )}
+          </div>
+        )}
+      </BottomSheet>
+
+      <BottomSheet
         visible={showRisk}
         title="Risk profile"
         onClose={() => setShowRisk(false)}
@@ -1454,17 +1820,17 @@ export function Insight({
                 size="sm"
                 label="Lower risk"
                 icon={<Minus size={14} className="text-foreground" />}
-                onPress={() => setRiskLevel(level - 0.5)}
+                onPress={() => setRiskLevel(effectiveLevel - 0.5)}
               />
               <span className="min-w-12 text-center font-sans text-sm text-foreground">
-                {level.toFixed(1)}
+                {effectiveLevel.toFixed(1)}
                 <span className="text-muted-foreground">/10</span>
               </span>
               <IconButton
                 size="sm"
                 label="Higher risk"
                 icon={<Plus size={14} className="text-foreground" />}
-                onPress={() => setRiskLevel(level + 0.5)}
+                onPress={() => setRiskLevel(effectiveLevel + 0.5)}
               />
             </div>
           </div>
@@ -1483,61 +1849,6 @@ export function Insight({
               Holdings preset is {riskPreset}/10, {riskGap} points above this profile.
             </p>
           )}
-          <Card className="flex flex-col gap-3 p-4">
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-sm text-foreground">Suggest from assets</span>
-              <span className="font-sans text-xs text-muted-foreground">optional</span>
-            </div>
-            <p className="text-xs leading-5 text-muted-foreground">
-              Pick the assets you hold — we suggest a level from their risk presets, weighted by balance.
-            </p>
-            <div className="-mx-4 flex flex-col">
-              {riskAssets.map((asset) => {
-                const selectable = asset.risk !== null;
-                const selected = selectable && !excludedAssets.includes(asset.key);
-                return (
-                  <ListRow
-                    key={asset.key}
-                    onPress={selectable ? () => toggleRiskAsset(asset.key) : undefined}
-                    disabled={!selectable}
-                    accessibilityLabel={`${asset.symbol} risk ${asset.risk === null ? "unrated" : asset.risk.toFixed(1)}`}
-                    className={selectable ? undefined : "opacity-50"}
-                  >
-                    {asset.symbol === "Cash" ? (
-                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-elevated text-muted-foreground">
-                        <Banknote size={16} aria-hidden />
-                      </span>
-                    ) : (
-                      <CoinIcon symbol={asset.symbol} image={asset.image} className="bg-black" />
-                    )}
-                    <span className="flex min-w-0 flex-1 flex-col">
-                      <span className="truncate font-sans text-sm font-medium text-foreground">{asset.symbol}</span>
-                      <span className="truncate font-sans text-xs text-muted-foreground">{asset.name}</span>
-                    </span>
-                    <span className="shrink-0 font-sans text-xs tabular-nums text-muted-foreground">
-                      {asset.risk === null ? "Unrated" : asset.risk.toFixed(1)}
-                    </span>
-                    <span className="flex h-9 w-6 shrink-0 items-center justify-center">
-                      {selected && <Check size={16} className="text-accent" aria-hidden />}
-                    </span>
-                  </ListRow>
-                );
-              })}
-            </div>
-            {suggestedLevel !== null && (
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-sm text-foreground">
-                  Suggested <span className="font-sans tabular-nums">{suggestedLevel.toFixed(1)}</span>
-                </span>
-                <UIButton
-                  title={suggestedLevel === level ? "Applied" : "Use this level"}
-                  variant="outline"
-                  disabled={suggestedLevel === level}
-                  onPress={() => setRiskLevel(suggestedLevel)}
-                />
-              </div>
-            )}
-          </Card>
         </div>
       </BottomSheet>
 
