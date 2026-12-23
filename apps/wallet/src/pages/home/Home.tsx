@@ -1,13 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Pressable } from "../../shared/components/ui/Pressable";
 import { Section, SectionHead } from "../../shared/components/ui/Section";
 import { ArrowDownLeft, ArrowUpRight, ChartLine, Coins } from "../../shared/components/icons";
 import { useSelectedChains } from "../../shared/hooks/useSelectedChains";
 import { formatTotalParts, type Currency, type Rates } from "../../shared/data/currency";
 import { portfolioHistory } from "../../shared/data/portfolio";
-import { coinSlug, historyAsset, historyId, largestCoins, type Coin } from "../../feat/chain/utils/coins";
-import { exploreDetail } from "../../shared/data/explore";
-import { exploreCoinFromDetail } from "../../feat/explore/utils/coin";
+import { historyAsset, historyId, largestCoins, type Coin } from "../../feat/chain/utils/coins";
 import { AssetSection } from "../../feat/chain/components/AssetSection";
 import { getAssetSource } from "../../shared/data/assetSource";
 import {
@@ -43,10 +41,6 @@ interface HomeProps {
   goAddProvider: () => void;
   /** Opens the coin detail (or full history) screen. */
   onOpenCoin: (coin: Coin, screen?: "coin-detail" | "coin-history") => void;
-  /** Coin slug from a shared /token/<slug> link, cleared once opened. */
-  pendingCoinSlug: string | null;
-  pendingCoinScreen: "coin-detail" | "coin-history";
-  onCoinOpened: () => void;
 }
 
 export function Home({
@@ -59,9 +53,6 @@ export function Home({
   goPasskeys,
   goAddProvider,
   onOpenCoin,
-  pendingCoinSlug,
-  pendingCoinScreen,
-  onCoinOpened,
 }: HomeProps) {
   const wide = useWideLayout();
   // ANT-625 FR2: read-only selection chip (no toggle on Home — Settings is
@@ -71,29 +62,6 @@ export function Home({
   // Home is a summary: the five largest rows, the rest behind the heading's
   // chevron (the chart, total and snapshot still use every coin).
   const topCoins = useMemo(() => largestCoins(coins, 5), [coins]);
-  // A shared /token/<slug> link opens its coin as soon as the balances that
-  // prove it exists are loaded; the slug is cleared so Back does not reopen it.
-  const attemptedSlug = useRef<string | null>(null);
-  useEffect(() => {
-    if (!pendingCoinSlug) return;
-    const hit = coins.find((c) => coinSlug(c.key) === pendingCoinSlug);
-    if (hit) {
-      onCoinOpened();
-      onOpenCoin(hit, pendingCoinScreen);
-      return;
-    }
-    // Wait for the portfolio read to settle: a held coin must resolve from the
-    // wallet's own balances, not fall through to the explore metadata early.
-    if (!d.settled) return;
-    if (attemptedSlug.current === pendingCoinSlug) return;
-    attemptedSlug.current = pendingCoinSlug;
-    exploreDetail(pendingCoinSlug)
-      .then((detail) => {
-        onCoinOpened();
-        onOpenCoin(exploreCoinFromDetail(detail), pendingCoinScreen);
-      })
-      .catch(() => { onCoinOpened(); });
-  }, [coins, d.settled, onCoinOpened, onOpenCoin, pendingCoinScreen, pendingCoinSlug]);
   const totalValue = d.totalValue;
   const marketStale = !!d.rates?.stale || [...d.market.values()].some((q) => q.stale);
   const snapshotScope = d.pid ? JSON.stringify([d.pid, getAssetSource(), sel]) : null;

@@ -31,6 +31,8 @@ import { useWideLayout } from "./shared/hooks/useWideLayout";
 import type { FiatItem, FiatLedgerItem } from "./shared/data/fiat";
 import { coinSlug, type Coin, type InsightSnapshot } from "./feat/chain/utils/coins";
 import { usePortfolioData } from "./feat/chain/hooks/usePortfolioData";
+import { exploreDetail } from "./shared/data/explore";
+import { exploreCoinFromDetail } from "./feat/explore/utils/coin";
 import { pages } from "./pages/route";
 import {
   agentPaymentPath,
@@ -268,6 +270,9 @@ export default function App() {
       return;
     }
     if (!deepLink) {
+      // A shared /token/<slug> link resolves from the shell portfolio below;
+      // keep the loader until that coin opens instead of falling through Home.
+      if (pendingCoinSlug && !deepApplied.current) return;
       setRouteSettled(true);
       return;
     }
@@ -291,7 +296,7 @@ export default function App() {
     setScreen(baseTabOf(deepLink));
     setStack([deepLink]);
     setRouteSettled(true);
-  }, [agentRoute, consentRequestId, deepLink, portfolio.snapshot, session.authed, screen]);
+  }, [agentRoute, consentRequestId, deepLink, pendingCoinSlug, portfolio.snapshot, session.authed, screen]);
   useEffect(() => {
     if (!urlOwned || session.bootstrapping) return;
     if (!session.authed) {
@@ -326,7 +331,8 @@ export default function App() {
         setPendingCoinSlug(coinRoute.slug);
         setPendingCoinScreen(coinRoute.screen);
         setStack([]);
-        setScreen("home");
+        const stored = window.history.state?.screen;
+        setScreen(isTabRootScreen(stored as Screen) ? (stored as Screen) : "explore");
         return;
       }
       const next = screenOf(window.location.pathname);
@@ -491,6 +497,42 @@ export default function App() {
     },
     [],
   );
+
+  // Shared /token/<slug> (or /history) links resolve right here from the
+  // shell-owned portfolio — they never depend on Home being mounted first.
+  const attemptedCoinSlug = useRef<string | null>(null);
+  useEffect(() => {
+    if (!pendingCoinSlug) { attemptedCoinSlug.current = null; return; }
+    if (!session.authed) return;
+    const openResolved = (item: Coin) => {
+      const base = routeSettled && isTabRootScreen(screen) ? screen : "explore";
+      deepApplied.current = true;
+      setCoin(item);
+      setPendingCoinSlug(null);
+      setScreen(base);
+      setStack(pendingCoinScreen === "coin-history" ? ["coin-detail", "coin-history"] : ["coin-detail"]);
+      setRouteSettled(true);
+    };
+    const hit = portfolio.coins.find((c) => coinSlug(c.key) === pendingCoinSlug);
+    if (hit) { openResolved(hit); return; }
+    // A held coin must resolve from the wallet's own balances, so wait for the
+    // portfolio read to settle before falling back to explore metadata.
+    if (!portfolio.snapshot.complete && !portfolio.snapshot.settled) return;
+    const slug = pendingCoinSlug;
+    if (attemptedCoinSlug.current === slug) return;
+    attemptedCoinSlug.current = slug;
+    let alive = true;
+    exploreDetail(slug)
+      .then((detail) => { if (alive) openResolved(exploreCoinFromDetail(detail)); })
+      .catch(() => {
+        if (!alive) return;
+        deepApplied.current = true;
+        setPendingCoinSlug(null);
+        setScreen("explore");
+        setRouteSettled(true);
+      });
+    return () => { alive = false; };
+  }, [pendingCoinSlug, pendingCoinScreen, portfolio.coins, portfolio.snapshot.complete, portfolio.snapshot.settled, routeSettled, screen, session.authed]);
 
   const openLedgerDetail = useCallback(
     (item: FiatLedgerItem) => {
@@ -763,9 +805,6 @@ export default function App() {
                         goPasskeys={openPasskey}
                         goAddProvider={() => push("connected")}
                         onOpenCoin={openCoin}
-                        pendingCoinSlug={pendingCoinSlug}
-                        pendingCoinScreen={pendingCoinScreen}
-                        onCoinOpened={() => setPendingCoinSlug(null)}
                       />
                     )}
                     {tab === "money" && (
