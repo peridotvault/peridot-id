@@ -119,7 +119,10 @@ function BlueprintRows({ rows }: { rows: BlueprintRow[] }) {
       {rows.map((row) => (
         <div key={row.key} className="flex items-center gap-3">
           <CoinIcon symbol={row.symbol} image={row.image} className="bg-black" />
-          <span className="min-w-0 flex-1 truncate font-sans text-sm font-medium text-foreground">{row.symbol}</span>
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="truncate font-sans text-sm font-medium text-foreground">{row.symbol}</span>
+            <span className="truncate font-sans text-xs text-muted-foreground">{row.name}</span>
+          </span>
           <span className="shrink-0 font-sans text-sm tabular-nums text-foreground">
             {formatFixed(row.percent, 1)}%
           </span>
@@ -1857,8 +1860,9 @@ export function Insight({
                           {items.map((item) => (
                             <div key={item.key} className="flex items-center gap-2">
                               <CoinIcon symbol={item.symbol} image={item.image} className="bg-black" />
-                              <span className="min-w-0 flex-1 truncate font-sans text-sm font-medium text-foreground">
-                                {item.symbol}
+                              <span className="flex min-w-0 flex-1 flex-col">
+                                <span className="truncate font-sans text-sm font-medium text-foreground">{item.symbol}</span>
+                                <span className="truncate font-sans text-xs text-muted-foreground">{item.name}</span>
                               </span>
                               <NumberField
                                 aria-label={`${item.symbol} target percentage`}
