@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { IconButton } from "../../shared/components/ui/IconButton";
-import { ArrowDownUp, Banknote, Bird, Bot, Cat, ChartLine, Check, ChevronRight, Info, Plus, Rabbit, X } from "../../shared/components/icons";
+import { ArrowDownUp, Banknote, Bird, Bot, Cat, ChartLine, Check, ChevronRight, CircleHelp, Info, Minus, Plus, Rabbit, TriangleAlert, X } from "../../shared/components/icons";
+import { Bar, BarChart, Cell, XAxis, type BarShapeProps } from "recharts";
+import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "../../shared/components/ui/chart";
 import { SkeletonBlock, SkeletonStatus } from "../../shared/components/ui/Skeleton";
 import { Section, SectionHead, SectionTitle } from "../../shared/components/ui/Section";
 import { Card } from "../../shared/components/ui/Card";
@@ -31,6 +33,7 @@ import { createLatestSave, type LatestSave } from "../../feat/chain/utils/latest
 import {
   BUCKETS,
   bucketOf,
+  driftTolerancePts,
   HORIZON_MONTHS,
   HORIZONS,
   PROFILES,
@@ -43,6 +46,7 @@ import {
   type Horizon,
 } from "../../feat/chain/utils/insight";
 
+import { InfoPopover } from "../../shared/components/ui/InfoPopover";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/react/segmented-control";
 import {
   ASSET_STANDARDS,
@@ -55,8 +59,8 @@ import {
 } from "../../feat/chain/utils/assetStandards";
 
 
-const RISK_ASSETS_PREF_KEY = "pid:insight:risk-assets";
-/** Fallback when no rated asset is selected. */
+const RISK_PREF_KEY = "pid:insight:risk";
+/** Middle of the scale, i.e. the Moderate band. */
 const DEFAULT_LEVEL = 6;
 /** The level's animal: slow and safe → fast → predator. Lucide has no deer or
  *  tiger, so the ladder is rabbit → bird → cat. */
@@ -124,34 +128,44 @@ function evmLegOfMint(mint: string): { chainReference: string; address: string }
 
 const pct = (share: number) => `${formatFixed(share * 100, 1)}%`;
 
-interface RiskAsset {
-  key: string;
-  symbol: string;
-  name: string;
-  image?: string;
-  risk: number | null;
-  weightUsd: number;
-}
+// Data-viz palette: brand green first, then hues far enough apart to read as
+// separate slices on the dark card. Not UI accents — no button uses these.
+/** Stable ids for the per-bar hatch pattern. */
+const BUCKET_SLUG: Record<Bucket, string> = {
+  Crypto: "crypto",
+  "Crypto ETFs": "cryptoEtf",
+  Stablecoins: "stablecoins",
+  Gold: "gold",
+  Stocks: "stocks",
+  "Equity ETFs": "equityEtfs",
+};
 
-/** Screen title row: profile chip opens the asset picker that sets the score. */
+const ALLOCATION_CHART_CONFIG = {
+  current: { label: "Current", color: "var(--color-accent)" },
+  target: { label: "Target", color: "var(--color-muted-foreground)" },
+} satisfies ChartConfig;
+
+/** Screen title row: profile chip, mismatch warning, actions. */
 function InsightHead({
   icon: Icon,
   label,
   level,
   onPress,
+  warning,
   actions,
 }: {
   icon: typeof Rabbit;
   label: string;
-  level: number | null;
+  level: number;
   onPress?: () => void;
+  warning?: { gap: number; severe: boolean } | null;
   actions?: ReactNode;
 }) {
   const content = (
     <span className="flex h-full items-center gap-2 px-3">
       <Icon size={16} className="text-accent" aria-hidden />
       <span>{label}</span>
-      <span className="font-sans text-xs text-muted-foreground">{level === null ? "Unrated" : level.toFixed(1)}</span>
+      <span className="font-sans text-xs text-muted-foreground">{level.toFixed(1)}</span>
     </span>
   );
   const title = (
@@ -174,7 +188,27 @@ function InsightHead({
     <Section className="border-t-0">
       <SectionHead className="pb-0">
         <div className="flex items-center justify-between gap-2">
-          <Card className="h-10 p-0">{title}</Card>
+          <div className="flex min-w-0 items-center gap-2">
+            <Card className="h-10 p-0">{title}</Card>
+            {warning && (
+              <Pressable
+                onPress={onPress}
+                accessibilityLabel={`Portfolio risk is ${warning.gap} points above your profile. Review risk profile.`}
+              >
+                <span
+                  title={`Holdings ${warning.gap} risk points above your profile`}
+                  className={`flex h-10 items-center gap-1.5 rounded-md border px-2.5 ${
+                    warning.severe
+                      ? "border-danger/40 bg-danger/10 text-danger motion-safe:animate-pulse"
+                      : "border-risk-moderate/40 bg-risk-moderate/10 text-risk-moderate"
+                  }`}
+                >
+                  {warning.severe ? <TriangleAlert size={16} aria-hidden /> : <CircleHelp size={16} aria-hidden />}
+                  <span className="font-sans text-xs font-semibold tabular-nums">+{warning.gap}</span>
+                </span>
+              </Pressable>
+            )}
+          </div>
           {actions}
         </div>
       </SectionHead>
@@ -182,8 +216,43 @@ function InsightHead({
   );
 }
 
-/** Current vs target mix: one thin bar per asset class, with a marker at the
- *  target share. */
+/** Current vs target mix: the shadcn ChartContainer wraps a 100% stacked
+ *  Recharts bar with the standard ChartTooltipContent. One shared chart config
+ *  also drives the tooltip labels/colours and the legend below. */
+/** Target segment: a neutral foreground hatch over the asset-coloured current
+ *  bar. Hue stays the asset's identity; the hatch is only the target marker. */
+function TargetHatchBar({ x, y, width, height, payload }: BarShapeProps) {
+  const row = payload as { slug?: string } | undefined;
+  const color = "var(--color-foreground)";
+  const id = `hatch-${row?.slug ?? "class"}`;
+  if (!(width > 0) || !(height > 0)) return <g />;
+  const step = 5;
+  const lines: React.ReactNode[] = [];
+  for (let offset = -height; offset < width + height; offset += step) {
+    lines.push(
+      <line
+        key={offset}
+        x1={x + offset}
+        y1={y + height}
+        x2={x + offset + height}
+        y2={y}
+        stroke={color}
+        strokeWidth={1}
+        opacity={0.35}
+      />,
+    );
+  }
+  return (
+    <g pointerEvents="none">
+      <clipPath id={id}>
+        <rect x={x} y={y} width={width} height={height} />
+      </clipPath>
+      <rect x={x} y={y} width={width} height={height} fill={color} fillOpacity={0.06} />
+      <g clipPath={`url(#${id})`}>{lines}</g>
+    </g>
+  );
+}
+
 function AllocationMeter({
   slices,
   target,
@@ -191,34 +260,87 @@ function AllocationMeter({
   slices: { bucket: Bucket; share: number }[];
   target: { bucket: Bucket; share: number }[];
 }) {
-  const shareOf = (list: { bucket: Bucket; share: number }[], bucket: Bucket) =>
-    list.find((s) => s.bucket === bucket)?.share ?? 0;
+  const actualOf = (bucket: Bucket) => slices.find((s) => s.bucket === bucket)?.share ?? 0;
+  const targetOf = (bucket: Bucket) => target.find((s) => s.bucket === bucket)?.share ?? 0;
+  const buckets = BUCKETS.filter((bucket) => actualOf(bucket) > 0 || targetOf(bucket) > 0);
+  const normalized = (value: (bucket: Bucket) => number) => {
+    const total = buckets.reduce((sum, bucket) => sum + Math.max(0, value(bucket)), 0);
+    return (bucket: Bucket) => (total > 0 ? (Math.max(0, value(bucket)) / total) * 100 : 0);
+  };
+  const actualPct = normalized(actualOf);
+  const targetPct = normalized(targetOf);
+  // Darker bar fills so the light foreground hatch stays clearly visible.
+  const statusOf = (actual: number, goal: number) => {
+    const gap = (actual - goal) * 100;
+    const onTarget = Math.abs(gap) <= driftTolerancePts(goal * 100);
+    return onTarget
+      ? { tone: "text-success", fill: "#2e7d5b", label: "On target" }
+      : gap > 0
+        ? { tone: "text-danger", fill: "#9c3b38", label: "Over" }
+        : { tone: "text-risk-moderate", fill: "#8f6b1f", label: "Under" };
+  };
+  // Rows are asset classes; the target hatch overlays the solid status bar.
+  const rows = buckets.map((bucket) => ({
+    bucket,
+    slug: BUCKET_SLUG[bucket],
+    current: Math.round(actualPct(bucket) * 10) / 10,
+    target: Math.round(targetPct(bucket) * 10) / 10,
+    statusFill: statusOf(actualOf(bucket), targetOf(bucket)).fill,
+  }));
+  const reduceMotion = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   return (
-    <div className="flex flex-col gap-3">
-      {BUCKETS.map((bucket) => {
-        const actual = shareOf(slices, bucket);
-        const goal = shareOf(target, bucket);
-        if (actual <= 0 && goal <= 0) return null;
-        return (
-          <div key={bucket} className="flex flex-col gap-1">
-            <div className="flex items-baseline justify-between gap-3 text-xs">
-              <span className="truncate text-foreground">{bucket}</span>
-              <span className="shrink-0 font-sans tabular-nums text-muted-foreground">
-                <span className="text-foreground">{pct(actual)}</span>
-                {" / "}
-                {pct(goal)}
+    <div className="flex flex-col gap-4">
+      <ChartContainer config={ALLOCATION_CHART_CONFIG}>
+        <BarChart accessibilityLayer data={rows} barGap={-40} barCategoryGap="22%">
+          <XAxis dataKey="bucket" hide />
+          <ChartTooltip content={<ChartTooltipContent />} cursor={false} defaultIndex={1} />
+          <Bar
+            dataKey="current"
+            barSize={40}
+            radius={[4, 4, 0, 0]}
+            isAnimationActive={!reduceMotion}
+            animationDuration={450}
+          >
+            {rows.map((row) => (
+              <Cell key={row.bucket} fill={row.statusFill} />
+            ))}
+          </Bar>
+          <Bar
+            dataKey="target"
+            barSize={40}
+            shape={TargetHatchBar}
+            isAnimationActive={!reduceMotion}
+            animationDuration={450}
+          />
+        </BarChart>
+      </ChartContainer>
+      <div className="flex flex-col gap-2">
+        <div className="grid grid-cols-[minmax(0,1fr)_3.25rem_3.25rem_4.25rem] items-center gap-x-2 text-xs text-muted-foreground">
+          <span>Asset class</span>
+          <span className="text-right">Current</span>
+          <span className="text-right">Target</span>
+          <span className="text-right">Status</span>
+        </div>
+        {buckets.map((bucket) => {
+          const actual = actualOf(bucket);
+          const goal = targetOf(bucket);
+          const status = statusOf(actual, goal);
+          return (
+            <div
+              key={bucket}
+              className="grid grid-cols-[minmax(0,1fr)_3.25rem_3.25rem_4.25rem] items-center gap-x-2 text-xs"
+            >
+              <span className="flex min-w-0 items-center gap-2 text-foreground">
+                <span className="h-2 w-2 shrink-0 rounded-sm" style={{ backgroundColor: status.fill }} />
+                <span className="truncate">{bucket}</span>
               </span>
+              <span className={`text-right font-sans tabular-nums ${status.tone}`}>{pct(actual)}</span>
+              <span className="text-right font-sans tabular-nums text-muted-foreground">{pct(goal)}</span>
+              <span className={`text-right font-medium ${status.tone}`}>{status.label}</span>
             </div>
-            <div className="relative h-1.5 w-full overflow-hidden rounded-sm bg-elevated" aria-hidden>
-              <div className="h-full bg-accent" style={{ width: `${Math.min(100, Math.max(0, actual * 100))}%` }} />
-              <div
-                className="absolute top-0 h-full w-0.5 bg-foreground/70"
-                style={{ left: `${Math.min(100, Math.max(0, goal * 100))}%` }}
-              />
-            </div>
-          </div>
-        );
-      })}
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -409,6 +531,9 @@ export function Insight({
     () => portfolioModelFromClasses(resolvedClasses, real),
     [resolvedClasses, real],
   );
+  const modelSource: "benchmark" | "history" | null = resolvedClasses
+    ? resolvedClasses.some((c) => c.source === "history") ? "history" : "benchmark"
+    : null;
   const missingHistoryClasses = useMemo(() => {
     if (!positions || !classHistories) return [] as StandardKey[];
     const keys = new Set<StandardKey>();
@@ -446,30 +571,50 @@ export function Insight({
 
   const shareOf = (bucket: Bucket) => buckets.find((b) => b.bucket === bucket)?.share ?? 0;
 
-  // Risk profile: each held asset carries its class risk preset, and the
-  // user picks which assets count. The score is their balance-weighted mean.
-  const riskAssets = useMemo<RiskAsset[]>(() => {
-    const list: RiskAsset[] = standards.map(({ coin, standard, valueUsd }) => ({
-      key: coin.key,
-      symbol: coin.symbol || coin.name,
-      name: coin.name,
-      image: coin.image,
-      risk: standard ? ASSET_STANDARDS[standard].risk : null,
-      weightUsd: valueUsd ?? 0,
-    }));
+  const classRows = standards.filter((a) => a.standard !== null);
+  const riskPreset = classRows.length > 0
+    ? Math.max(1, ...classRows.map((a) => ASSET_STANDARDS[a.standard!].risk)) : null;
+
+  // Optional helper: each held asset's class risk preset, balance-weighted
+  // into a suggested level. Users can ignore it and pick a level directly.
+  const riskAssets = useMemo(() => {
+    const list: { key: string; symbol: string; name: string; image?: string; risk: number | null; weightUsd: number }[] =
+      standards.map(({ coin, standard, valueUsd }) => ({
+        key: coin.key,
+        symbol: coin.symbol || coin.name,
+        name: coin.name,
+        image: coin.image,
+        risk: standard ? ASSET_STANDARDS[standard].risk : null,
+        weightUsd: valueUsd ?? 0,
+      }));
     if (cashUsd > 0) {
-      list.push({
-        key: "cash",
-        symbol: "Cash",
-        name: "Cash balance",
-        risk: ASSET_STANDARDS.cash.risk,
-        weightUsd: cashUsd,
-      });
+      list.push({ key: "cash", symbol: "Cash", name: "Cash balance", risk: ASSET_STANDARDS.cash.risk, weightUsd: cashUsd });
     }
     return list;
   }, [standards, cashUsd]);
   const [excludedAssets, setExcludedAssets] = useState<string[]>([]);
-  const [assetsPrefLoaded, setAssetsPrefLoaded] = useState(false);
+  useEffect(() => {
+    readPref<{ excluded?: string[] }>("pid:insight:risk-assets").then((stored) => {
+      if (Array.isArray(stored?.excluded)) setExcludedAssets(stored.excluded.filter((k) => typeof k === "string"));
+    });
+  }, []);
+  const selectedRiskAssets = riskAssets.filter((a) => a.risk !== null && !excludedAssets.includes(a.key));
+  const suggestedScore = profileScoreFromAssets(
+    selectedRiskAssets.map((a) => ({ risk: a.risk, weight: a.weightUsd })),
+  );
+  const suggestedLevel = suggestedScore === null ? null : roundHalfStep(suggestedScore);
+  const toggleRiskAsset = (key: string) => {
+    const selected = !excludedAssets.includes(key);
+    if (selected && selectedRiskAssets.length <= 1) return;
+    const next = selected ? [...excludedAssets, key] : excludedAssets.filter((k) => k !== key);
+    setExcludedAssets(next);
+    void writePref("pid:insight:risk-assets", { excluded: next });
+  };
+
+  // Risk level (1–10) is a user-set preference: IndexedDB pref, same store the
+  // other wallet preferences use. The level picks the target allocation.
+  const [level, setLevel] = useState(DEFAULT_LEVEL);
+  const riskCloudLoadedRef = useRef(false);
   const targetsCloudLoadedRef = useRef(false);
   const [showRisk, setShowRisk] = useState(false);
   const [showRebalance, setShowRebalance] = useState(false);
@@ -496,33 +641,45 @@ export function Insight({
       .catch(() => {});
     return () => { alive = false; };
   }, [peridot]);
+  useEffect(() => {
+    let alive = true;
+    peridot.get<{ riskLevel?: number | null }>("/v1/wallet/risk-profile")
+      .then((res) => {
+        if (!alive || !res.ok) return;
+        const data = res.data as { riskLevel?: number | null };
+        riskCloudLoadedRef.current = true;
+        if (typeof data.riskLevel === "number" && data.riskLevel >= 1 && data.riskLevel <= 10) {
+          setLevel(Math.round(data.riskLevel * 2) / 2);
+        }
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [peridot]);
+  const saveRiskProfile = (riskLevel: number) => {
+    riskSaveRef.current?.schedule(riskLevel);
+  };
   const saveTargets = (targets: Partial<Record<Bucket, string[]>>) => {
     targetSaveRef.current?.schedule(targets);
   };
   useEffect(() => {
-    readPref<{ excluded?: string[] }>(RISK_ASSETS_PREF_KEY).then((stored) => {
-      if (Array.isArray(stored?.excluded)) setExcludedAssets(stored.excluded.filter((k) => typeof k === "string"));
-      setAssetsPrefLoaded(true);
+    readPref<{ level: number }>(RISK_PREF_KEY).then((stored) => {
+      if (riskCloudLoadedRef.current) return;
+      const n = stored?.level;
+      if (typeof n !== "number" || n < 1 || n > 10) return;
+      setLevel(Math.round(n * 2) / 2);
     });
   }, []);
-  const selectedRiskAssets = riskAssets.filter((a) => a.risk !== null && !excludedAssets.includes(a.key));
-  const profileScore = profileScoreFromAssets(
-    selectedRiskAssets.map((a) => ({ risk: a.risk, weight: a.weightUsd })),
-  );
-  const level = profileScore === null ? DEFAULT_LEVEL : roundHalfStep(profileScore);
-  const displayLevel = profileScore === null ? null : level;
-  const toggleRiskAsset = (key: string) => {
-    const selected = !excludedAssets.includes(key);
-    if (selected && selectedRiskAssets.length <= 1) return;
-    const next = selected
-      ? [...excludedAssets, key]
-      : excludedAssets.filter((k) => k !== key);
-    setExcludedAssets(next);
-    void writePref(RISK_ASSETS_PREF_KEY, { excluded: next });
+  const setRiskLevel = (next: number) => {
+    const clamped = Math.min(10, Math.max(1, Math.round(next * 2) / 2));
+    setLevel(clamped);
+    void writePref(RISK_PREF_KEY, { level: clamped });
+    saveRiskProfile(clamped);
   };
   const activeProfile = PROFILES[profileOfLevel(level)];
   const ProfileIcon = PROFILE_ICONS[profileOfLevel(level)];
   const targetSlices = BUCKETS.map((bucket) => ({ bucket, share: activeProfile.target[bucket] / 100 }));
+  const riskGap = riskPreset === null ? 0 : Math.max(0, Math.round(riskPreset - level));
+  const mismatch = riskGap > 0 ? { gap: riskGap, severe: riskGap >= 3 } : null;
 
   const toUsd = currency === "USD" ? 1 : idrPerUsd;
   const rebalancePlan = useMemo(
@@ -814,18 +971,10 @@ export function Insight({
   // failed/partial or unpriced reads offer a retry instead of telling a
   // funded user to go fund an account.
   const status = portfolioStatus(snapshot);
-  // Keep the cloud risk level in step with the asset-derived profile.
-  const savedLevelRef = useRef<number | null>(null);
-  useEffect(() => {
-    if (status !== "ready" || !assetsPrefLoaded || profileScore === null) return;
-    if (savedLevelRef.current === level) return;
-    savedLevelRef.current = level;
-    riskSaveRef.current?.schedule(level);
-  }, [status, assetsPrefLoaded, profileScore, level]);
   if (status === "loading") {
     return (
       <SkeletonStatus label="Loading your portfolio" className="flex flex-1 flex-col">
-        <InsightHead icon={ProfileIcon} label={activeProfile.label} level={displayLevel} />
+        <InsightHead icon={ProfileIcon} label={activeProfile.label} level={level} />
         <Section>
           <SectionTitle>Forecast</SectionTitle>
           <SectionHead className="flex flex-col gap-3 pt-0">
@@ -847,7 +996,7 @@ export function Insight({
   if (status === "error") {
     return (
       <div className="flex flex-1 flex-col">
-        <InsightHead icon={ProfileIcon} label={activeProfile.label} level={displayLevel} />
+        <InsightHead icon={ProfileIcon} label={activeProfile.label} level={level} />
         <Section>
           <SectionHead className="flex flex-col items-start gap-4">
             <p role="alert" className="text-sm leading-5 text-muted-foreground">
@@ -863,7 +1012,7 @@ export function Insight({
   if (status === "empty") {
     return (
       <div className="flex flex-1 flex-col">
-        <InsightHead icon={ProfileIcon} label={activeProfile.label} level={displayLevel} />
+        <InsightHead icon={ProfileIcon} label={activeProfile.label} level={level} />
         <Section>
           <SectionHead className="flex flex-col items-start gap-4">
             <p className="text-sm leading-5 text-muted-foreground">
@@ -940,7 +1089,8 @@ export function Insight({
       <InsightHead
         icon={ProfileIcon}
         label={activeProfile.label}
-        level={displayLevel}
+        level={level}
+        warning={mismatch}
         onPress={() => setShowRisk(true)}
         actions={
           <div className="flex flex-row items-center gap-2">
@@ -984,7 +1134,20 @@ export function Insight({
           )}
           <div className="flex flex-row items-center justify-between gap-2">
             <HorizonTabs value={horizon} onChange={setHorizon} />
-            <span className="text-xs text-muted-foreground">Illustrative, not a forecast</span>
+            <InfoPopover label="About this simulation">
+                {modelSource === "history" ? (
+                  <>
+                    <p>A held class has no benchmark, so its volatility comes from its own holdings&apos; backcast series (daily returns over the fetched price history, up to 365 days, minimum 30 daily returns, capped at 150%/yr). Its median growth is assumed flat: research does not establish a validated long-run class return, so recent price action is not extrapolated into growth or decline. Benchmark-supported classes keep their benchmark parameters; portfolio volatility uses the whole backcast series.</p>
+                    <p>One of 256 illustrative lognormal paths. Shading shows simulated pointwise P10–P90, not a guaranteed range. Outcomes can fall outside it. Fees, taxes, inflation, FX changes and structural failures are excluded. Lognormal shocks simplify historical tail behavior.</p>
+                  </>
+                ) : (
+                  <>
+                    <p>One of 256 illustrative lognormal paths. Supported classes use historical annual benchmark mean and volatility from NYU Stern, 1972–2025. Shading shows simulated pointwise P10–P90, not the empirical ranges in the research table or a guaranteed range. Outcomes can fall outside it.</p>
+                    <p>{model ? `Portfolio growth assumption: ${pct(model.annualReturn)} per year. ` : "A supported benchmark is required for every holding. "}The historical benchmark mean is not a return forecast. Unsupported classes do not receive invented return parameters. Risk preference does not change them.</p>
+                    <p>The green line values today&apos;s holdings at historical prices; it is not your past balance. Fees, taxes, inflation, FX changes and structural failures are excluded. Supported benchmark dependencies use their aligned annual observations. Lognormal shocks still simplify historical tail behavior.</p>
+                  </>
+                )}
+            </InfoPopover>
           </div>
           {/* Full-bleed plot: no card, edge to edge inside the section rail. */}
           <div className="-mx-6">
@@ -1280,26 +1443,56 @@ export function Insight({
         visible={showRisk}
         title="Risk profile"
         onClose={() => setShowRisk(false)}
+        footer={
+          <div className="flex flex-row items-center gap-2">
+            <Card className="flex h-9 w-9 shrink-0 items-center justify-center">
+              <ProfileIcon size={20} className="text-accent" aria-hidden />
+            </Card>
+            <span className="flex-1 font-sans text-sm font-semibold text-foreground">{activeProfile.label}</span>
+            <div className="flex flex-row items-center gap-3">
+              <IconButton
+                size="sm"
+                label="Lower risk"
+                icon={<Minus size={14} className="text-foreground" />}
+                onPress={() => setRiskLevel(level - 0.5)}
+              />
+              <span className="min-w-12 text-center font-sans text-sm text-foreground">
+                {level.toFixed(1)}
+                <span className="text-muted-foreground">/10</span>
+              </span>
+              <IconButton
+                size="sm"
+                label="Higher risk"
+                icon={<Plus size={14} className="text-foreground" />}
+                onPress={() => setRiskLevel(level + 0.5)}
+              />
+            </div>
+          </div>
+        }
       >
         <div className="flex flex-col gap-4">
-          <Card className="flex items-center gap-3 p-4">
-            <span className="font-sans text-2xl font-semibold tabular-nums text-foreground">
-              {displayLevel === null ? "Unrated" : displayLevel.toFixed(1)}
-            </span>
-            <span className="flex min-w-0 flex-col">
-              <span className="font-sans text-sm font-semibold text-foreground">
-                {displayLevel === null ? "No rated assets" : activeProfile.label}
-              </span>
-              <span className="font-sans text-xs text-muted-foreground">
-                Pick the assets that count — score is balance-weighted.
-              </span>
-            </span>
+          <Card className="flex flex-col gap-4 p-4">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-sm text-foreground">Your mix</span>
+              <span className="font-sans text-xs text-muted-foreground">target</span>
+            </div>
+            <AllocationMeter slices={buckets} target={targetSlices} />
           </Card>
-          <div className="-mx-5 flex flex-col">
-            {riskAssets.length === 0 ? (
-              <p className="px-5 text-sm text-muted-foreground">No assets yet.</p>
-            ) : (
-              riskAssets.map((asset) => {
+          {mismatch && (
+            <p className="text-xs leading-5 text-muted-foreground">
+              Holdings preset is {riskPreset}/10, {riskGap} points above this profile.
+            </p>
+          )}
+          <Card className="flex flex-col gap-3 p-4">
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-sm text-foreground">Suggest from assets</span>
+              <span className="font-sans text-xs text-muted-foreground">optional</span>
+            </div>
+            <p className="text-xs leading-5 text-muted-foreground">
+              Pick the assets you hold — we suggest a level from their risk presets, weighted by balance.
+            </p>
+            <div className="-mx-4 flex flex-col">
+              {riskAssets.map((asset) => {
                 const selectable = asset.risk !== null;
                 const selected = selectable && !excludedAssets.includes(asset.key);
                 return (
@@ -1329,9 +1522,22 @@ export function Insight({
                     </span>
                   </ListRow>
                 );
-              })
+              })}
+            </div>
+            {suggestedLevel !== null && (
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-sm text-foreground">
+                  Suggested <span className="font-sans tabular-nums">{suggestedLevel.toFixed(1)}</span>
+                </span>
+                <UIButton
+                  title={suggestedLevel === level ? "Applied" : "Use this level"}
+                  variant="outline"
+                  disabled={suggestedLevel === level}
+                  onPress={() => setRiskLevel(suggestedLevel)}
+                />
+              </div>
             )}
-          </div>
+          </Card>
         </div>
       </BottomSheet>
 
@@ -1373,7 +1579,9 @@ export function Insight({
               </SegmentedControlItem>
             </SegmentedControl>
             <p className="text-xs text-muted-foreground">
-              {model ? `Growth assumption ${pct(model.annualReturn)}/yr.` : "Return evidence incomplete."}
+              {modelSource === "history"
+                ? `Uses ${pct(model!.annualReturn)} history-implied annual growth assumption.`
+                : `Uses ${model ? pct(model.annualReturn) : "an unavailable"} class-based annual growth assumption.`}
             </p>
             <UIButton title="Done" className="w-full" onPress={() => setProjectionStep("result")} />
           </div>
@@ -1397,7 +1605,13 @@ export function Insight({
               <span className="text-xs text-muted-foreground">Balance under growth assumption</span>
               <span className="font-sans text-2xl text-foreground">{model ? formatAmount(projectionResult.future, currency) : "Unavailable"}</span>
             </div>
-            <p className="text-xs text-muted-foreground">Illustrative only · fees and taxes excluded.</p>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs text-muted-foreground">{contributionSimulation ? "Monthly contributions included" : "Return evidence incomplete"}</span>
+              <InfoPopover label="About contributions">
+                <p>The line is one illustrative simulation path. Shading is the simulated P10–P90 range. The balance is a separate constant-growth calculation, not the line's final value.</p>
+                <p>Contributions arrive at month end. Fees, taxes, inflation and changing allocations are excluded.</p>
+              </InfoPopover>
+            </div>
           </div>
         )}
       </BottomSheet>
