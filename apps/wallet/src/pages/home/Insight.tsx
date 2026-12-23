@@ -100,11 +100,17 @@ function parseBlueprintItems(raw: unknown): BlueprintItem[] {
 
 interface BlueprintRow {
   key: string;
+  bucket: Bucket;
   symbol: string;
   name: string;
   image?: string;
   risk: number | null;
   percent: number;
+}
+
+/** Asset class that owns a Blueprint token (class preset first, name/symbol fallback). */
+function blueprintBucket(item: Pick<BlueprintItem, "classKey" | "symbol" | "name">): Bucket {
+  return bucketOfStandard(item.classKey) ?? bucketOf({ symbol: item.symbol, name: item.name });
 }
 
 function BlueprintRows({ rows }: { rows: BlueprintRow[] }) {
@@ -319,7 +325,20 @@ function TargetHatchBar({ x, y, width, height, payload }: BarShapeProps) {
   );
 }
 
-function AllocationMeter({
+/** Over/under/on-target band shared by the bar chart and Blueprint class rows. */
+function allocationStatus(actual: number, goal: number) {
+  const gap = (actual - goal) * 100;
+  const onTarget = Math.abs(gap) <= driftTolerancePts(goal * 100);
+  // Darker fills so the light foreground hatch stays clearly visible.
+  return onTarget
+    ? { tone: "text-success", fill: "#2e7d5b", label: "On target" }
+    : gap > 0
+      ? { tone: "text-danger", fill: "#9c3b38", label: "Over" }
+      : { tone: "text-risk-moderate", fill: "#8f6b1f", label: "Under" };
+}
+
+/** Current bars with the hatched target overlay. */
+function AllocationBars({
   slices,
   target,
 }: {
@@ -335,51 +354,57 @@ function AllocationMeter({
   };
   const actualPct = normalized(actualOf);
   const targetPct = normalized(targetOf);
-  // Darker bar fills so the light foreground hatch stays clearly visible.
-  const statusOf = (actual: number, goal: number) => {
-    const gap = (actual - goal) * 100;
-    const onTarget = Math.abs(gap) <= driftTolerancePts(goal * 100);
-    return onTarget
-      ? { tone: "text-success", fill: "#2e7d5b", label: "On target" }
-      : gap > 0
-        ? { tone: "text-danger", fill: "#9c3b38", label: "Over" }
-        : { tone: "text-risk-moderate", fill: "#8f6b1f", label: "Under" };
-  };
   // Rows are asset classes; the target hatch overlays the solid status bar.
   const rows = buckets.map((bucket) => ({
     bucket,
     slug: BUCKET_SLUG[bucket],
     current: Math.round(actualPct(bucket) * 10) / 10,
     target: Math.round(targetPct(bucket) * 10) / 10,
-    statusFill: statusOf(actualOf(bucket), targetOf(bucket)).fill,
+    statusFill: allocationStatus(actualOf(bucket), targetOf(bucket)).fill,
   }));
   const reduceMotion = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   return (
+    <ChartContainer config={ALLOCATION_CHART_CONFIG}>
+      <BarChart accessibilityLayer data={rows} barGap={-40} barCategoryGap="22%">
+        <XAxis dataKey="bucket" hide />
+        <ChartTooltip content={<ChartTooltipContent />} cursor={false} defaultIndex={1} />
+        <Bar
+          dataKey="current"
+          barSize={40}
+          radius={[4, 4, 0, 0]}
+          isAnimationActive={!reduceMotion}
+          animationDuration={450}
+        >
+          {rows.map((row) => (
+            <Cell key={row.bucket} fill={row.statusFill} />
+          ))}
+        </Bar>
+        <Bar
+          dataKey="target"
+          barSize={40}
+          shape={TargetHatchBar}
+          isAnimationActive={!reduceMotion}
+          animationDuration={450}
+        />
+      </BarChart>
+    </ChartContainer>
+  );
+}
+
+/** Bar chart + asset-class table, used in the Risk profile sheet. */
+function AllocationMeter({
+  slices,
+  target,
+}: {
+  slices: { bucket: Bucket; share: number }[];
+  target: { bucket: Bucket; share: number }[];
+}) {
+  const actualOf = (bucket: Bucket) => slices.find((s) => s.bucket === bucket)?.share ?? 0;
+  const targetOf = (bucket: Bucket) => target.find((s) => s.bucket === bucket)?.share ?? 0;
+  const buckets = BUCKETS.filter((bucket) => actualOf(bucket) > 0 || targetOf(bucket) > 0);
+  return (
     <div className="flex flex-col gap-4">
-      <ChartContainer config={ALLOCATION_CHART_CONFIG}>
-        <BarChart accessibilityLayer data={rows} barGap={-40} barCategoryGap="22%">
-          <XAxis dataKey="bucket" hide />
-          <ChartTooltip content={<ChartTooltipContent />} cursor={false} defaultIndex={1} />
-          <Bar
-            dataKey="current"
-            barSize={40}
-            radius={[4, 4, 0, 0]}
-            isAnimationActive={!reduceMotion}
-            animationDuration={450}
-          >
-            {rows.map((row) => (
-              <Cell key={row.bucket} fill={row.statusFill} />
-            ))}
-          </Bar>
-          <Bar
-            dataKey="target"
-            barSize={40}
-            shape={TargetHatchBar}
-            isAnimationActive={!reduceMotion}
-            animationDuration={450}
-          />
-        </BarChart>
-      </ChartContainer>
+      <AllocationBars slices={slices} target={target} />
       <div className="flex flex-col gap-2">
         <div className="grid grid-cols-[minmax(0,1fr)_3.25rem_3.25rem_4.25rem] items-center gap-x-2 text-xs text-muted-foreground">
           <span>Asset class</span>
@@ -390,7 +415,7 @@ function AllocationMeter({
         {buckets.map((bucket) => {
           const actual = actualOf(bucket);
           const goal = targetOf(bucket);
-          const status = statusOf(actual, goal);
+          const status = allocationStatus(actual, goal);
           return (
             <div
               key={bucket}
@@ -648,6 +673,7 @@ export function Insight({
   const [blueprintItems, setBlueprintItemsState] = useState<BlueprintItem[]>([]);
   const [showBlueprint, setShowBlueprint] = useState(false);
   const [showBlueprintPicker, setShowBlueprintPicker] = useState(false);
+  const [blueprintEditBucket, setBlueprintEditBucket] = useState<Bucket | null>(null);
   const [blueprintQuery, setBlueprintQuery] = useState("");
   useEffect(() => {
     readPref<{ mode?: unknown; items?: unknown }>(BLUEPRINT_PREF_KEY).then((stored) => {
@@ -672,8 +698,7 @@ export function Insight({
     if (blueprintTotal <= 0) return null;
     const sums = Object.fromEntries(BUCKETS.map((bucket) => [bucket, 0])) as Record<Bucket, number>;
     for (const item of blueprintItems) {
-      const bucket = bucketOfStandard(item.classKey) ?? bucketOf({ symbol: item.symbol, name: item.name });
-      if (bucket) sums[bucket] += item.percent;
+      sums[blueprintBucket(item)] += item.percent;
     }
     return Object.fromEntries(
       BUCKETS.map((bucket) => [bucket, sums[bucket] / blueprintTotal]),
@@ -682,9 +707,7 @@ export function Insight({
   const manualKeysByBucket = useMemo(() => {
     const map: Partial<Record<Bucket, string[]>> = {};
     for (const item of [...blueprintItems].sort((a, b) => b.percent - a.percent)) {
-      const bucket = bucketOfStandard(item.classKey) ?? bucketOf({ symbol: item.symbol, name: item.name });
-      if (!bucket) continue;
-      (map[bucket] ??= []).push(item.key);
+      (map[blueprintBucket(item)] ??= []).push(item.key);
     }
     return map;
   }, [blueprintItems]);
@@ -793,6 +816,17 @@ export function Insight({
   }, [blueprintMode, manualLevel]);
   const blueprintActive = blueprintMode === "manual" && manualTargetShares !== null;
   const effectiveLevel = blueprintMode === "manual" && manualLevel !== null ? manualLevel : level;
+  const blueprintEditCandidates = blueprintEditBucket
+    ? bucketCandidates({ bucket: blueprintEditBucket, coins, catalog: catalog.assets, profile: profileOfLevel(effectiveLevel) })
+    : [];
+  const chooseBlueprintBucketToken = (key: string) => {
+    if (!blueprintEditBucket) return;
+    const next = { ...bucketTargets, [blueprintEditBucket]: [key] };
+    setBucketTargets(next);
+    void writePref("pid:rebalance:targets", next);
+    saveTargets(next);
+    setBlueprintEditBucket(null);
+  };
   const activeProfile = PROFILES[profileOfLevel(effectiveLevel)];
   const ProfileIcon = PROFILE_ICONS[profileOfLevel(effectiveLevel)];
   const targetSlices = blueprintActive && manualTargetShares
@@ -1221,6 +1255,7 @@ export function Insight({
       for (const token of tokens) {
         rows.push({
           key: token.key,
+          bucket,
           symbol: token.symbol,
           name: token.name,
           image: token.imageUrl ?? undefined,
@@ -1234,6 +1269,7 @@ export function Insight({
   const blueprintRows = blueprintMode === "manual"
     ? blueprintItems.map((item) => ({
         key: item.key,
+        bucket: blueprintBucket(item),
         symbol: item.symbol,
         name: item.name,
         image: item.image,
@@ -1241,6 +1277,13 @@ export function Insight({
         percent: item.percent,
       }))
     : autoBlueprintRows;
+  const blueprintGroups = useMemo(() => BUCKETS.flatMap((bucket) => {
+    const actual = buckets.find((b) => b.bucket === bucket)?.share ?? 0;
+    const goal = targetSlices.find((s) => s.bucket === bucket)?.share ?? 0;
+    const rows = blueprintRows.filter((row) => row.bucket === bucket);
+    if (actual <= 0 && goal <= 0 && rows.length === 0) return [];
+    return [{ bucket, actual, goal, rows }];
+  }), [buckets, targetSlices, blueprintRows]);
 
   return (
     <div className="graph-fade flex flex-1 flex-col">
@@ -1331,7 +1374,7 @@ export function Insight({
         <SectionTitle>Allocation</SectionTitle>
         <SectionHead className="flex flex-col gap-4 pt-0">
           <Card className="flex flex-col gap-4 p-4">
-            <AllocationMeter slices={buckets} target={targetSlices} />
+            <AllocationBars slices={buckets} target={targetSlices} />
           </Card>
           <div className="flex flex-col gap-3">
             <div className="flex items-center justify-between gap-3">
@@ -1348,20 +1391,43 @@ export function Insight({
                 variant="outline"
                 onPress={() => {
                   setShowBlueprintPicker(false);
+                  setBlueprintEditBucket(null);
                   setBlueprintQuery("");
                   setShowBlueprint(true);
                 }}
               />
             </div>
-            <Card className="p-4">
-              {blueprintRows.length === 0 ? (
-                <p className="text-xs leading-5 text-muted-foreground">
-                  {blueprintMode === "manual" ? "Add tokens to build your target mix." : "Targets follow your risk profile."}
-                </p>
-              ) : (
-                <BlueprintRows rows={blueprintRows} />
-              )}
-            </Card>
+            {blueprintGroups.length === 0 ? (
+              <p className="text-xs leading-5 text-muted-foreground">
+                {blueprintMode === "manual" ? "Add tokens to build your target mix." : "Targets follow your risk profile."}
+              </p>
+            ) : (
+              <div className="flex flex-col gap-3">
+                {blueprintGroups.map((group) => {
+                  const status = allocationStatus(group.actual, group.goal);
+                  return (
+                    <div key={group.bucket} className="flex flex-col gap-2">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="flex min-w-0 items-center gap-2 text-foreground">
+                          <span className="h-2 w-2 shrink-0 rounded-sm" style={{ backgroundColor: status.fill }} />
+                          <span className="truncate font-medium">{group.bucket}</span>
+                        </span>
+                        <span className="flex shrink-0 items-center gap-2 font-sans tabular-nums">
+                          <span className={status.tone}>{pct(group.actual)}</span>
+                          <span className="text-muted-foreground">{pct(group.goal)}</span>
+                          <span className={`font-medium ${status.tone}`}>{status.label}</span>
+                        </span>
+                      </div>
+                      {group.rows.length > 0 ? (
+                        <BlueprintRows rows={group.rows} />
+                      ) : (
+                        <p className="text-xs text-muted-foreground">No target token.</p>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </SectionHead>
       </Section>
@@ -1632,16 +1698,52 @@ export function Insight({
 
       <BottomSheet
         visible={showBlueprint}
-        title={showBlueprintPicker ? "Add token" : "Blueprint"}
+        title={
+          blueprintEditBucket
+            ? `${blueprintEditBucket} token`
+            : showBlueprintPicker
+              ? "Add token"
+              : "Blueprint"
+        }
         onClose={() => {
           setShowBlueprint(false);
           setShowBlueprintPicker(false);
+          setBlueprintEditBucket(null);
           setBlueprintQuery("");
         }}
-        onBack={showBlueprintPicker ? () => setShowBlueprintPicker(false) : undefined}
+        onBack={
+          blueprintEditBucket
+            ? () => setBlueprintEditBucket(null)
+            : showBlueprintPicker
+              ? () => setShowBlueprintPicker(false)
+              : undefined
+        }
         backLabel="Back to Blueprint"
       >
-        {showBlueprintPicker ? (
+        {blueprintEditBucket ? (
+          <div className="-mx-5 flex flex-col">
+            {blueprintEditCandidates.map((candidate) => {
+              const selected = targetKeysFor(blueprintEditBucket).includes(candidate.key);
+              return (
+                <ListRow
+                  key={candidate.key}
+                  onPress={() => chooseBlueprintBucketToken(candidate.key)}
+                  accessibilityLabel={`Use ${candidate.symbol} ${candidate.name} for ${blueprintEditBucket}`}
+                >
+                  <CoinIcon symbol={candidate.symbol} image={candidate.imageUrl ?? undefined} className="bg-black" />
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate font-sans text-sm font-medium text-foreground">{candidate.symbol}</span>
+                    <span className="truncate font-sans text-xs text-muted-foreground">{candidate.name}</span>
+                  </span>
+                  <span className="shrink-0 font-sans text-xs tabular-nums text-muted-foreground">
+                    {candidate.classKey ? ASSET_STANDARDS[candidate.classKey].risk.toFixed(1) : "Unrated"}
+                  </span>
+                  {selected && <Check size={16} className="shrink-0 text-accent" aria-hidden />}
+                </ListRow>
+              );
+            })}
+          </div>
+        ) : showBlueprintPicker ? (
           <div className="flex flex-col gap-4">
             <TextField
               aria-label="Search tokens"
@@ -1705,7 +1807,29 @@ export function Insight({
                 <p className="text-xs leading-5 text-muted-foreground">
                   Target mix follows your risk profile. The hatched bars show these targets; adjust the level to change them.
                 </p>
-                {blueprintRows.length > 0 && <BlueprintRows rows={blueprintRows} />}
+                {BUCKETS.filter((bucket) => activeProfile.target[bucket] > 0).map((bucket) => {
+                  const rows = blueprintRows.filter((row) => row.bucket === bucket);
+                  return (
+                    <div key={bucket} className="flex flex-col gap-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-sans text-xs font-medium text-muted-foreground">
+                          {bucket} · {activeProfile.target[bucket]}%
+                        </span>
+                        <Pressable
+                          onPress={() => setBlueprintEditBucket(bucket)}
+                          accessibilityLabel={`Change ${bucket} target token`}
+                        >
+                          <span className="text-xs font-medium text-accent">Change</span>
+                        </Pressable>
+                      </div>
+                      {rows.length > 0 ? (
+                        <BlueprintRows rows={rows} />
+                      ) : (
+                        <p className="text-xs text-muted-foreground">No target token.</p>
+                      )}
+                    </div>
+                  );
+                })}
                 <UIButton
                   title="Adjust risk profile"
                   variant="outline"
@@ -1738,34 +1862,43 @@ export function Insight({
                       Pick tokens and set their target percentage.
                     </p>
                   ) : (
-                    blueprintItems.map((item) => (
-                      <div key={item.key} className="flex items-center gap-2">
-                        <CoinIcon symbol={item.symbol} image={item.image} className="bg-black" />
-                        <span className="flex min-w-0 flex-1 flex-col">
-                          <span className="truncate font-sans text-sm font-medium text-foreground">{item.symbol}</span>
-                          <span className="truncate font-sans text-xs text-muted-foreground">
-                            {item.name}
-                            {item.classKey ? ` · risk ${ASSET_STANDARDS[item.classKey].risk.toFixed(1)}` : " · Unrated"}
-                          </span>
-                        </span>
-                        <NumberField
-                          aria-label={`${item.symbol} target percentage`}
-                          decimals={0}
-                          className="w-16 px-2 py-2 text-right font-sans text-sm"
-                          value={String(item.percent)}
-                          onChangeText={(text) => updateBlueprintPercent(item.key, parseAmountInput(text))}
-                        />
-                        <span className="shrink-0 font-sans text-xs text-muted-foreground">%</span>
-                        <Pressable
-                          onPress={() => removeBlueprintItem(item.key)}
-                          accessibilityLabel={`Remove ${item.symbol}`}
-                        >
-                          <span className="flex h-9 w-9 items-center justify-center rounded-md text-danger hover:bg-danger/10">
-                            <X size={16} aria-hidden />
-                          </span>
-                        </Pressable>
-                      </div>
-                    ))
+                    BUCKETS.map((bucket) => {
+                      const items = blueprintItems.filter((item) => blueprintBucket(item) === bucket);
+                      if (items.length === 0) return null;
+                      return (
+                        <div key={bucket} className="flex flex-col gap-2">
+                          <span className="font-sans text-xs font-medium text-muted-foreground">{bucket}</span>
+                          {items.map((item) => (
+                            <div key={item.key} className="flex items-center gap-2">
+                              <CoinIcon symbol={item.symbol} image={item.image} className="bg-black" />
+                              <span className="flex min-w-0 flex-1 flex-col">
+                                <span className="truncate font-sans text-sm font-medium text-foreground">{item.symbol}</span>
+                                <span className="truncate font-sans text-xs text-muted-foreground">
+                                  {item.name}
+                                  {item.classKey ? ` · risk ${ASSET_STANDARDS[item.classKey].risk.toFixed(1)}` : " · Unrated"}
+                                </span>
+                              </span>
+                              <NumberField
+                                aria-label={`${item.symbol} target percentage`}
+                                decimals={0}
+                                className="w-16 px-2 py-2 text-right font-sans text-sm"
+                                value={String(item.percent)}
+                                onChangeText={(text) => updateBlueprintPercent(item.key, parseAmountInput(text))}
+                              />
+                              <span className="shrink-0 font-sans text-xs text-muted-foreground">%</span>
+                              <Pressable
+                                onPress={() => removeBlueprintItem(item.key)}
+                                accessibilityLabel={`Remove ${item.symbol}`}
+                              >
+                                <span className="flex h-9 w-9 items-center justify-center rounded-md text-danger hover:bg-danger/10">
+                                  <X size={16} aria-hidden />
+                                </span>
+                              </Pressable>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })
                   )}
                   <Pressable
                     onPress={() => {
