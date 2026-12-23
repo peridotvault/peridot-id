@@ -1328,16 +1328,19 @@ export function Insight({
       </Section>
 
       <Section>
-        <SectionTitle>Blueprint</SectionTitle>
-        <SectionHead className="pt-0">
-          <Card className="flex flex-col gap-3 p-4">
+        <SectionTitle>Allocation</SectionTitle>
+        <SectionHead className="flex flex-col gap-4 pt-0">
+          <Card className="flex flex-col gap-4 p-4">
+            <AllocationMeter slices={buckets} target={targetSlices} />
+          </Card>
+          <div className="flex flex-col gap-3">
             <div className="flex items-center justify-between gap-3">
-              <span className="flex flex-wrap items-center gap-x-2 text-sm text-foreground">
-                <span className="font-medium">{blueprintMode === "manual" ? "Manual" : "Automatic"}</span>
+              <span className="flex flex-wrap items-center gap-x-2">
+                <h3 className="font-sans text-sm font-semibold text-foreground">Blueprint</h3>
                 <span className="font-sans text-xs text-muted-foreground">
                   {blueprintMode === "manual"
-                    ? `· ${formatFixed(blueprintTotal, 0)}% allocated`
-                    : `· follows ${activeProfile.label} ${effectiveLevel.toFixed(1)}`}
+                    ? `Manual · ${formatFixed(blueprintTotal, 0)}% allocated`
+                    : `Automatic · follows ${activeProfile.label} ${effectiveLevel.toFixed(1)}`}
                 </span>
               </span>
               <UIButton
@@ -1350,23 +1353,16 @@ export function Insight({
                 }}
               />
             </div>
-            {blueprintRows.length === 0 ? (
-              <p className="text-xs leading-5 text-muted-foreground">
-                {blueprintMode === "manual" ? "Add tokens to build your target mix." : "Targets follow your risk profile."}
-              </p>
-            ) : (
-              <BlueprintRows rows={blueprintRows} />
-            )}
-          </Card>
-        </SectionHead>
-      </Section>
-
-      <Section>
-        <SectionTitle>Allocation</SectionTitle>
-        <SectionHead className="pt-0">
-          <Card className="flex flex-col gap-4 p-4">
-            <AllocationMeter slices={buckets} target={targetSlices} />
-          </Card>
+            <Card className="p-4">
+              {blueprintRows.length === 0 ? (
+                <p className="text-xs leading-5 text-muted-foreground">
+                  {blueprintMode === "manual" ? "Add tokens to build your target mix." : "Targets follow your risk profile."}
+                </p>
+              ) : (
+                <BlueprintRows rows={blueprintRows} />
+              )}
+            </Card>
+          </div>
         </SectionHead>
       </Section>
 
