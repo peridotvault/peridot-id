@@ -27,6 +27,17 @@ contract MockGame {
     }
 }
 
+/// @dev Minimal nonfinancial mock for legacy record batch tests.
+contract EvilTargetBatch {
+    uint256 public number;
+
+    constructor(address) {}
+
+    function poke(uint256 x) external {
+        number = x;
+    }
+}
+
 /// @notice ERC-7579 MODE_BATCH tests for the V4-only `PeridotAccountBatch`.
 /// Owner batch: one signature, one nonce, single fee computation + payout pair,
 /// all-or-nothing loop. Session batch: one signature, one `seq`, single
@@ -48,6 +59,7 @@ contract PeridotBatchTest is Test {
 
     bytes constant DOMAIN_V4 = "PID|EVM|SMART_ACCOUNT|v4";
     bytes constant DOMAIN_PERM_V2 = "PID|EVM|PERMISSION|v2";
+    bytes constant DOMAIN_PERM_V3 = "PID|EVM|PERMISSION|v3";
 
     uint64 constant DEADLINE = 1_000_300;
     uint16 constant POLICY_V1 = 1;
@@ -152,9 +164,21 @@ contract PeridotBatchTest is Test {
         uint16 policy,
         uint256 maxTotalFee
     ) internal view returns (bytes32) {
+        return _sessionBatchPayloadTo(pid, seq, opsHash, deadline, policy, maxTotalFee, address(this));
+    }
+
+    function _sessionBatchPayloadTo(
+        bytes32 pid,
+        uint64 seq,
+        bytes32 opsHash,
+        uint64 deadline,
+        uint16 policy,
+        uint256 maxTotalFee,
+        address feeRecipient
+    ) internal view returns (bytes32) {
         return keccak256(
             abi.encodePacked(
-                DOMAIN_PERM_V2,
+                DOMAIN_PERM_V3,
                 uint8(0x12),
                 account.MODE_BATCH(),
                 block.chainid,
@@ -164,9 +188,50 @@ contract PeridotBatchTest is Test {
                 opsHash,
                 deadline,
                 policy,
-                maxTotalFee
+                maxTotalFee,
+                feeRecipient
             )
         );
+    }
+
+    function _execSinglePayloadTo(
+        bytes32 pid,
+        uint64 seq,
+        address target,
+        uint256 value,
+        bytes memory data,
+        uint64 deadline,
+        uint16 policy,
+        uint256 maxTotalFee,
+        address feeRecipient
+    ) internal view returns (bytes32) {
+        return keccak256(
+            abi.encodePacked(
+                DOMAIN_PERM_V3, uint8(0x12), block.chainid, address(account), pid, seq, target, value,
+                keccak256(data), deadline, policy, maxTotalFee, feeRecipient
+            )
+        );
+    }
+
+    /// @dev Rotate the owner authority with an explicit owner privkey (Batch
+    /// verifies rotation under DOMAIN_V4).
+    function _rotate(uint256 ownerPriv, bytes32 newX, bytes32 newY) internal {
+        uint64 n = account.nonce();
+        bytes32 payload = keccak256(
+            abi.encodePacked(DOMAIN_V4, uint8(0x03), block.chainid, address(account), n, newX, newY, DEADLINE)
+        );
+        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigAs(ownerPriv, payload);
+        account.updateAuthority(newX, newY, DEADLINE, auth, client, r, s);
+    }
+
+    function _sigAs(uint256 privKey, bytes32 payload)
+        internal
+        returns (bytes memory auth, bytes memory client, bytes32 r, bytes32 s)
+    {
+        auth = _authData();
+        client = _clientData(payload);
+        bytes32 h = sha256(bytes.concat(auth, sha256(client)));
+        (r, s) = _sign(privKey, h);
     }
 
     function _execBatchOwner(
@@ -187,6 +252,14 @@ contract PeridotBatchTest is Test {
     // ---- grant / install one-liners ----
 
     function _grant(address target, bytes4 selector, uint256 feeLimit) internal returns (bytes32 pid) {
+        return _grantAs(1, target, selector, feeLimit);
+    }
+
+    /// @dev Grant with an explicit owner privkey (post-rotation recovery).
+    function _grantAs(uint256 ownerPriv, address target, bytes4 selector, uint256 feeLimit)
+        internal
+        returns (bytes32 pid)
+    {
         uint64 validAfter = 1_000_000;
         uint64 validUntil = 1_000_000 + 7 days;
         bytes32 salt = keccak256(abi.encode(target, selector, feeLimit, block.timestamp, account.nonce()));
@@ -203,7 +276,7 @@ contract PeridotBatchTest is Test {
                 account.nonce(), DEADLINE
             )
         );
-        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigOwner(payload);
+        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigAs(ownerPriv, payload);
         account.grantPermission(
             PeridotAccountBatch.GrantArgs({
                 permissionId: pid,
@@ -553,6 +626,175 @@ contract PeridotBatchTest is Test {
         bytes32 batchMode = account.MODE_BATCH();
         vm.expectRevert(PeridotAccountBatch.BadSeq.selector);
         executor.executeViaPermissionV2(payable(address(account)), batchMode, execCalldata);
+    }
+
+    // ---- WP3: session-generation epoch ----
+
+    /// @dev Pre-rotation permission works on both live paths (direct single +
+    /// batch executor); rotation revokes it with `SessionStaleGeneration`
+    /// (before expiry/seq); re-grant under the new owner works.
+    function test_BatchRotateRevokesSessions() public {
+        PeridotPermissionExecutor executor = new PeridotPermissionExecutor();
+        _installModule(2, address(executor));
+        bytes32 pid = _grant(address(game), MockGame.recordScore.selector, 1 ether);
+        assertEq(account.sessionGeneration(), 0, "fresh epoch must be 0");
+        assertEq(account.getPermission(pid).generation, 0, "grant must stamp current epoch");
+
+        // Pre-rotation: direct single works.
+        bytes memory singleData = abi.encodeCall(MockGame.recordScore, (4));
+        bytes32 singleP = _execSinglePayloadTo(
+            pid, 0, address(game), 0, singleData, DEADLINE, POLICY_V1, 0, address(this)
+        );
+        (bytes memory sa, bytes memory sc, bytes32 sr, bytes32 ss) = _sigSession(singleP);
+        account.executeWithPermission(
+            pid, address(game), 0, singleData, DEADLINE, 0, POLICY_V1, 0, 0, address(this), sa, sc, sr, ss
+        );
+        assertEq(game.scores(address(account)), 4);
+
+        // Pre-rotation: batch via executor works (seq 1).
+        address[] memory targets = new address[](1);
+        targets[0] = address(game);
+        uint256[] memory values = new uint256[](1);
+        bytes[] memory datas = new bytes[](1);
+        datas[0] = abi.encodeCall(MockGame.recordScore, (5));
+        _execBatchSession(executor, pid, targets, values, datas, 1, 0, 0);
+        assertEq(game.scores(address(account)), 9);
+
+        _rotate(1, SX, SY);
+        assertEq(account.sessionGeneration(), 1, "rotation must bump the epoch");
+        assertEq(account.authorityX(), SX, "rotation must move authority");
+
+        // Stale: batch path dies SessionStaleGeneration (seq 2, fresh signature).
+        bytes32 opsHash = keccak256(abi.encode(targets, values, datas));
+        bytes32 staleBatchP = _sessionBatchPayloadTo(
+            pid, 2, opsHash, DEADLINE, POLICY_V1, 0, address(this)
+        );
+        (bytes memory ba, bytes memory bc, bytes32 br, bytes32 bs) = _sigSession(staleBatchP);
+        bytes memory staleBatch = abi.encode(
+            pid, targets, values, datas, DEADLINE, uint64(2), POLICY_V1, 0, 0, address(this), ba, bc, br, bs
+        );
+        try executor.executeViaPermissionV2(payable(address(account)), account.MODE_BATCH(), staleBatch) {
+            fail("expected revert");
+        } catch (bytes memory ret) {
+            assertEq(bytes4(ret), PeridotAccountBatch.SessionStaleGeneration.selector, "batch stale selector");
+        }
+        assertEq(game.scores(address(account)), 9, "stale batch must not touch target");
+
+        // Stale: direct single path dies SessionStaleGeneration (fresh seq 2).
+        bytes32 staleSingleP =
+            _execSinglePayloadTo(pid, 2, address(game), 0, singleData, DEADLINE, POLICY_V1, 0, address(this));
+        (bytes memory xa, bytes memory xc, bytes32 xr, bytes32 xs) = _sigSession(staleSingleP);
+        try account.executeWithPermission(
+            pid, address(game), 0, singleData, DEADLINE, 2, POLICY_V1, 0, 0, address(this), xa, xc, xr, xs
+        ) {
+            fail("expected revert");
+        } catch (bytes memory ret) {
+            assertEq(bytes4(ret), PeridotAccountBatch.SessionStaleGeneration.selector, "single stale selector");
+        }
+        assertEq(game.scores(address(account)), 9);
+
+        // Recovery: new owner (key 2) re-grants the old session key (key 2 ==
+        // new authority, safe for this test); fresh stamp (1) executes.
+        bytes32 pid2 = _grantAs(2, address(game), MockGame.recordScore.selector, 1 ether);
+        assertEq(account.getPermission(pid2).generation, 1, "re-grant must stamp new epoch");
+        bytes32 freshP = _execSinglePayloadTo(
+            pid2, 0, address(game), 0, singleData, DEADLINE, POLICY_V1, 0, address(this)
+        );
+        (bytes memory fa, bytes memory fc, bytes32 fr, bytes32 fs) = _sigSession(freshP);
+        account.executeWithPermission(
+            pid2, address(game), 0, singleData, DEADLINE, 0, POLICY_V1, 0, 0, address(this), fa, fc, fr, fs
+        );
+        assertEq(game.scores(address(account)), 13, "re-granted permission executes");
+    }
+
+    /// @dev Legacy/pre-upgrade record semantics: fabricated record with no
+    /// generation field reads 0 (matching a fresh epoch) and executes; it dies
+    /// `SessionStaleGeneration` after the first rotation.
+    function test_BatchLegacyRecordGeneration() public {
+        EvilTargetBatch evil = new EvilTargetBatch(address(account));
+        bytes32 pid = keccak256("legacy-batch-record");
+        _fabricateRecord(pid, address(evil), EvilTargetBatch.poke.selector);
+        assertEq(account.getPermission(pid).generation, 0, "legacy record reads generation 0");
+        bytes memory data = abi.encodeCall(EvilTargetBatch.poke, (7));
+        bytes32 p0 = _execSinglePayloadTo(pid, 0, address(evil), 0, data, DEADLINE, POLICY_V1, 0, address(this));
+        (bytes memory a0, bytes memory c0, bytes32 r0, bytes32 s0) = _sigSession(p0);
+        account.executeWithPermission(
+            pid, address(evil), 0, data, DEADLINE, 0, POLICY_V1, 0, 0, address(this), a0, c0, r0, s0
+        );
+        assertEq(evil.number(), 7);
+        _rotate(1, GX, GY); // rotate back to key 1 (owner signs with key 1 currently)
+        assertEq(account.sessionGeneration(), 1);
+        bytes32 p1 = _execSinglePayloadTo(pid, 1, address(evil), 0, data, DEADLINE, POLICY_V1, 0, address(this));
+        (bytes memory a1, bytes memory c1, bytes32 r1, bytes32 s1) = _sigSession(p1);
+        try account.executeWithPermission(
+            pid, address(evil), 0, data, DEADLINE, 1, POLICY_V1, 0, 0, address(this), a1, c1, r1, s1
+        ) {
+            fail("expected revert");
+        } catch (bytes memory ret) {
+            assertEq(bytes4(ret), PeridotAccountBatch.SessionStaleGeneration.selector, "legacy stale selector");
+        }
+        assertEq(evil.number(), 7);
+    }
+
+    /// @dev WP5: batch permission payload binds `feeRecipient` under
+    /// DOMAIN_PERM_V3 — a swapped recipient or old V2 payload never verifies.
+    function test_BatchSessionFeeRecipientBound() public {
+        PeridotPermissionExecutor executor = new PeridotPermissionExecutor();
+        _installModule(2, address(executor));
+        bytes32 pid = _grant(address(game), MockGame.recordScore.selector, 1 ether);
+        address[] memory targets = new address[](1);
+        targets[0] = address(game);
+        uint256[] memory values = new uint256[](1);
+        bytes[] memory datas = new bytes[](1);
+        datas[0] = abi.encodeCall(MockGame.recordScore, (1));
+        bytes32 opsHash = keccak256(abi.encode(targets, values, datas));
+        address signedRecipient = address(0xBEEF);
+        bytes32 payload = _sessionBatchPayloadTo(
+            pid, 0, opsHash, DEADLINE, POLICY_V1, 0, signedRecipient
+        );
+        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigSession(payload);
+        bytes memory swapped = abi.encode(
+            pid, targets, values, datas, DEADLINE, uint64(0), POLICY_V1, 0, 0, address(0xCAFE), auth, client, r, s
+        );
+        try executor.executeViaPermissionV2(payable(address(account)), account.MODE_BATCH(), swapped) {
+            fail("expected revert");
+        } catch (bytes memory ret) {
+            assertEq(bytes4(ret), PeridotAccountBatch.InvalidChallenge.selector, "swapped batch recipient");
+        }
+        // Old V2 batch payload (no feeRecipient, v2 domain) fails too.
+        bytes32 payloadV2 = keccak256(
+            abi.encodePacked(
+                DOMAIN_PERM_V2, uint8(0x12), account.MODE_BATCH(), block.chainid, address(account), pid, uint64(0),
+                opsHash, DEADLINE, POLICY_V1, uint256(0)
+            )
+        );
+        (bytes memory a2, bytes memory c2, bytes32 r2, bytes32 s2) = _sigSession(payloadV2);
+        bytes memory v2 = abi.encode(
+            pid, targets, values, datas, DEADLINE, uint64(0), POLICY_V1, 0, 0, address(this), a2, c2, r2, s2
+        );
+        try executor.executeViaPermissionV2(payable(address(account)), account.MODE_BATCH(), v2) {
+            fail("expected revert");
+        } catch (bytes memory ret) {
+            assertEq(bytes4(ret), PeridotAccountBatch.InvalidChallenge.selector, "V2 batch payload must not verify");
+        }
+        assertEq(game.scores(address(account)), 0);
+        assertEq(account.getPermission(pid).seq, 0);
+    }
+
+    /// @dev Fabricate a legacy (generation 0) permission record directly in
+    /// proxy storage. Slot layout mirrors PeridotPermission: `_permissions` at
+    /// slot 3; record slot base+2 packs validAfter/validUntil/kind, base+3
+    /// target+selector; appended `generation` at base+12 stays 0.
+    function _fabricateRecord(bytes32 pid, address target, bytes4 selector) internal {
+        bytes32 base = keccak256(abi.encode(pid, uint256(3)));
+        vm.store(address(account), base, SX);
+        vm.store(address(account), bytes32(uint256(base) + 1), SY);
+        uint64 validAfter = 1_000_000;
+        uint64 validUntil = 1_000_000 + 7 days;
+        uint256 packed = uint256(validAfter) | (uint256(validUntil) << 64) | (uint256(1) << 192);
+        vm.store(address(account), bytes32(uint256(base) + 2), bytes32(packed));
+        uint256 scopeWord = uint256(uint160(target)) | (uint256(uint32(selector)) << 160);
+        vm.store(address(account), bytes32(uint256(base) + 3), bytes32(scopeWord));
     }
 
     // ---- fuzz: owner batch shape (properties over money paths) ----

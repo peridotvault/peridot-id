@@ -98,8 +98,10 @@ export async function makeRpc(anvilUrl) {
 /// policy u16 ‖ deadline u64 ‖ chainid u256 ‖ factory (all BE, packed) ---
 
 export const DOMAIN_V3 = Buffer.from("PID|EVM|SMART_ACCOUNT|v3", "ascii");
-// ANT-556: canonical permission domain is v2 (new grants); v1 kept for legacy sunset tooling.
+// ANT-556: canonical permission domain is v2 (grants/revokes/modules);
+// WP5: permission EXECUTION payloads use DOMAIN_PERM_V3 (binds feeRecipient).
 export const DOMAIN_PERM_V2 = Buffer.from("PID|EVM|PERMISSION|v2", "ascii");
+export const DOMAIN_PERM_V3 = Buffer.from("PID|EVM|PERMISSION|v3", "ascii");
 const DOMAIN_PERM_V1 = Buffer.from("PID|EVM|PERMISSION|v1", "ascii");
 const DOMAIN_PERM = DOMAIN_PERM_V2;
 
@@ -195,12 +197,12 @@ export function grantPayload({ chainId, account, permissionId: pid, scope, perTx
   ]));
 }
 
-export function permExecPayload({ chainId, account, permissionId: pid, seq, target, value, dataHash, deadline, feePolicyVersion, maxTotalFee }) {
+export function permExecPayload({ chainId, account, permissionId: pid, seq, target, value, dataHash, deadline, feePolicyVersion, maxTotalFee, feeRecipient }) {
   return keccak(Buffer.concat([
-    DOMAIN_PERM, Buffer.from([0x12]),
+    DOMAIN_PERM_V3, Buffer.from([0x12]),
     u8(chainId, 32), addrBuf(account), b32(pid),
     u8(seq, 8), addrBuf(target), u8(value, 32), b32(dataHash),
-    u8(deadline, 8), u8(feePolicyVersion, 2), u8(maxTotalFee ?? 0n, 32),
+    u8(deadline, 8), u8(feePolicyVersion, 2), u8(maxTotalFee ?? 0n, 32), addrBuf(feeRecipient),
   ]));
 }
 
@@ -224,8 +226,8 @@ export function grantPermissionData({ grant, authData, clientDataJSON, r, s }) {
 
 export function executeWithPermissionData(a) {
   return execSync(
-    `${CAST} calldata "executeWithPermission(bytes32,address,uint256,bytes,uint64,uint64,uint16,uint256,uint256,bytes,bytes,bytes32,bytes32)" ` +
-    `${hx(a.permissionId)} ${a.target} ${a.value} ${hx(a.data)} ${a.deadline} ${a.seq} ${a.feePolicyVersion} ${a.maxTotalFee ?? 0n} ${a.networkFee} ${hx(a.authenticatorData)} ${hx(a.clientDataJSON)} ${hx(a.r)} ${hx(a.s)}`,
+    `${CAST} calldata "executeWithPermission(bytes32,address,uint256,bytes,uint64,uint64,uint16,uint256,uint256,address,bytes,bytes,bytes32,bytes32)" ` +
+    `${hx(a.permissionId)} ${a.target} ${a.value} ${hx(a.data)} ${a.deadline} ${a.seq} ${a.feePolicyVersion} ${a.maxTotalFee ?? 0n} ${a.networkFee} ${a.feeRecipient} ${hx(a.authenticatorData)} ${hx(a.clientDataJSON)} ${hx(a.r)} ${hx(a.s)}`,
     { encoding: "utf8", maxBuffer: 1 << 20 },
   ).trim();
 }
@@ -293,12 +295,12 @@ export function batchOwnerPayload({ chainId, account, nonce, opsHash: h, deadlin
   ]));
 }
 
-export function batchSessionPayload({ chainId, account, permissionId: pid, seq, opsHash: h, deadline, feePolicyVersion, maxTotalFee }) {
+export function batchSessionPayload({ chainId, account, permissionId: pid, seq, opsHash: h, deadline, feePolicyVersion, maxTotalFee, feeRecipient }) {
   return keccak(Buffer.concat([
-    DOMAIN_PERM, Buffer.from([0x12]), MODE_BATCH_BUF,
+    DOMAIN_PERM_V3, Buffer.from([0x12]), MODE_BATCH_BUF,
     u8(chainId, 32), addrBuf(account), b32(pid),
     u8(seq, 8), b32(h),
-    u8(deadline, 8), u8(feePolicyVersion, 2), u8(maxTotalFee, 32),
+    u8(deadline, 8), u8(feePolicyVersion, 2), u8(maxTotalFee, 32), addrBuf(feeRecipient),
   ]));
 }
 

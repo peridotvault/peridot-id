@@ -149,7 +149,7 @@ console.log("grant OK pid", hex(pid));
 const callData = B("12345678" + "00".repeat(32));
 const execP = permExecPayload({
   chainId: CHAINID, account, permissionId: pid, seq: 0, target: scope.target, value: 0n,
-  dataHash: keccak(callData), deadline, feePolicyVersion: 1, maxTotalFee: MAX_TOTAL,
+  dataHash: keccak(callData), deadline, feePolicyVersion: 1, maxTotalFee: MAX_TOTAL, feeRecipient: RELAYER,
 });
 const e = assertion(session, execP);
 // Post-ANT-206 the on-chain GasAnomaly bound measures the full execute
@@ -158,13 +158,13 @@ const e = assertion(session, execP);
 // payload binds policy + cap only, so no re-signing is needed.
 const draftExec = executeWithPermissionData({
   permissionId: pid, target: scope.target, value: 0n, data: callData, deadline, seq: 0,
-  feePolicyVersion: 1, maxTotalFee: MAX_TOTAL, networkFee: 0n,
+  feePolicyVersion: 1, maxTotalFee: MAX_TOTAL, networkFee: 0n, feeRecipient: RELAYER,
   authenticatorData: e.authData, clientDataJSON: e.clientDataJSON, r: e.r, s: e.s,
 });
 const execFee = BigInt(await rpc("eth_estimateGas", [{ from: RELAYER, to: account, data: draftExec }])) * GAS_PRICE;
 const execData = executeWithPermissionData({
   permissionId: pid, target: scope.target, value: 0n, data: callData, deadline, seq: 0,
-  feePolicyVersion: 1, maxTotalFee: MAX_TOTAL, networkFee: execFee,
+  feePolicyVersion: 1, maxTotalFee: MAX_TOTAL, networkFee: execFee, feeRecipient: RELAYER,
   authenticatorData: e.authData, clientDataJSON: e.clientDataJSON, r: e.r, s: e.s,
 });
 const execTopic = hex(keccak(Buffer.from("PermissionExecuted(bytes32,uint64,address,uint256)", "ascii")));
@@ -213,14 +213,14 @@ console.log("financial grant rejected OK");
 // --- maxTotalFee enforcement: cap below the attested total reverts ---
 const tinyCapP = permExecPayload({
   chainId: CHAINID, account, permissionId: pid, seq: 1, target: scope.target, value: 0n,
-  dataHash: keccak(callData), deadline, feePolicyVersion: 1, maxTotalFee: 1n,
+  dataHash: keccak(callData), deadline, feePolicyVersion: 1, maxTotalFee: 1n, feeRecipient: RELAYER,
 });
 const tc = assertion(session, tinyCapP);
 const tinyCapRcpt = await sendTx({
   from: RELAYER, to: account,
   data: executeWithPermissionData({
     permissionId: pid, target: scope.target, value: 0n, data: callData, deadline, seq: 1,
-    feePolicyVersion: 1, maxTotalFee: 1n, networkFee: execFee,
+    feePolicyVersion: 1, maxTotalFee: 1n, networkFee: execFee, feeRecipient: RELAYER,
     authenticatorData: tc.authData, clientDataJSON: tc.clientDataJSON, r: tc.r, s: tc.s,
   }),
 });
@@ -240,14 +240,14 @@ const revokeRcpt = await sendTx({
 assert.equal(revokeRcpt.status, "0x1", "revoke");
 const exec3P = permExecPayload({
   chainId: CHAINID, account, permissionId: pid, seq: 1, target: scope.target, value: 0n,
-  dataHash: keccak(callData), deadline, feePolicyVersion: 1, maxTotalFee: MAX_TOTAL,
+  dataHash: keccak(callData), deadline, feePolicyVersion: 1, maxTotalFee: MAX_TOTAL, feeRecipient: RELAYER,
 });
 const e3 = assertion(session, exec3P);
 const postRevoke = await sendTx({
   from: RELAYER, to: account,
   data: executeWithPermissionData({
     permissionId: pid, target: scope.target, value: 0n, data: callData, deadline, seq: 1,
-    feePolicyVersion: 1, maxTotalFee: MAX_TOTAL, networkFee: 0n,
+    feePolicyVersion: 1, maxTotalFee: MAX_TOTAL, networkFee: 0n, feeRecipient: RELAYER,
     authenticatorData: e3.authData, clientDataJSON: e3.clientDataJSON, r: e3.r, s: e3.s,
   }),
 });

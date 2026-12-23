@@ -63,9 +63,10 @@ describe("PermissionsService", () => {
         deadline: NOW + 300,
         feePolicyVersion: 1,
         maxTotalFee: 0,
+        feeRecipient: ZERO,
       }),
     );
-    expect(got).toBe("0x811f61eae26c979c660f36490b0e4097296bbea28308d889c90310ce574f6c63");
+    expect(got).toBe("0x83feccda3bac702501d40000747ea1495b2d9b61d6b2fc05e14b53b302966adb");
   });
 
   it("rejects a financial selector on a nonfinancial grant", () => {
@@ -172,7 +173,7 @@ describe("V4 adapter selectors", () => {
       ...assertion,
     });
     expect(revoke.slice(0, 10)).toBe("0xb489b907");
-    const exec = adapter.buildExecuteWithPermissionData({
+    const exec = adapter.buildExecuteWithPermissionDataV2({
       permissionId: B("0xb4c008c91489c0d39b391924fad92b9d272cec1be7c2dee6a12c49fe450eb934"),
       target: TARGET,
       value: 0,
@@ -180,10 +181,13 @@ describe("V4 adapter selectors", () => {
       deadline: NOW + 300,
       seq: 0,
       feePolicyVersion: 1,
+      maxTotalFee: 0,
       networkFee: 0,
+      feeRecipient: "0x000000000000000000000000000000000000beef",
       ...assertion,
     });
-    expect(exec.slice(0, 10)).toBe("0x9c1e53f4");
+    expect(exec.slice(0, 10)).toBe("0x98f81ad6");
+    expect(() => adapter.buildExecuteWithPermissionData({})).toThrow(/V1.*deprecated/);
     const install = adapter.buildInstallModuleData({
       uninstall: false,
       moduleTypeId: 2,

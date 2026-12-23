@@ -20,6 +20,7 @@ import {
   DOMAIN_EVM_V4,
   DOMAIN_EVM_PERM_V2,
   DOMAIN_EVM_PERM_V1,
+  DOMAIN_EVM_PERM_V3,
   PERM_KIND,
   assertNonfinancialKind,
   buildGrantPayload,
@@ -90,8 +91,10 @@ describe("evm fee v2 (ANT-544 B2/B3, ANT-747 pure 50%)", () => {
     assert.equal(totalFee, 3_150_000_000_000n);
   });
 
-  it("PERM v2 domain differs from v1; kinds are non-financial-only", () => {
+  it("PERM domains differ (v1/v2/v3); kinds are non-financial-only", () => {
     assert.notDeepEqual(DOMAIN_EVM_PERM_V2, DOMAIN_EVM_PERM_V1);
+    assert.notDeepEqual(DOMAIN_EVM_PERM_V3, DOMAIN_EVM_PERM_V2);
+    assert.deepEqual([...DOMAIN_EVM_PERM_V3].join(","), [...Buffer.from("PID|EVM|PERMISSION|v3", "ascii")].join(","));
     assert.deepEqual(PERM_KIND, { nonfinancial: 1 });
     assertNonfinancialKind(1);
     for (const k of [0, 2, 3, 4, 5, 6]) assert.throws(() => assertNonfinancialKind(k));
@@ -124,14 +127,19 @@ describe("evm fee v2 (ANT-544 B2/B3, ANT-747 pure 50%)", () => {
     }), /removed/);
   });
 
-  it("perm-exec payload binds maxTotalFee; V4 owner domain is disjoint", async () => {
+  it("perm-exec payload binds maxTotalFee + feeRecipient under v3; V4 owner domain is disjoint", async () => {
     const base = {
       chainId: 31337, account: "0x000000000000000000000000000000000000cafe",
       permissionId: new Uint8Array(32).fill(4), seq: 0,
       target: "0x000000000000000000000000000000000000beef", value: 0,
       dataHash: new Uint8Array(32).fill(5), deadline: 9, feePolicyVersion: 1,
+      maxTotalFee: 7, feeRecipient: "0x000000000000000000000000000000000000beef",
     };
-    assert.notDeepEqual(buildPermExecPayload({ ...base, maxTotalFee: 7 }), buildPermExecPayload({ ...base, maxTotalFee: 8 }));
+    assert.notDeepEqual(buildPermExecPayload(base), buildPermExecPayload({ ...base, maxTotalFee: 8 }));
+    assert.notDeepEqual(
+      buildPermExecPayload(base),
+      buildPermExecPayload({ ...base, feeRecipient: "0x000000000000000000000000000000000000cafe" }),
+    );
     const v4a = await buildEvmAuthorizationPayloadV4(0x01, [new Uint8Array([1])]);
     const v4b = await buildEvmAuthorizationPayloadV4(0x01, [new Uint8Array([2])]);
     assert.notDeepEqual(v4a, v4b);

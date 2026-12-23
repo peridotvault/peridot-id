@@ -66,13 +66,18 @@ contract PeridotAccount {
     /// signature can never verify as a permission signature and vice versa —
     /// this is the load-bearing OWNER vs PERMISSION distinction (both use P-256).
     /// @dev v2 (ANT-556 Option A): new grants are issued under DOMAIN_PERM_V2.
-    /// Pre-existing v1 grants keep executing through the frozen v1 entrypoint
-    /// until their `validUntil`/revocation (≤30d MAX_PERMISSION_TTL natural
-    /// sunset); no stored-struct migration. `DOMAIN_PERM` always names the
-    /// canonical (latest) domain for new grants.
+    /// Grants/revokes/modules stay on v2; permission EXECUTION uses
+    /// DOMAIN_PERM_V3 (binds feeRecipient). V1 execution entrypoints are
+    /// hard-closed (`LegacyDeprecated`); `DOMAIN_PERM` names the canonical
+    /// domain for the remaining v2 owner operations.
     bytes public constant DOMAIN_PERM_V1 = "PID|EVM|PERMISSION|v1";
     bytes public constant DOMAIN_PERM_V2 = "PID|EVM|PERMISSION|v2";
     bytes public constant DOMAIN_PERM = "PID|EVM|PERMISSION|v2";
+    /// @dev v3 permission-execution domain (WP5): binds the settled
+    /// `feeRecipient` into the session-signed payload. Grant/revoke/module/
+    /// 1271 stay v2; v2 permission-execution payloads never verify (no
+    /// downgrade path).
+    bytes public constant DOMAIN_PERM_V3 = "PID|EVM|PERMISSION|v3";
 
     /// @dev V4 owner-execution domain (ANT-544 B5, ANT-556): fee-capped owner
     /// authorization family. Disjoint from DOMAIN_V3 (frozen) and both PERM
@@ -111,9 +116,9 @@ contract PeridotAccount {
     /// Mode encoding follows ERC-7579 (CallType 0x00 = call, ExecType 0x00 = default).
     bytes32 public constant MODE_SINGLE_DEFAULT = bytes32(0);
 
-    /// @dev ERC-4337 EntryPoint reservation. Zero in V1 = 7579 `execute` stays
+    /// @dev ERC-4337 EntryPoint reservation. Zero in V1 = 7579 `executeV4` stays
     /// self-or-EntryPoint gated with no EntryPoint set; a future implementation
-    /// may set it. `executeFromExecutor` (permission path) is live today.
+    /// may set it. `executeFromExecutorV2` (permission path) is live today.
     address public constant ENTRY_POINT = address(0);
 
     /// @dev ERC-1271 magic values.
@@ -180,6 +185,12 @@ contract PeridotAccount {
     /// (`executeV4` / `deployAndInitV4`, `maxTotalFee`-capped) is the only
     /// fee path. Additive-only: existing selectors/errors are untouched.
     error V3Deprecated();
+    /// @notice Legacy V1 entrypoints are hard-closed: the ERC-7579 `execute`
+    /// overload, the 12-arg `executeWithPermission` overload, and
+    /// `executeFromExecutor` revert with this before any validation/effects.
+    /// Only the fee-capped V2/V3 paths (plus `executeV4` / `executeFromExecutorV2`)
+    /// remain live. Additive-only: existing selectors/errors are untouched.
+    error LegacyDeprecated();
 
     event Initialized(bytes32 x, bytes32 y, uint256 networkFee, uint256 protocolFee);
     event Executed(address indexed to, uint256 value, uint256 networkFee, uint256 protocolFee, uint64 nonce);
@@ -197,11 +208,10 @@ contract PeridotAccount {
     /// `spent` tracks value units (legacy financial grants only — always 0 for
     /// NONFINANCIAL; retained so stored records keep their layout).
     /// `feeLimit`/`feeSpent` (ANT-556 Security condition, Tobias-mandated):
-    /// every v2 execution debits `networkFee + protocolFee` from the account,
+    /// every v3 execution debits `networkFee + protocolFee` from the account,
     /// so lifetime session-attributable drain is capped by
     /// `feeSpent + networkFee + protocolFee ≤ feeLimit`, accounted pre-call.
-    /// Appended fields only — existing records read 0 for both (legacy = the
-    /// frozen v1 entrypoint semantics, sunsetting naturally).
+    /// Appended fields only — existing records read 0 for both.
     /// `generation` (ANT-868 B3, EVM parity of the SVM u8 session-generation
     /// epoch): the account `sessionGeneration` stamped at grant time;
     /// `updateAuthority` saturating-bumps the epoch, so rotation implicitly
@@ -251,11 +261,10 @@ contract PeridotAccount {
     }
 
     /// @dev Permission-execution arguments (single struct to stay under stack limit).
-    /// Flat-tuple ABI compatible: `executeFromExecutor` decodes its
+    /// Flat-tuple ABI compatible: `executeFromExecutorV2` decodes its
     /// `executionCalldata` directly into this struct.
-    /// v2 (ANT-556): adds session-signed `maxTotalFee` (user-approved bound on
-    /// `networkFee + protocolFee` for THIS execution; 0 on the frozen v1 path
-    /// where no bound was signed and none is enforced).
+    /// v3 (WP5): session-signed `maxTotalFee` + `feeRecipient` bound under
+    /// DOMAIN_PERM_V3.
     struct PermExecArgs {
         bytes32 permissionId;
         address target;
@@ -919,48 +928,28 @@ contract PeridotAccount {
 
     /// @notice Execute one scoped call authorized by a session key.
     /// Single call only (no batch): every execution is fully checked.
-    /// @dev FROZEN v1 entrypoint (ANT-556): verifies the v1 payload for
-    /// pre-existing v1 grants sunsetting naturally (≤30d). No `maxTotalFee`
-    /// was signed on this path so none is enforced; v1 fee semantics preserved.
-    /// Financial-kind records still revert via the shared `_enforceScope`.
+    /// @dev HARD CLOSED (WP5): frozen V1 12-arg overload, retained for selector
+    /// stability only. Always reverts `LegacyDeprecated` before any validation.
+    /// Live executions use the 14-arg V2/V3 overload below.
     function executeWithPermission(
-        bytes32 permissionId,
-        address target,
-        uint256 value,
-        bytes calldata data,
-        uint64 deadline,
-        uint64 seq,
-        uint16 feePolicyVersion,
-        uint256 networkFee,
-        bytes calldata authenticatorData,
-        bytes calldata clientDataJSON,
-        bytes32 r,
-        bytes32 s
-    ) external nonReentrant {
-        _executePermission(
-            PermExecArgs({
-                permissionId: permissionId,
-                target: target,
-                value: value,
-                data: data,
-                deadline: deadline,
-                seq: seq,
-                feePolicyVersion: feePolicyVersion,
-                maxTotalFee: 0,
-                networkFee: networkFee,
-                feeRecipient: msg.sender,
-                authenticatorData: authenticatorData,
-                clientDataJSON: clientDataJSON,
-                r: r,
-                s: s
-            }),
-            false
-        );
+        bytes32,
+        address,
+        uint256,
+        bytes calldata,
+        uint64,
+        uint64,
+        uint16,
+        uint256,
+        bytes calldata,
+        bytes calldata,
+        bytes32,
+        bytes32
+    ) external {
+        revert LegacyDeprecated();
     }
 
-    /// @notice Execute one scoped call authorized by a session key (v2).
-    /// v2 (ANT-556): the session signs `maxTotalFee` (user-approved bound on
-    /// `networkFee + protocolFee` for THIS execution) under DOMAIN_PERM_V2;
+    /// @notice Execute one scoped call authorized by a session key (v3, WP5).
+    /// The session signs `maxTotalFee` and `feeRecipient` under DOMAIN_PERM_V3;
     /// lifetime fees are additionally capped by the grant's `feeLimit`.
     function executeWithPermission(
         bytes32 permissionId,
@@ -972,6 +961,7 @@ contract PeridotAccount {
         uint16 feePolicyVersion,
         uint256 maxTotalFee,
         uint256 networkFee,
+        address feeRecipient,
         bytes calldata authenticatorData,
         bytes calldata clientDataJSON,
         bytes32 r,
@@ -988,21 +978,20 @@ contract PeridotAccount {
                 feePolicyVersion: feePolicyVersion,
                 maxTotalFee: maxTotalFee,
                 networkFee: networkFee,
-                feeRecipient: msg.sender,
+                feeRecipient: feeRecipient,
                 authenticatorData: authenticatorData,
                 clientDataJSON: clientDataJSON,
                 r: r,
                 s: s
-            }),
-            true
+            })
         );
     }
 
     /// @dev Shared permission-execution core (direct + ERC-7579 executor paths).
+    /// V3-only (WP5): the session signs `feeRecipient` + `maxTotalFee` under
+    /// DOMAIN_PERM_V3; lifetime fees are capped by the grant's `feeLimit`.
     /// Order: checks → effects (seq/feeSpent) → untrusted call → fee payouts.
-    /// `isV2` selects the v2 payload shape + fee-cap enforcement; the frozen
-    /// v1 shape keeps legacy semantics (no cap fields were signed).
-    function _executePermission(PermExecArgs memory a, bool isV2) internal {
+    function _executePermission(PermExecArgs memory a) internal {
         uint256 startGas = gasleft();
         if (!initialized) revert NotInitialized();
         if (a.target == address(this) || a.target == factory) revert InvalidTarget();
@@ -1013,9 +1002,7 @@ contract PeridotAccount {
         // Version gate before signature verification: unknown policies revert
         // identically for every caller and reveal nothing about the key.
         // ANT-747: v1 and v2 share the pure-percentage formula (no floors).
-        // The frozen v1 entrypoint keeps the v1-only gate; the fee-capped v2
-        // entrypoint accepts v1 + v2 (pre-ANT-747 v2 intents keep settling).
-        uint256 bps = isV2 ? _policyProtocolBpsV4(a.feePolicyVersion) : _policyProtocolBps(a.feePolicyVersion);
+        uint256 bps = _policyProtocolBpsV4(a.feePolicyVersion);
         Permission storage p = _permissions[a.permissionId];
         if (p.sessionX == 0 && p.sessionY == 0) revert PermissionNotFound();
         if (p.revoked) revert AlreadyRevoked();
@@ -1028,55 +1015,35 @@ contract PeridotAccount {
         if (p.generation != sessionGeneration) revert SessionStaleGeneration();
         if (block.timestamp < p.validAfter || block.timestamp > p.validUntil) revert PermissionExpired();
         if (a.seq != p.seq) revert BadSeq();
-        bytes32 expected;
-        if (isV2) {
-            expected = keccak256(
-                abi.encodePacked(
-                    DOMAIN_PERM_V2,
-                    OP_PERM_EXEC,
-                    block.chainid,
-                    address(this),
-                    a.permissionId,
-                    a.seq,
-                    a.target,
-                    a.value,
-                    keccak256(a.data),
-                    a.deadline,
-                    a.feePolicyVersion,
-                    a.maxTotalFee
-                )
-            );
-        } else {
-            expected = keccak256(
-                abi.encodePacked(
-                    DOMAIN_PERM_V1,
-                    OP_PERM_EXEC,
-                    block.chainid,
-                    address(this),
-                    a.permissionId,
-                    a.seq,
-                    a.target,
-                    a.value,
-                    keccak256(a.data),
-                    a.deadline,
-                    a.feePolicyVersion
-                )
-            );
-        }
+        bytes32 expected = keccak256(
+            abi.encodePacked(
+                DOMAIN_PERM_V3,
+                OP_PERM_EXEC,
+                block.chainid,
+                address(this),
+                a.permissionId,
+                a.seq,
+                a.target,
+                a.value,
+                keccak256(a.data),
+                a.deadline,
+                a.feePolicyVersion,
+                a.maxTotalFee,
+                a.feeRecipient
+            )
+        );
         _verifyWithKey(p.sessionX, p.sessionY, expected, a.authenticatorData, a.clientDataJSON, a.r, a.s);
         _enforceScope(p, a.target, a.value, a.data);
         p.seq = a.seq + 1;
         uint256 protocolFee = _protocolFee(a.networkFee, bps);
         uint256 totalFee_ = a.networkFee + protocolFee;
-        if (isV2) {
-            // User-approved per-execution bound (ANT-544 B5): revert before any
-            // value moves when the attested total exceeds what was authorized.
-            if (totalFee_ > a.maxTotalFee) revert FeeExceedsMax();
-            // Lifetime session-attributable fee cap (Security condition): a
-            // compromised session key cannot grief fees past the grant.
-            if (p.feeSpent + totalFee_ > p.feeLimit) revert LimitExceeded();
-            p.feeSpent += totalFee_;
-        }
+        // User-approved per-execution bound (ANT-544 B5): revert before any
+        // value moves when the attested total exceeds what was authorized.
+        if (totalFee_ > a.maxTotalFee) revert FeeExceedsMax();
+        // Lifetime session-attributable fee cap (Security condition): a
+        // compromised session key cannot grief fees past the grant.
+        if (p.feeSpent + totalFee_ > p.feeLimit) revert LimitExceeded();
+        p.feeSpent += totalFee_;
         if (address(this).balance < a.value + totalFee_) revert InsufficientFunds();
         (bool ok, bytes memory result) = a.target.call{value: a.value}(a.data);
         if (!ok) revert CallFailed();
@@ -1095,7 +1062,7 @@ contract PeridotAccount {
         _lastResult = result;
     }
 
-    /// @dev Most recent permission/executor call returndata (for `executeFromExecutor`).
+    /// @dev Most recent permission/executor call returndata (for `executeFromExecutorV2`).
     bytes private _lastResult;
 
     /// @dev Session-generation epoch (ANT-868 B3, EVM parity of the SVM u8
@@ -1118,7 +1085,7 @@ contract PeridotAccount {
     /// @dev Scope enforcement + fee accounting (effects, before the call).
     /// ANT-556 Option A: NONFINANCIAL-only. Any record whose kind is not
     /// NONFINANCIAL — including pre-removal financial grants still in storage —
-    /// reverts `ScopeMismatch`, on both the frozen v1 and the v2 paths.
+    /// reverts `ScopeMismatch` on every live permission-execution path.
     function _enforceScope(Permission storage p, address target, uint256 value, bytes memory data) internal {
         if (p.kind != KIND_NONFINANCIAL) revert ScopeMismatch();
         if (value != 0) revert ScopeMismatch();
@@ -1220,67 +1187,12 @@ contract PeridotAccount {
         if (!ok) revert CallFailed();
     }
 
-    /// @notice ERC-7579 owner execution. Auth travels INSIDE `executionCalldata`
-    /// (the standard leaves validator selection to the account):
-    /// `abi.encode(target, value, data, deadline, feePolicyVersion, networkFee,
-    /// authenticatorData, clientDataJSON, r, s)`. Single-call mode only.
-    /// @dev ANT-556: keeps its ABI and v1 fee semantics (no cap); verifies
-    /// under the canonical PERM domain (now v2 — the owner re-signs pending
-    /// intents). The V3-domain paths are the byte-frozen ones.
-    function execute(bytes32 mode, bytes calldata executionCalldata) external payable nonReentrant {
-        if (mode != MODE_SINGLE_DEFAULT) revert UnsupportedExecutionMode();
-        // Scoped decode: the 10 locals die here so only `a` stays live.
-        Exec7579Args memory a;
-        {
-            (
-                address target,
-                uint256 value,
-                bytes memory data,
-                uint64 deadline,
-                uint16 feePolicyVersion,
-                uint256 networkFee,
-                bytes memory authenticatorData,
-                bytes memory clientDataJSON,
-                bytes32 r,
-                bytes32 s
-            ) = abi.decode(
-                executionCalldata, (address, uint256, bytes, uint64, uint16, uint256, bytes, bytes, bytes32, bytes32)
-            );
-            a = Exec7579Args(
-                target, value, data, deadline, feePolicyVersion, 0, networkFee, authenticatorData, clientDataJSON, r,
-                s
-            );
-        }
-        uint256 startGas = gasleft();
-        if (!initialized) revert NotInitialized();
-        if (a.target == address(this)) revert InvalidTarget();
-        if (block.timestamp > a.deadline) revert Expired();
-        if (a.deadline - block.timestamp > MAX_TTL) revert Expired();
-        uint256 bps = _policyProtocolBps(a.feePolicyVersion);
-        bytes32 expected = keccak256(
-            abi.encodePacked(
-                DOMAIN_PERM, OP_EXEC7579, block.chainid, address(this), nonce, a.target, a.value, keccak256(a.data),
-                a.deadline, a.feePolicyVersion
-            )
-        );
-        _verify(expected, a.authenticatorData, a.clientDataJSON, a.r, a.s);
-        uint256 protocolFee = _protocolFee(a.networkFee, bps);
-        if (address(this).balance < a.value + a.networkFee + protocolFee) revert InsufficientFunds();
-        nonce++;
-        (bool ok, ) = a.target.call{value: a.value}(a.data);
-        if (!ok) revert CallFailed();
-        if (a.networkFee > 0) {
-            (ok, ) = msg.sender.call{value: a.networkFee}("");
-            if (!ok) revert CallFailed();
-        }
-        if (protocolFee > 0) {
-            (ok, ) = factory.call{value: protocolFee}("");
-            if (!ok) revert CallFailed();
-        }
-        // Full-frame sanity bound (ANT-206): see `execute` — pre-call checks
-        // reject honest estimate-based attestation on fast precompiles.
-        _checkGasSanity(startGas, a.networkFee);
-        emit Executed(a.target, a.value, a.networkFee, protocolFee, nonce - 1);
+    /// @notice ERC-7579 owner execution (legacy V1 overload).
+    /// @dev HARD CLOSED: reverts `LegacyDeprecated` as the first statement,
+    /// before any validation. V1 payloads never verify. Live owner execution is
+    /// `executeV4` (single + ERC-7579) and `executeFromExecutorV2`.
+    function execute(bytes32, bytes calldata) external payable {
+        revert LegacyDeprecated();
     }
 
     /// @notice ERC-7579 owner execution (v2, ANT-556).
@@ -1346,56 +1258,19 @@ contract PeridotAccount {
         emit Executed(a.target, a.value, a.networkFee, protocolFee, nonce - 1);
     }
 
-    /// @notice ERC-7579 executor path. ONLY installed executor modules.
-    /// `executionCalldata` = `abi.encode(permissionId, target, value, data,
-    /// deadline, seq, feePolicyVersion, networkFee, feeRecipient,
-    /// authenticatorData, clientDataJSON, r, s)`.
-    /// @dev FROZEN v1 path (ANT-556): v1 payload, legacy semantics.
-    /// All permission checks run inside the account (single audit point); the
-    /// executor is a thin forwarder and enforces nothing by itself.
-    function executeFromExecutor(bytes32 mode, bytes calldata executionCalldata)
+    /// @notice ERC-7579 executor path (legacy V1 overload).
+    /// @dev HARD CLOSED: reverts `LegacyDeprecated` as the first statement,
+    /// before any validation. V1 payloads never verify. Live permission
+    /// executions use `executeFromExecutorV2`.
+    function executeFromExecutor(bytes32, bytes calldata)
         external
         payable
-        nonReentrant
-        returns (bytes[] memory returnData)
+        returns (bytes[] memory)
     {
-        if (mode != MODE_SINGLE_DEFAULT) revert UnsupportedExecutionMode();
-        if (!_modules[MODULE_TYPE_EXECUTOR][msg.sender]) revert NotModule();
-        // Scoped decode: the 13 locals die here so only `a` stays live.
-        PermExecArgs memory a;
-        {
-            (
-                bytes32 permissionId,
-                address target,
-                uint256 value,
-                bytes memory data,
-                uint64 deadline,
-                uint64 seq,
-                uint16 feePolicyVersion,
-                uint256 networkFee,
-                address feeRecipient,
-                bytes memory authenticatorData,
-                bytes memory clientDataJSON,
-                bytes32 r,
-                bytes32 s
-            ) = abi.decode(
-                executionCalldata,
-                (
-                    bytes32, address, uint256, bytes, uint64, uint64, uint16, uint256, address, bytes, bytes, bytes32,
-                    bytes32
-                )
-            );
-            a = PermExecArgs(
-                permissionId, target, value, data, deadline, seq, feePolicyVersion, 0, networkFee, feeRecipient,
-                authenticatorData, clientDataJSON, r, s
-            );
-        }
-        _executePermission(a, false);
-        returnData = new bytes[](1);
-        returnData[0] = _lastResult;
+        revert LegacyDeprecated();
     }
 
-    /// @notice ERC-7579 executor path (v2, ANT-556). ONLY installed executor modules.
+    /// @notice ERC-7579 executor path (v3, WP5). ONLY installed executor modules.
     /// `executionCalldata` = `abi.encode(permissionId, target, value, data,
     /// deadline, seq, feePolicyVersion, maxTotalFee, networkFee, feeRecipient,
     /// authenticatorData, clientDataJSON, r, s)`.
@@ -1436,7 +1311,7 @@ contract PeridotAccount {
                 feeRecipient, authenticatorData, clientDataJSON, r, s
             );
         }
-        _executePermission(a, true);
+        _executePermission(a);
         returnData = new bytes[](1);
         returnData[0] = _lastResult;
     }

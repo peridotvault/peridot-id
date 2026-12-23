@@ -219,7 +219,7 @@ const sDatas = [B(scoreCall(5).slice(2)), B(scoreCall(7).slice(2))];
 const sOps = opsHash({ targets: sTargets, values: sValues, datas: sDatas });
 const sPayload = batchSessionPayload({
   chainId: CHAINID, account, permissionId: pid, seq: 0, opsHash: sOps,
-  deadline, feePolicyVersion: 1, maxTotalFee: BATCH_CAP,
+  deadline, feePolicyVersion: 1, maxTotalFee: BATCH_CAP, feeRecipient: RELAYER,
 });
 const se = assertion(session, sPayload);
 const sInner = batchSessionInner({
@@ -301,7 +301,7 @@ const mDatas = [B(scoreCall(1).slice(2)), B(claimCall().slice(2))];
 const mOps = opsHash({ targets: mTargets, values: mValues, datas: mDatas });
 const mPayload = batchSessionPayload({
   chainId: CHAINID, account, permissionId: pid, seq: 1, opsHash: mOps,
-  deadline, feePolicyVersion: 1, maxTotalFee: BATCH_CAP,
+  deadline, feePolicyVersion: 1, maxTotalFee: BATCH_CAP, feeRecipient: RELAYER,
 });
 const mm = assertion(session, mPayload);
 const mixedRcpt = await sendTx({
@@ -322,7 +322,7 @@ const rDatas = [B(scoreCall(1).slice(2))];
 const rOps = opsHash({ targets: rTargets, values: rValues, datas: rDatas });
 const rPayload = batchSessionPayload({
   chainId: CHAINID, account, permissionId: pid, seq: 1, opsHash: rOps,
-  deadline, feePolicyVersion: 1, maxTotalFee: BATCH_CAP,
+  deadline, feePolicyVersion: 1, maxTotalFee: BATCH_CAP, feeRecipient: RELAYER,
 });
 const rr = assertion(session, rPayload);
 const recoverRcpt = await sendTx({

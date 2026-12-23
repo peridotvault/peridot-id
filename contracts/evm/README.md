@@ -19,18 +19,25 @@ frozen. Nothing in V4 ports to Solana.
   gas (`GasAnomaly`), recomputes `protocolFee` from policy, and splits relayerFee →
   `msg.sender`, protocolFee → factory vault; `initialize` does the same for
   activation (SVM `activate` parity, pre-funded counterfactual).
-  V4 adds, under `DOMAIN_PERM = "PID|EVM|PERMISSION|v1"` (ops `0x10..0x16`):
-  owner-signed `grantPermission` / `revokePermission` (consume the owner nonce,
-  ≤30d grant TTL), session-signed single-call `executeWithPermission` (strict
-  per-permission `seq`, exact scope match, spend caps), owner-gated
-  `installModule` / `uninstallModule` (validator/executor types only),
-  ERC-7579 `execute` (auth inside `executionCalldata`) /
-  `executeFromExecutor` (`onlyExecutorModule`), and owner-only `isValidSignature`
-  with account+chain defensive rehash. A transient `_locked` mutex covers every
-  untrusted-call path. There is intentionally NO `delegatecall` anywhere in this
-  file (CI-enforced); `supportsExecutionMode` is true for single `call` only.
+  V4 adds owner ops under `DOMAIN_PERM = "PID|EVM|PERMISSION|v2"` (ops
+  `0x10..0x16`): owner-signed `grantPermission` / `revokePermission` (consume
+  the owner nonce, ≤30d grant TTL), owner-gated `installModule` /
+  `uninstallModule` (validator/executor types only), and owner-only
+  `isValidSignature` with account+chain defensive rehash. Permission EXECUTION
+  payloads verify under `DOMAIN_PERM_V3 = "PID|EVM|PERMISSION|v3"`, binding
+  `maxTotalFee` and `feeRecipient`: direct single-call `executeWithPermission`
+  (14 args, strict per-permission `seq`, exact scope match, spend caps;
+  `feeRecipient` paid) and ERC-7579 `executeFromExecutorV2`
+  (`onlyExecutorModule`, single + batch on `PeridotAccountBatch`). Legacy V1
+  entrypoints (`execute(bytes32,bytes)`, 12-arg `executeWithPermission`,
+  `executeFromExecutor`) are hard-closed and revert `LegacyDeprecated` first;
+  the V3 fee paths are hard-closed (`V3Deprecated`). A transient `_locked`
+  mutex covers every untrusted-call path. There is intentionally NO
+  `delegatecall` anywhere in this file (CI-enforced); `supportsExecutionMode`
+  is true for single `call` only on `PeridotAccount` (single + batch on
+  `PeridotAccountBatch`).
 - `src/smart-account/PeridotPermissionExecutor.sol` — ERC-7579 type-2 module, thin forwarder to
-  `executeFromExecutor` (enforces nothing itself; installed by the owner).
+  `executeFromExecutorV2` (enforces nothing itself; installed by the owner).
 - `src/smart-account/PeridotFactory.sol` — EIP-1167 proxy factory (`deployAndInit` / `predict`;
   there is intentionally NO bare `deploy` — a deployed-but-uninitialized proxy is a
   squat vector) AND canonical revenue vault (`receive()` accumulates protocol fees;
@@ -159,6 +166,11 @@ Phase-1 chains — same flow on each, same addresses everywhere:
 24,576 limit, so it can never be deployed again. New accounts use the V4-only
 `PeridotAccountBatch` (21,280 bytes), deployed behind a NEW factory instance
 (the old factory's `implementation` is immutable; old accounts are untouched).
+Batch mirrors the `PeridotAccount` `sessionGeneration` epoch: `grantPermission`
+stamps the current epoch into each record, `updateAuthority` saturating-bumps
+it, and stale permission executions (single or batch) revert
+`SessionStaleGeneration` before expiry/seq checks. Both implementations bind
+`feeRecipient` in V3 permission-execution payloads and reject V1 entrypoints.
 
 1. Deploy the batch factory with `USE_BATCH_IMPL=1` (same keyless-CREATE2
    discipline as above for identical addresses everywhere):

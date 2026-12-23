@@ -13,6 +13,7 @@ import {
   buildEvmAuthorizationPayloadV3,
   buildEvmAuthorizationPayloadV4,
   buildEvmPermissionPayload,
+  DOMAIN_EVM_PERM_V3,
   deriveEvmSmartAccountAddress,
   deriveEvmSmartAccountAddressBound,
   fromAscii,
@@ -521,43 +522,17 @@ export class EvmAdapter {
     ]);
   }
 
-  /** V4 `executeWithPermission` calldata (frozen v1 overload: 12 args, no cap).
-   * Serves legacy sunset executions only; new executions use
-   * `buildExecuteWithPermissionDataV2`.
+  /** @deprecated V1 `executeWithPermission` overload (12 args) is hard-closed
+   * on-chain (`LegacyDeprecated`). Use `buildExecuteWithPermissionDataV2`
+   * (14 args, V3 payload binding `feeRecipient`). Throws to fail closed.
    */
-  buildExecuteWithPermissionData(args: {
-    permissionId: Bytes;
-    target: string;
-    value: bigint | number;
-    data: Bytes;
-    deadline: bigint | number;
-    seq: bigint | number;
-    feePolicyVersion: number;
-    networkFee: bigint | number;
-    authenticatorData: Bytes;
-    clientDataJSON: Bytes;
-    r: Bytes;
-    s: Bytes;
-  }): string {
-    const sel = "0x" + toHex(selector("executeWithPermission(bytes32,address,uint256,bytes,uint64,uint64,uint16,uint256,bytes,bytes,bytes32,bytes32)"));
-    mustBytes(args.permissionId, 32, "permissionId");
-    return sel + abiEncodeCall([
-      { t: "bytes32", value: args.permissionId },
-      { t: "address", value: args.target },
-      { t: "uint", bytes: 32, value: args.value },
-      { t: "bytes", value: args.data },
-      { t: "uint", bytes: 8, value: args.deadline },
-      { t: "uint", bytes: 8, value: args.seq },
-      { t: "uint", bytes: 2, value: args.feePolicyVersion },
-      { t: "uint", bytes: 32, value: args.networkFee },
-      { t: "bytes", value: args.authenticatorData },
-      { t: "bytes", value: args.clientDataJSON },
-      { t: "bytes32", value: args.r },
-      { t: "bytes32", value: args.s },
-    ]);
+  buildExecuteWithPermissionData(_args: unknown): string {
+    throw new Error("executeWithPermission V1 overload is deprecated (LegacyDeprecated): use buildExecuteWithPermissionDataV2");
   }
 
-  /** V4 `executeWithPermission` calldata (v2 overload: 13 args, `maxTotalFee` after `feePolicyVersion`). */
+  /** V4 `executeWithPermission` calldata (14 args, `feeRecipient` after
+   * `networkFee`; session signs the V3 payload binding both `maxTotalFee` and
+   * `feeRecipient`). */
   buildExecuteWithPermissionDataV2(args: {
     permissionId: Bytes;
     target: string;
@@ -568,12 +543,13 @@ export class EvmAdapter {
     feePolicyVersion: number;
     maxTotalFee: bigint | number;
     networkFee: bigint | number;
+    feeRecipient: string;
     authenticatorData: Bytes;
     clientDataJSON: Bytes;
     r: Bytes;
     s: Bytes;
   }): string {
-    const sel = "0x" + toHex(selector("executeWithPermission(bytes32,address,uint256,bytes,uint64,uint64,uint16,uint256,uint256,bytes,bytes,bytes32,bytes32)"));
+    const sel = "0x" + toHex(selector("executeWithPermission(bytes32,address,uint256,bytes,uint64,uint64,uint16,uint256,uint256,address,bytes,bytes,bytes32,bytes32)"));
     mustBytes(args.permissionId, 32, "permissionId");
     return sel + abiEncodeCall([
       { t: "bytes32", value: args.permissionId },
@@ -585,6 +561,7 @@ export class EvmAdapter {
       { t: "uint", bytes: 2, value: args.feePolicyVersion },
       { t: "uint", bytes: 32, value: args.maxTotalFee },
       { t: "uint", bytes: 32, value: args.networkFee },
+      { t: "address", value: args.feeRecipient },
       { t: "bytes", value: args.authenticatorData },
       { t: "bytes", value: args.clientDataJSON },
       { t: "bytes32", value: args.r },
@@ -702,11 +679,10 @@ export class EvmAdapter {
     return sel + head.join("") + tail.join("");
   }
 
-  /** ERC-7579 `execute(bytes32,bytes)` calldata (auth packed inside per Exec7579Args). */
-  build7579ExecuteData(args: { mode: Bytes; exec: Exec7579Tuple }): string {
-    const sel = "0x" + toHex(selector("execute(bytes32,bytes)"));
-    mustBytes(args.mode, 32, "mode");
-    return sel + abiEncodeCall([{ t: "bytes32", value: args.mode }, { t: "tuple", fields: exec7579Fields(args.exec) }]);
+  /** @deprecated ERC-7579 V1 `execute(bytes32,bytes)` is hard-closed on-chain
+   * (`LegacyDeprecated`). Use `build7579ExecuteDataV4`. */
+  build7579ExecuteData(_args: unknown): string {
+    throw new Error("ERC-7579 execute(bytes32,bytes) V1 is deprecated (LegacyDeprecated): use build7579ExecuteDataV4");
   }
 
   /** ERC-7579 `executeV4(bytes32,bytes)` calldata (Exec7579Args + `maxTotalFee`). */
@@ -803,9 +779,9 @@ export class EvmAdapter {
   /** V4 session batch authorization payload (what the session key signs for
    * `executeFromExecutorV2(MODE_BATCH, …)`).
    * Field-for-field match of `_executeBatchPermission`:
-   * `keccak256(DOMAIN_PERM_V2 ‖ OP_PERM_EXEC ‖ MODE_BATCH ‖ chainid ‖ account
+   * `keccak256(DOMAIN_PERM_V3 ‖ OP_PERM_EXEC ‖ MODE_BATCH ‖ chainid ‖ account
    * ‖ permissionId ‖ seq:uint64 ‖ opsHash ‖ deadline:uint64 ‖
-   * feePolicyVersion:uint16 ‖ maxTotalFee)`. */
+   * feePolicyVersion:uint16 ‖ maxTotalFee ‖ feeRecipient)`. */
   buildBatchPermissionPayload(args: {
     chainId: bigint | number;
     account: string;
@@ -815,20 +791,26 @@ export class EvmAdapter {
     deadline: bigint | number;
     feePolicyVersion: number;
     maxTotalFee: bigint | number;
+    feeRecipient: string;
   }): Uint8Array {
     mustBytes(args.permissionId, 32, "permissionId");
     mustBytes(args.opsHash, 32, "opsHash");
-    return buildEvmPermissionPayload(OP_PERM.permExec, [
-      fromHex(EvmAdapter.MODE_BATCH_HEX.slice(2)),
-      ube(args.chainId, 32),
-      hexBytes(args.account, 20),
-      args.permissionId,
-      ube(args.seq, 8),
-      args.opsHash,
-      ube(args.deadline, 8),
-      ube(args.feePolicyVersion, 2),
-      ube(args.maxTotalFee, 32),
-    ]);
+    return buildEvmPermissionPayload(
+      OP_PERM.permExec,
+      [
+        fromHex(EvmAdapter.MODE_BATCH_HEX.slice(2)),
+        ube(args.chainId, 32),
+        hexBytes(args.account, 20),
+        args.permissionId,
+        ube(args.seq, 8),
+        args.opsHash,
+        ube(args.deadline, 8),
+        ube(args.feePolicyVersion, 2),
+        ube(args.maxTotalFee, 32),
+        hexBytes(args.feeRecipient, 20),
+      ],
+      DOMAIN_EVM_PERM_V3,
+    );
   }
 
   /** V4 session `executeFromExecutorV2(MODE_BATCH, …)` calldata.
@@ -875,11 +857,10 @@ export class EvmAdapter {
     return sel + abiEncodeCall([{ t: "bytes32", value: mode }, { t: "bytes", value: fromHex(inner) }]);
   }
 
-  /** ERC-7579 `executeFromExecutor(bytes32,bytes)` calldata (PermExecArgs tuple, frozen v1). */
-  buildExecuteFromExecutorData(args: { mode: Bytes; exec: PermExecTuple }): string {
-    const sel = "0x" + toHex(selector("executeFromExecutor(bytes32,bytes)"));
-    mustBytes(args.mode, 32, "mode");
-    return sel + abiEncodeCall([{ t: "bytes32", value: args.mode }, { t: "tuple", fields: permExecFields(args.exec) }]);
+  /** @deprecated Frozen V1 `executeFromExecutor(bytes32,bytes)` is hard-closed
+   * on-chain (`LegacyDeprecated`). Use `buildExecuteFromExecutorDataV2`. */
+  buildExecuteFromExecutorData(_args: unknown): string {
+    throw new Error("executeFromExecutor V1 is deprecated (LegacyDeprecated): use buildExecuteFromExecutorDataV2");
   }
 
   /** ERC-7579 `executeFromExecutorV2(bytes32,bytes)` calldata (PermExecArgs + `maxTotalFee`). */

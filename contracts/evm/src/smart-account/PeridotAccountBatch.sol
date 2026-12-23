@@ -70,6 +70,11 @@ contract PeridotAccountBatch {
     /// on the frozen `PeridotAccount` bytecode).
     bytes public constant DOMAIN_PERM_V2 = "PID|EVM|PERMISSION|v2";
     bytes public constant DOMAIN_PERM = "PID|EVM|PERMISSION|v2";
+    /// @dev v3 permission-execution domain (WP5): binds the settled
+    /// `feeRecipient` into the session-signed payload. Grant/revoke/module/
+    /// 1271 stay v2; v2 permission-execution payloads never verify (no
+    /// downgrade path).
+    bytes public constant DOMAIN_PERM_V3 = "PID|EVM|PERMISSION|v3";
 
     /// @dev V4 owner-execution domain (ANT-544 B5, ANT-556): fee-capped owner
     /// authorization family. Disjoint from the PERM domain, so V4 signatures
@@ -177,6 +182,11 @@ contract PeridotAccountBatch {
     error Reentrancy();
     error EmptyBatch();
     error BatchTooLarge();
+    /// @dev ANT-868 B3 (EVM parity of the SVM generation epoch): a permission
+    /// executed after its stamped generation went stale (owner rotated since
+    /// registration). Distinct from `AlreadyRevoked` so UX/indexers can tell
+    /// "rotated, re-grant" apart.
+    error SessionStaleGeneration();
 
     event Initialized(bytes32 x, bytes32 y, uint256 networkFee, uint256 protocolFee);
     event Executed(address indexed to, uint256 value, uint256 networkFee, uint256 protocolFee, uint64 nonce);
@@ -223,6 +233,11 @@ contract PeridotAccountBatch {
         uint256 nftId;
         uint256 feeLimit;
         uint256 feeSpent;
+        /// @dev ANT-868 B3: account `sessionGeneration` stamped at grant time;
+        /// `updateAuthority` saturating-bumps the epoch, so rotation implicitly
+        /// revokes every older permission. Appended last — pre-upgrade records
+        /// read 0, matching a fresh account epoch.
+        uint8 generation;
     }
 
     /// @dev Owner-signed grant arguments (calldata struct to stay under stack limit).
@@ -250,8 +265,8 @@ contract PeridotAccountBatch {
     /// @dev Permission-execution arguments (single struct to stay under stack limit).
     /// Flat-tuple ABI compatible: `executeFromExecutorV2` decodes its
     /// `executionCalldata` directly into this struct.
-    /// v2 (ANT-556): adds session-signed `maxTotalFee` (user-approved bound on
-    /// `networkFee + protocolFee` for THIS execution).
+    /// v3 (WP5): session-signed `maxTotalFee` (user-approved bound on
+    /// `networkFee + protocolFee` for THIS execution) + `feeRecipient`.
     struct PermExecArgs {
         bytes32 permissionId;
         address target;
@@ -458,6 +473,13 @@ contract PeridotAccountBatch {
         _verify(expected, authenticatorData, clientDataJSON, r, s);
         authorityX = newX;
         authorityY = newY;
+        // ANT-868 B3 (WP3): rotation implicitly revokes every live permission —
+        // permissions stamped with an older generation fail execution with
+        // `SessionStaleGeneration` until re-granted. Saturating: at 255 further
+        // rotations keep the epoch instead of wrapping to 0. Declared after
+        // `_lastResult` (new state is appended, never reordered); fresh
+        // accounts read 0, matching pre-upgrade records.
+        if (sessionGeneration < 255) sessionGeneration++;
         uint64 n = nonce++;
         emit AuthorityUpdated(newX, newY, n);
     }
@@ -712,7 +734,8 @@ contract PeridotAccountBatch {
             spent: 0,
             nftId: g.nftId,
             feeLimit: g.feeLimit,
-            feeSpent: 0
+            feeSpent: 0,
+            generation: sessionGeneration
         });
         nonce++;
         emit PermissionGranted(pid, g.sessionX, g.sessionY, g.kind);
@@ -742,11 +765,12 @@ contract PeridotAccountBatch {
         emit PermissionRevoked(permissionId);
     }
 
-    /// @notice Execute one scoped call authorized by a session key (v2).
+    /// @notice Execute one scoped call authorized by a session key (v3, WP5).
     /// The session signs `maxTotalFee` (user-approved bound on
-    /// `networkFee + protocolFee` for THIS execution) under DOMAIN_PERM_V2;
-    /// lifetime fees are additionally capped by the grant's `feeLimit`.
-    /// The frozen v1 overload was dropped in this V4-only implementation.
+    /// `networkFee + protocolFee` for THIS execution) and `feeRecipient` under
+    /// DOMAIN_PERM_V3; lifetime fees are additionally capped by the grant's
+    /// `feeLimit`. The frozen v1 overload was dropped in this V4-only
+    /// implementation.
     function executeWithPermission(
         bytes32 permissionId,
         address target,
@@ -757,6 +781,7 @@ contract PeridotAccountBatch {
         uint16 feePolicyVersion,
         uint256 maxTotalFee,
         uint256 networkFee,
+        address feeRecipient,
         bytes calldata authenticatorData,
         bytes calldata clientDataJSON,
         bytes32 r,
@@ -773,7 +798,7 @@ contract PeridotAccountBatch {
                 feePolicyVersion: feePolicyVersion,
                 maxTotalFee: maxTotalFee,
                 networkFee: networkFee,
-                feeRecipient: msg.sender,
+                feeRecipient: feeRecipient,
                 authenticatorData: authenticatorData,
                 clientDataJSON: clientDataJSON,
                 r: r,
@@ -784,6 +809,15 @@ contract PeridotAccountBatch {
 
     /// @dev Most recent permission/executor call returndata (for `executeFromExecutorV2`).
     bytes private _lastResult;
+
+    /// @dev Session-generation epoch (ANT-868 B3, WP3): every `updateAuthority`
+    /// saturates it upward by one and `grantPermission` stamps the current
+    /// value into each new permission record; permission execution requires
+    /// record generation == account generation, so rotation implicitly revokes
+    /// all live permissions. Declared after `_lastResult` (new state appended,
+    /// never reordered). Fresh accounts read 0 — matching pre-upgrade records,
+    /// which execute normally until the first post-upgrade rotation.
+    uint8 public sessionGeneration;
 
     /// @dev First 4 bytes of `data` as a selector (reverts on short input via length checks at call sites).
     function _sel(bytes memory data) internal pure returns (bytes4 sel) {
@@ -1100,8 +1134,8 @@ contract PeridotAccountBatch {
     }
 
     /// @dev Permission-execution core (direct + ERC-7579 executor paths).
-    /// V2-only: the session signs `maxTotalFee` under DOMAIN_PERM_V2; lifetime
-    /// fees are capped by the grant's `feeLimit`.
+    /// V3-only (WP5): the session signs `maxTotalFee` + `feeRecipient` under
+    /// DOMAIN_PERM_V3; lifetime fees are capped by the grant's `feeLimit`.
     /// Order: checks → effects (seq/feeSpent) → untrusted call → fee payouts.
     function _executePermission(PermExecArgs memory a) internal {
         uint256 startGas = gasleft();
@@ -1118,11 +1152,15 @@ contract PeridotAccountBatch {
         Permission storage p = _permissions[a.permissionId];
         if (p.sessionX == 0 && p.sessionY == 0) revert PermissionNotFound();
         if (p.revoked) revert AlreadyRevoked();
+        // ANT-868 B3 (WP3): a permission that predates the latest rotation is
+        // dead — reported before expiry/seq details (mirrors PeridotAccount).
+        // Fail-closed; pre-upgrade records read generation 0 (fresh epoch).
+        if (p.generation != sessionGeneration) revert SessionStaleGeneration();
         if (block.timestamp < p.validAfter || block.timestamp > p.validUntil) revert PermissionExpired();
         if (a.seq != p.seq) revert BadSeq();
         bytes32 expected = keccak256(
             abi.encodePacked(
-                DOMAIN_PERM_V2,
+                DOMAIN_PERM_V3,
                 OP_PERM_EXEC,
                 block.chainid,
                 address(this),
@@ -1133,7 +1171,8 @@ contract PeridotAccountBatch {
                 keccak256(a.data),
                 a.deadline,
                 a.feePolicyVersion,
-                a.maxTotalFee
+                a.maxTotalFee,
+                a.feeRecipient
             )
         );
         _verifyWithKey(p.sessionX, p.sessionY, expected, a.authenticatorData, a.clientDataJSON, a.r, a.s);
@@ -1165,10 +1204,11 @@ contract PeridotAccountBatch {
         _lastResult = result;
     }
 
-    /// @dev Session batch-execution core (V2-only, same-record batches).
+    /// @dev Session batch-execution core (V3-only, same-record batches).
     /// ONE session signature authorizes the whole batch:
-    /// `DOMAIN_PERM_V2 ‖ OP_PERM_EXEC ‖ MODE_BATCH ‖ chainid ‖ account ‖
-    /// permissionId ‖ seq ‖ opsHash ‖ deadline ‖ feePolicyVersion ‖ maxTotalFee`.
+    /// `DOMAIN_PERM_V3 ‖ OP_PERM_EXEC ‖ MODE_BATCH ‖ chainid ‖ account ‖
+    /// permissionId ‖ seq ‖ opsHash ‖ deadline ‖ feePolicyVersion ‖ maxTotalFee ‖
+    /// feeRecipient`.
     /// One `seq` is consumed and `feeSpent` is debited ONCE for the batch; a
     /// single fee computation + payout pair is amortized over all ops.
     /// Every op is checked against the SAME permission record (same-target +
@@ -1215,13 +1255,16 @@ contract PeridotAccountBatch {
         Permission storage p = _permissions[permissionId];
         if (p.sessionX == 0 && p.sessionY == 0) revert PermissionNotFound();
         if (p.revoked) revert AlreadyRevoked();
+        // ANT-868 B3 (WP3): same stale-generation gate as single execution,
+        // before expiry/seq (mirrors PeridotAccount).
+        if (p.generation != sessionGeneration) revert SessionStaleGeneration();
         if (block.timestamp < p.validAfter || block.timestamp > p.validUntil) revert PermissionExpired();
         if (seq != p.seq) revert BadSeq();
         bytes32 opsHash = keccak256(abi.encode(targets, values, datas));
         bytes32 expected = keccak256(
             abi.encodePacked(
-                DOMAIN_PERM_V2, OP_PERM_EXEC, MODE_BATCH, block.chainid, address(this), permissionId, seq, opsHash,
-                deadline, feePolicyVersion, maxTotalFee
+                DOMAIN_PERM_V3, OP_PERM_EXEC, MODE_BATCH, block.chainid, address(this), permissionId, seq, opsHash,
+                deadline, feePolicyVersion, maxTotalFee, feeRecipient
             )
         );
         _verifyWithKey(p.sessionX, p.sessionY, expected, authenticatorData, clientDataJSON, r, s);

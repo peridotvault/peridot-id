@@ -91,6 +91,7 @@ contract PeridotPermissionTest is Test {
     bytes constant DOMAIN_V4 = "PID|EVM|SMART_ACCOUNT|v4";
     bytes constant DOMAIN_PERM_V1 = "PID|EVM|PERMISSION|v1";
     bytes constant DOMAIN_PERM_V2 = "PID|EVM|PERMISSION|v2";
+    bytes constant DOMAIN_PERM_V3 = "PID|EVM|PERMISSION|v3";
 
     uint64 constant DEADLINE = 1_000_300;
     uint16 constant POLICY_V1 = 1;
@@ -231,7 +232,7 @@ contract PeridotPermissionTest is Test {
         );
     }
 
-    /// @dev v2 session-execution payload (session signs maxTotalFee).
+    /// @dev v3 session-execution payload (session signs maxTotalFee + feeRecipient).
     function _execPayload(
         bytes32 pid,
         uint64 seq,
@@ -242,10 +243,24 @@ contract PeridotPermissionTest is Test {
         uint16 policy,
         uint256 maxTotalFee
     ) internal view returns (bytes32) {
+        return _execPayloadTo(pid, seq, target, value, data, deadline, policy, maxTotalFee, address(this));
+    }
+
+    function _execPayloadTo(
+        bytes32 pid,
+        uint64 seq,
+        address target,
+        uint256 value,
+        bytes memory data,
+        uint64 deadline,
+        uint16 policy,
+        uint256 maxTotalFee,
+        address feeRecipient
+    ) internal view returns (bytes32) {
         return keccak256(
             abi.encodePacked(
-                DOMAIN_PERM_V2, uint8(0x12), block.chainid, address(account), pid, seq, target, value,
-                keccak256(data), deadline, policy, maxTotalFee
+                DOMAIN_PERM_V3, uint8(0x12), block.chainid, address(account), pid, seq, target, value,
+                keccak256(data), deadline, policy, maxTotalFee, feeRecipient
             )
         );
     }
@@ -401,7 +416,7 @@ contract PeridotPermissionTest is Test {
     ) internal {
         bytes32 payload = _execPayload(pid, seq, target, value, data, DEADLINE, policy, maxTotalFee);
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigAs(sessPriv, payload);
-        account.executeWithPermission(pid, target, value, data, DEADLINE, seq, policy, maxTotalFee, netFee, auth, client, r, s);
+        account.executeWithPermission(pid, target, value, data, DEADLINE, seq, policy, maxTotalFee, netFee, address(this), auth, client, r, s);
     }
 
     /// @dev `vm.expectRevert` cannot precede helpers (the cheatcode signing call
@@ -425,7 +440,7 @@ contract PeridotPermissionTest is Test {
     ) internal {
         bytes32 payload = _execPayload(pid, seq, target, value, data, DEADLINE, policy, maxTotalFee);
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigSession(payload);
-        try account.executeWithPermission(pid, target, value, data, DEADLINE, seq, policy, maxTotalFee, netFee, auth, client, r, s) {
+        try account.executeWithPermission(pid, target, value, data, DEADLINE, seq, policy, maxTotalFee, netFee, address(this), auth, client, r, s) {
             fail("expected revert");
         } catch (bytes memory ret) {
             assertEq(bytes4(ret), err, "wrong revert selector");
@@ -498,28 +513,28 @@ contract PeridotPermissionTest is Test {
         assertEq(account.nonce(), 0, "failed grants must not consume owner nonce");
     }
 
-    /// @dev A pre-removal ETH grant still in storage cannot move value — not via
-    /// the frozen v1 entrypoint, not via v2. On old code the v1 exec succeeds
-    /// and moves ETH → this test fails there.
+    /// @dev A pre-removal ETH grant still in storage cannot move value — the
+    /// V1 entrypoint is hard-closed (`LegacyDeprecated`) and the live V3 path
+    /// dies `ScopeMismatch` on the removed financial kind.
     function test_PermLegacyEthExecReverts() public {
         address to = address(0xBEEF);
         bytes32 pid = keccak256("legacy-eth-grant");
         _fabricateRecord(pid, 2, address(0), bytes4(0));
         vm.deal(address(account), 2 ether);
         assertEq(account.getPermission(pid).kind, 2);
-        // Frozen v1 path (legacy sunset entrypoint).
+        // Frozen v1 path: hard-closed before any validation.
         bytes32 payload = _execPayloadV1(pid, 0, to, 0.3 ether, "", DEADLINE, POLICY_V1);
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigSession(payload);
         try account.executeWithPermission(pid, to, 0.3 ether, "", DEADLINE, 0, POLICY_V1, 0, auth, client, r, s) {
             fail("expected revert");
         } catch (bytes memory ret) {
-            assertEq(bytes4(ret), PeridotAccount.ScopeMismatch.selector, "wrong revert selector");
+            assertEq(bytes4(ret), PeridotAccount.LegacyDeprecated.selector, "wrong revert selector");
         }
         assertEq(to.balance, 0, "no value may move");
-        // v2 path (no v2 grant can exist for kind 2, but the record must stay dead here too).
+        // V3 path (no v3 grant can exist for kind 2, but the record must stay dead here too).
         bytes32 payload2 = _execPayload(pid, 0, to, 0.3 ether, "", DEADLINE, POLICY_V1, 1 ether);
         (bytes memory a2, bytes memory c2, bytes32 r2, bytes32 s2) = _sigSession(payload2);
-        try account.executeWithPermission(pid, to, 0.3 ether, "", DEADLINE, 0, POLICY_V1, 1 ether, 0, a2, c2, r2, s2) {
+        try account.executeWithPermission(pid, to, 0.3 ether, "", DEADLINE, 0, POLICY_V1, 1 ether, 0, address(this), a2, c2, r2, s2) {
             fail("expected revert");
         } catch (bytes memory ret) {
             assertEq(bytes4(ret), PeridotAccount.ScopeMismatch.selector, "wrong revert selector");
@@ -552,8 +567,10 @@ contract PeridotPermissionTest is Test {
         assertEq(token.allowance(address(account), to), 0);
     }
 
-    /// @dev The frozen v1 entrypoint keeps serving legacy NONFINANCIAL grants
-    /// (natural sunset): v1-signed exec succeeds, seq advances, v1 fee semantics.
+    /// @dev The V1 12-arg overload is hard-closed (`LegacyDeprecated`) even for
+    /// a valid V1 session signature over a legacy NONFINANCIAL record; the
+    /// pre-upgrade record (generation 0) still executes on the live V3 path
+    /// and its seq advances.
     function test_PermLegacyNonfinancialSunsetsNaturally() public {
         EvilTarget evil = new EvilTarget(address(account));
         bytes32 pid = keccak256("legacy-nonfinancial-grant");
@@ -561,7 +578,14 @@ contract PeridotPermissionTest is Test {
         bytes memory data = abi.encodeCall(EvilTarget.poke, (42));
         bytes32 payload = _execPayloadV1(pid, 0, address(evil), 0, data, DEADLINE, POLICY_V1);
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigSession(payload);
-        account.executeWithPermission(pid, address(evil), 0, data, DEADLINE, 0, POLICY_V1, 0, auth, client, r, s);
+        try account.executeWithPermission(pid, address(evil), 0, data, DEADLINE, 0, POLICY_V1, 0, auth, client, r, s) {
+            fail("expected revert");
+        } catch (bytes memory ret) {
+            assertEq(bytes4(ret), PeridotAccount.LegacyDeprecated.selector, "wrong revert selector");
+        }
+        assertEq(evil.number(), 0, "V1 exec must not run");
+        assertEq(account.getPermission(pid).seq, 0, "V1 exec must not advance seq");
+        _execFull(pid, address(evil), 0, data, 0, POLICY_V1, 0, 0);
         assertEq(evil.number(), 42);
         assertEq(account.getPermission(pid).seq, 1);
     }
@@ -610,11 +634,90 @@ contract PeridotPermissionTest is Test {
         // signature over an unknown version reverts UnknownFeePolicy.
         bytes32 payload = _execPayload(pid, 0, address(evil), 0, data, DEADLINE, 99, 1 ether);
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigOwner(payload);
-        try account.executeWithPermission(pid, address(evil), 0, data, DEADLINE, 0, 99, 1 ether, 0, auth, client, r, s) {
+        try account.executeWithPermission(pid, address(evil), 0, data, DEADLINE, 0, 99, 1 ether, 0, address(this), auth, client, r, s) {
             fail("expected revert");
         } catch (bytes memory ret) {
             assertEq(bytes4(ret), PeridotAccount.UnknownFeePolicy.selector, "wrong revert selector");
         }
+    }
+
+    // ---- WP5: feeRecipient bound into the V3 signed payload ----
+
+    /// @dev Changing `feeRecipient` in calldata invalidates the session
+    /// signature (`InvalidChallenge`); the signed recipient is the only one
+    /// paid, and the permission stays unspent after the rejected attempt.
+    function test_PermFeeRecipientBound() public {
+        EvilTarget evil = new EvilTarget(address(account));
+        bytes32 pid = _grant(address(evil), EvilTarget.poke.selector, 1 ether);
+        vm.deal(address(account), 1 ether);
+        bytes memory data = abi.encodeCall(EvilTarget.poke, (1));
+        address signedRecipient = address(0xBEEF);
+        address attackerRecipient = address(0xCAFE);
+        bytes32 payload =
+            _execPayloadTo(pid, 0, address(evil), 0, data, DEADLINE, POLICY_V1, 0.0015 ether, signedRecipient);
+        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigSession(payload);
+        uint256 attackerBefore = attackerRecipient.balance;
+        try account.executeWithPermission(
+            pid, address(evil), 0, data, DEADLINE, 0, POLICY_V1, 0.0015 ether, 0.001 ether, attackerRecipient,
+            auth, client, r, s
+        ) {
+            fail("expected revert");
+        } catch (bytes memory ret) {
+            assertEq(bytes4(ret), PeridotAccount.InvalidChallenge.selector, "changed feeRecipient must not verify");
+        }
+        assertEq(evil.number(), 0, "stale recipient exec must not run");
+        assertEq(attackerRecipient.balance, attackerBefore, "attacker recipient must not be paid");
+        assertEq(account.getPermission(pid).seq, 0, "rejected exec must not advance seq");
+        // Same signature with the signed recipient succeeds and pays it.
+        uint256 signedBefore = signedRecipient.balance;
+        account.executeWithPermission(
+            pid, address(evil), 0, data, DEADLINE, 0, POLICY_V1, 0.0015 ether, 0.001 ether, signedRecipient, auth,
+            client, r, s
+        );
+        assertEq(evil.number(), 1);
+        assertEq(signedRecipient.balance, signedBefore + 0.001 ether, "signed feeRecipient paid");
+    }
+
+    /// @dev Old V2 permission-execution payloads (no feeRecipient, v2 domain)
+    /// never verify — no downgrade path.
+    function test_PermV2PayloadRejected() public {
+        EvilTarget evil = new EvilTarget(address(account));
+        bytes32 pid = _grant(address(evil), EvilTarget.poke.selector, 1 ether);
+        vm.deal(address(account), 1 ether);
+        bytes memory data = abi.encodeCall(EvilTarget.poke, (1));
+        bytes32 payloadV2 = keccak256(
+            abi.encodePacked(
+                DOMAIN_PERM_V2, uint8(0x12), block.chainid, address(account), pid, uint64(0), address(evil), uint256(0),
+                keccak256(data), DEADLINE, POLICY_V1, uint256(0)
+            )
+        );
+        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigSession(payloadV2);
+        try account.executeWithPermission(
+            pid, address(evil), 0, data, DEADLINE, 0, POLICY_V1, 0, 0, address(this), auth, client, r, s
+        ) {
+            fail("expected revert");
+        } catch (bytes memory ret) {
+            assertEq(bytes4(ret), PeridotAccount.InvalidChallenge.selector, "V2 payload must not verify");
+        }
+        assertEq(evil.number(), 0);
+        assertEq(account.getPermission(pid).seq, 0);
+    }
+
+    /// @dev Zero feeRecipient is rejected (ZeroAuthority).
+    function test_PermZeroFeeRecipientReverts() public {
+        EvilTarget evil = new EvilTarget(address(account));
+        bytes32 pid = _grant(address(evil), EvilTarget.poke.selector, 1 ether);
+        bytes memory data = abi.encodeCall(EvilTarget.poke, (1));
+        bytes32 payload = _execPayloadTo(pid, 0, address(evil), 0, data, DEADLINE, POLICY_V1, 0, address(0));
+        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigSession(payload);
+        try account.executeWithPermission(
+            pid, address(evil), 0, data, DEADLINE, 0, POLICY_V1, 0, 0, address(0), auth, client, r, s
+        ) {
+            fail("expected revert");
+        } catch (bytes memory ret) {
+            assertEq(bytes4(ret), PeridotAccount.ZeroAuthority.selector, "zero feeRecipient must revert");
+        }
+        assertEq(evil.number(), 0);
     }
 
     // ---- v2 fee formula vectors (ANT-544 B3, byte-exact) ----
@@ -799,28 +902,22 @@ contract PeridotPermissionTest is Test {
         );
     }
 
-    /// @dev The frozen v1 entrypoint is gated too (shared `_executePermission`
-    /// core): a legacy generation-0 record executes pre-rotation and dies
-    /// post-rotation.
-    function test_RotateRevokesFrozenV1() public {
+    /// @dev Pre-upgrade record semantics (ANT-868 B3): a fabricated legacy
+    /// generation-0 record (matching a fresh account epoch) executes via the
+    /// live V3 path pre-rotation and dies `SessionStaleGeneration` post-rotation.
+    function test_RotateRevokesLegacyRecord() public {
         EvilTarget evil = new EvilTarget(address(account));
         bytes32 pid = keccak256("legacy-b3-grant");
         _fabricateRecord(pid, 1, address(evil), EvilTarget.poke.selector);
         bytes memory data = abi.encodeCall(EvilTarget.poke, (42));
-        bytes32 payload = _execPayloadV1(pid, 0, address(evil), 0, data, DEADLINE, POLICY_V1);
-        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigSession(payload);
-        account.executeWithPermission(pid, address(evil), 0, data, DEADLINE, 0, POLICY_V1, 0, auth, client, r, s);
+        _execFull(pid, address(evil), 0, data, 0, POLICY_V1, 0, 0);
         assertEq(evil.number(), 42);
 
         _rotate(1, SX, SY);
-        bytes32 payload2 = _execPayloadV1(pid, 1, address(evil), 0, data, DEADLINE, POLICY_V1);
-        (bytes memory a2, bytes memory c2, bytes32 r2, bytes32 s2) = _sigSession(payload2);
-        try account.executeWithPermission(pid, address(evil), 0, data, DEADLINE, 1, POLICY_V1, 0, a2, c2, r2, s2) {
-            fail("expected revert");
-        } catch (bytes memory ret) {
-            assertEq(bytes4(ret), PeridotAccount.SessionStaleGeneration.selector, "wrong revert selector");
-        }
-        assertEq(evil.number(), 42, "stale v1 exec must not touch the target");
+        _execFullReverts(
+            PeridotAccount.SessionStaleGeneration.selector, pid, address(evil), 0, data, 1, POLICY_V1, 0, 0
+        );
+        assertEq(evil.number(), 42, "stale legacy record must not touch the target");
     }
 
     /// @dev Fail-closed in the forward direction too: a record stamped NEWER
@@ -937,26 +1034,17 @@ contract PeridotPermissionTest is Test {
 
     // ---- executor + 7579 paths ----
 
-    /// @dev Frozen v1 executor entrypoint keeps serving legacy NONFINANCIAL
-    /// grants (13-tuple calldata, v1 payload): install module, fabricate the
-    /// pre-removal record, forward through the executor → executes, seq advances.
+    /// @dev Frozen V1 executor entrypoint is hard-closed: `executeFromExecutor`
+    /// reverts `LegacyDeprecated` as the first statement (even with empty
+    /// calldata) through both the direct call and the executor forwarder.
     function test_PermExecutorPathFrozenV1() public {
         PeridotPermissionExecutor executor = new PeridotPermissionExecutor();
         _installModule(2, address(executor));
         assertTrue(account.isModuleInstalled(2, address(executor), ""));
-        EvilTarget evil = new EvilTarget(address(account));
-        bytes32 pid = keccak256("legacy-executor-grant");
-        _fabricateRecord(pid, 1, address(evil), EvilTarget.poke.selector);
-        bytes memory data = abi.encodeCall(EvilTarget.poke, (7));
-        bytes32 payload = _execPayloadV1(pid, 0, address(evil), 0, data, DEADLINE, POLICY_V1);
-        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigSession(payload);
-        bytes memory execCalldata = abi.encode(
-            pid, address(evil), uint256(0), data, DEADLINE, uint64(0), POLICY_V1, uint256(0), address(this), auth,
-            client, r, s
-        );
-        executor.executeViaPermission(payable(address(account)), bytes32(0), execCalldata);
-        assertEq(evil.number(), 7);
-        assertEq(account.getPermission(pid).seq, 1);
+        vm.expectRevert(PeridotAccount.LegacyDeprecated.selector);
+        executor.executeViaPermission(payable(address(account)), bytes32(0), "");
+        vm.expectRevert(PeridotAccount.LegacyDeprecated.selector);
+        account.executeFromExecutor(bytes32(0), "");
     }
 
     function test_PermExecutorPathV2() public {
@@ -976,6 +1064,48 @@ contract PeridotPermissionTest is Test {
         assertEq(account.getPermission(pid).seq, 1);
     }
 
+    /// @dev Executor single path also verifies V3: a V2 payload or a swapped
+    /// feeRecipient in the tuple fails and pays nobody.
+    function test_PermExecutorV2PayloadRejected() public {
+        PeridotPermissionExecutor executor = new PeridotPermissionExecutor();
+        _installModule(2, address(executor));
+        EvilTarget evil = new EvilTarget(address(account));
+        bytes32 pid = _grant(address(evil), EvilTarget.poke.selector, 1 ether);
+        vm.deal(address(account), 1 ether);
+        bytes memory data = abi.encodeCall(EvilTarget.poke, (1));
+        bytes32 payloadV2 = keccak256(
+            abi.encodePacked(
+                DOMAIN_PERM_V2, uint8(0x12), block.chainid, address(account), pid, uint64(0), address(evil), uint256(0),
+                keccak256(data), DEADLINE, POLICY_V1, uint256(0)
+            )
+        );
+        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigSession(payloadV2);
+        bytes memory execCalldata = abi.encode(
+            pid, address(evil), uint256(0), data, DEADLINE, uint64(0), POLICY_V1, uint256(0), uint256(0),
+            address(0xBEEF), auth, client, r, s
+        );
+        try executor.executeViaPermissionV2(payable(address(account)), bytes32(0), execCalldata) {
+            fail("expected revert");
+        } catch (bytes memory ret) {
+            assertEq(bytes4(ret), PeridotAccount.InvalidChallenge.selector, "V2 executor payload must not verify");
+        }
+        assertEq(evil.number(), 0);
+        // V3 payload signed for 0xBEEF with a swapped tuple recipient → InvalidChallenge.
+        bytes32 payloadV3 =
+            _execPayloadTo(pid, 0, address(evil), 0, data, DEADLINE, POLICY_V1, 0, address(0xBEEF));
+        (bytes memory a3, bytes memory c3, bytes32 r3, bytes32 s3) = _sigSession(payloadV3);
+        bytes memory swapped = abi.encode(
+            pid, address(evil), uint256(0), data, DEADLINE, uint64(0), POLICY_V1, uint256(0), uint256(0),
+            address(0xCAFE), a3, c3, r3, s3
+        );
+        try executor.executeViaPermissionV2(payable(address(account)), bytes32(0), swapped) {
+            fail("expected revert");
+        } catch (bytes memory ret) {
+            assertEq(bytes4(ret), PeridotAccount.InvalidChallenge.selector, "swapped executor recipient must not verify");
+        }
+        assertEq(evil.number(), 0);
+    }
+
     function test_PermFeeSettlement() public {
         EvilTarget evil = new EvilTarget(address(account));
         bytes32 pid = _grant(address(evil), EvilTarget.poke.selector, 1 ether);
@@ -989,20 +1119,16 @@ contract PeridotPermissionTest is Test {
         assertEq(account.getPermission(pid).feeSpent, 0.0015 ether);
     }
 
-    function test_7579ExecuteHappyPath() public {
+    /// @dev The legacy ERC-7579 `execute(bytes32,bytes)` overload is hard-closed:
+    /// `LegacyDeprecated` before any validation/decoding (empty calldata),
+    /// even with a valid V1 permission-domain signature.
+    function test_7579ExecuteV1Deprecated() public {
         EvilTarget evil = new EvilTarget(address(account));
-        bytes memory data = abi.encodeCall(EvilTarget.poke, (11));
-        uint64 n = account.nonce();
-        bytes32 payload = keccak256(
-            abi.encodePacked(
-                DOMAIN_PERM_V2, uint8(0x15), block.chainid, address(account), n, address(evil), uint256(0),
-                keccak256(data), DEADLINE, POLICY_V1
-            )
-        );
-        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigOwner(payload);
-        account.execute(bytes32(0), abi.encode(address(evil), uint256(0), data, DEADLINE, POLICY_V1, uint256(0), auth, client, r, s));
-        assertEq(evil.number(), 11);
-        assertEq(account.nonce(), n + 1);
+        vm.expectRevert(PeridotAccount.LegacyDeprecated.selector);
+        account.execute(bytes32(0), "");
+        vm.expectRevert(PeridotAccount.LegacyDeprecated.selector);
+        account.execute(bytes32(0), abi.encode(address(evil), uint256(0), "", DEADLINE, POLICY_V1, uint256(0), "", "", bytes32(0), bytes32(0)));
+        assertEq(evil.number(), 0);
     }
 
     function test_7579ExecuteV4HappyPath() public {
@@ -1051,7 +1177,7 @@ contract PeridotPermissionTest is Test {
         bytes32 payload = _execPayload(pid, 0, address(evil), 0.5 ether, data, DEADLINE, POLICY_V1, 1 ether);
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigSession(payload);
         vm.expectRevert(PeridotAccount.ScopeMismatch.selector);
-        account.executeWithPermission(pid, address(evil), 0.5 ether, data, DEADLINE, 0, POLICY_V1, 1 ether, 0, auth, client, r, s);
+        account.executeWithPermission(pid, address(evil), 0.5 ether, data, DEADLINE, 0, POLICY_V1, 1 ether, 0, address(this), auth, client, r, s);
     }
 
     function test_AdvCannotGrantApproveSelector() public {
@@ -1111,7 +1237,7 @@ contract PeridotPermissionTest is Test {
         bytes32 payload = _execPayload(pid, 0, address(account), 0, evilCall, DEADLINE, POLICY_V1, 0);
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigSession(payload);
         vm.expectRevert(PeridotAccount.InvalidTarget.selector);
-        account.executeWithPermission(pid, address(account), 0, evilCall, DEADLINE, 0, POLICY_V1, 0, 0, auth, client, r, s);
+        account.executeWithPermission(pid, address(account), 0, evilCall, DEADLINE, 0, POLICY_V1, 0, 0, address(this), auth, client, r, s);
         assertEq(account.authorityX(), GX);
     }
 
@@ -1144,7 +1270,7 @@ contract PeridotPermissionTest is Test {
         // Inner call replays the exact same (valid-once) execution while the outer holds the lock.
         evil.setReenter(
             abi.encodeWithSignature(
-                "executeWithPermission(bytes32,address,uint256,bytes,uint64,uint64,uint16,uint256,uint256,bytes,bytes,bytes32,bytes32)",
+                "executeWithPermission(bytes32,address,uint256,bytes,uint64,uint64,uint16,uint256,uint256,address,bytes,bytes,bytes32,bytes32)",
                 pid,
                 address(evil),
                 uint256(0),
@@ -1154,6 +1280,7 @@ contract PeridotPermissionTest is Test {
                 POLICY_V1,
                 uint256(0),
                 uint256(0),
+                address(this),
                 auth,
                 client,
                 r,
@@ -1244,7 +1371,7 @@ contract PeridotPermissionTest is Test {
         bytes32 ep = _execPayload(pid, 0, address(evil), 0, data, dl, POLICY_V1, 0);
         (bytes memory a2, bytes memory c2, bytes32 r2, bytes32 s2) = _sigSession(ep);
         vm.expectRevert(PeridotAccount.PermissionExpired.selector);
-        account.executeWithPermission(pid, address(evil), 0, data, dl, 0, POLICY_V1, 0, 0, a2, c2, r2, s2);
+        account.executeWithPermission(pid, address(evil), 0, data, dl, 0, POLICY_V1, 0, 0, address(this), a2, c2, r2, s2);
     }
 
     function test_AdvLongTtlRejected() public {
@@ -1255,7 +1382,7 @@ contract PeridotPermissionTest is Test {
         bytes32 payload = _execPayload(pid, 0, address(evil), 0, data, longDl, POLICY_V1, 0);
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigSession(payload);
         vm.expectRevert(PeridotAccount.Expired.selector);
-        account.executeWithPermission(pid, address(evil), 0, data, longDl, 0, POLICY_V1, 0, 0, auth, client, r, s);
+        account.executeWithPermission(pid, address(evil), 0, data, longDl, 0, POLICY_V1, 0, 0, address(this), auth, client, r, s);
     }
 
     function test_AdvRevokeIsImmediateAndOwnerOnly() public {
@@ -1285,7 +1412,7 @@ contract PeridotPermissionTest is Test {
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigSession(payload);
         vm.chainId(999);
         vm.expectRevert(PeridotAccount.InvalidChallenge.selector);
-        account.executeWithPermission(pid, address(evil), 0, data, DEADLINE, 0, POLICY_V1, 0, 0, auth, client, r, s);
+        account.executeWithPermission(pid, address(evil), 0, data, DEADLINE, 0, POLICY_V1, 0, 0, address(this), auth, client, r, s);
         vm.chainId(31337);
         _exec(pid, address(evil), 0, data, 0);
     }
@@ -1300,7 +1427,7 @@ contract PeridotPermissionTest is Test {
         bytes32 payload = _execPayload(pid, 0, address(evil), 0, data, DEADLINE, POLICY_V1, 0);
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigOwner(payload);
         vm.expectRevert(PeridotAccount.Unauthorized.selector);
-        account.executeWithPermission(pid, address(evil), 0, data, DEADLINE, 0, POLICY_V1, 0, 0, auth, client, r, s);
+        account.executeWithPermission(pid, address(evil), 0, data, DEADLINE, 0, POLICY_V1, 0, 0, address(this), auth, client, r, s);
     }
 
     function test_AdvSessionSigInvalidOnOwnerPaths() public {
@@ -1579,7 +1706,7 @@ contract PeridotPermissionTest is Test {
         assertTrue(account.supportsModule(2));
         assertFalse(account.supportsModule(3));
         assertFalse(account.supportsModule(4));
-        vm.expectRevert(PeridotAccount.UnsupportedExecutionMode.selector);
+        vm.expectRevert(PeridotAccount.LegacyDeprecated.selector);
         account.execute(bytes32(uint256(1)), "");
         PeridotPermissionExecutor executor = new PeridotPermissionExecutor();
         _installModule(2, address(executor));

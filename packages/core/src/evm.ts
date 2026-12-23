@@ -34,7 +34,9 @@ export const OP_EVM = {
 /** V4 permission domain (canonical). Disjoint from all SMART_ACCOUNT domains. */
 export const DOMAIN_EVM_PERM_V1 = fromAscii("PID|EVM|PERMISSION|v1");
 export const DOMAIN_EVM_PERM_V2 = fromAscii("PID|EVM|PERMISSION|v2");
-/** Canonical permission domain (latest = v2). New grants use v2. */
+/** v3 permission-execution domain (WP5): binds feeRecipient in exec payloads. */
+export const DOMAIN_EVM_PERM_V3 = fromAscii("PID|EVM|PERMISSION|v3");
+/** Canonical permission domain (latest = v2): grant/revoke/module stay v2. */
 export const DOMAIN_EVM_PERM = DOMAIN_EVM_PERM_V2;
 
 /** V4 owner-execution domain (ANT-544 B5, ANT-556): fee-capped authorization. */
@@ -397,9 +399,8 @@ export function buildRevokePayload(args: {
   ]);
 }
 
-/** Session-signed permission-execution payload (v2: binds `maxTotalFee`).
- * `maxTotalFee` defaults to 0n for source-compat (only zero-fee executions
- * pass with a zero bound — the frozen-v1 equivalent).
+/** Session-signed permission-execution payload (v3: binds `maxTotalFee` and
+ * `feeRecipient` under DOMAIN_EVM_PERM_V3; v2 payloads no longer verify).
  */
 export function buildPermExecPayload(args: {
   chainId: bigint | number;
@@ -411,20 +412,26 @@ export function buildPermExecPayload(args: {
   dataHash: Uint8Array;
   deadline: bigint | number;
   feePolicyVersion: number;
-  maxTotalFee?: bigint | number;
+  maxTotalFee: bigint | number;
+  feeRecipient: string;
 }): Uint8Array {
-  return buildEvmPermissionPayload(OP_PERM.permExec, [
-    beUint(args.chainId, 32),
-    addrBytes(args.account),
-    args.permissionId,
-    beUint(args.seq, 8),
-    addrBytes(args.target),
-    beUint(args.value, 32),
-    args.dataHash,
-    beUint(args.deadline, 8),
-    beUint(args.feePolicyVersion, 2),
-    beUint(args.maxTotalFee ?? 0n, 32),
-  ]);
+  return buildEvmPermissionPayload(
+    OP_PERM.permExec,
+    [
+      beUint(args.chainId, 32),
+      addrBytes(args.account),
+      args.permissionId,
+      beUint(args.seq, 8),
+      addrBytes(args.target),
+      beUint(args.value, 32),
+      args.dataHash,
+      beUint(args.deadline, 8),
+      beUint(args.feePolicyVersion, 2),
+      beUint(args.maxTotalFee, 32),
+      addrBytes(args.feeRecipient),
+    ],
+    DOMAIN_EVM_PERM_V3,
+  );
 }
 
 /** Frozen v1 session-execution payload (legacy sunset verification only). */
