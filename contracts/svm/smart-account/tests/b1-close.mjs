@@ -7,7 +7,7 @@
 // premature-finalize rejection → cancel recovery) and post-binding rotation.
 //
 // COVERAGE (each prints PASS/FAIL, non-zero exit on any FAIL):
-//  1. V3 bound claim (pre-funded PDA, tombstone account, 112B/v3/key_hash state)
+//  1. V4 bounded claim (pre-funded PDA, tombstone account, 112B/v3/key_hash state)
 //  2. V4 bound claim (second pid — covers the activate_v4 tombstone path)
 //  3. PoC-A replay: attacker self-claim lands on the attacker's PDA;
 //     victim pre-fund untouched; second attacker lands on a third PDA
@@ -132,22 +132,6 @@ async function expectErr(tx, signers, label) {
 }
 
 // ---- instruction builders (mirror close_request.rs / close_cancel.rs / close_finalize.rs) ----
-function activateIxV3(accountId32, authorityComp, policy, expiry, networkFee, relayerPub, pda, keypair) {
-  const h = sha256(Buffer.concat([DOMAIN_V3, Buffer.from([OP.activate]), accountId32, authorityComp, u16(policy), i64(expiry)]));
-  const s = signPayload(keypair, h);
-  return new Transaction().add(new TransactionInstruction({
-    keys: [
-      { pubkey: relayerPub, isSigner: true, isWritable: true },
-      { pubkey: pda, isSigner: false, isWritable: true },
-      { pubkey: TREASURY_PDA, isSigner: false, isWritable: true },
-      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
-      { pubkey: INSTRUCTIONS, isSigner: false, isWritable: false },
-      { pubkey: tombstonePda(accountId32), isSigner: false, isWritable: false },
-    ],
-    programId: PROGRAM,
-    data: Buffer.concat([Buffer.from([5]), accountId32, authorityComp, u16(policy), i64(expiry), u64(networkFee), u16(s.clientDataJSON.length), s.clientDataJSON]),
-  }), buildSecpIx(s.comp, s.sig, s.messageData));
-}
 function activateIxV4(accountId32, authorityComp, policy, expiry, networkFee, maxTotalFee, relayerPub, pda, keypair) {
   const h = sha256(Buffer.concat([DOMAIN_V4, Buffer.from([14]), accountId32, authorityComp, u16(policy), u64(maxTotalFee), i64(expiry)]));
   const s = signPayload(keypair, h);
@@ -208,7 +192,8 @@ function finalizeIx(pda, accountId32, authComp, destPub) {
   }));
 }
 function withdrawIx(pda, accountId32, destPub, nonce, amount, expiry, networkFee, keypair) {
-  const h = sha256(Buffer.concat([DOMAIN_V3, Buffer.from([1]), accountId32, u64(nonce), u64(amount), destPub.toBuffer(), i64(expiry), u16(POLICY_V1)]));
+  const maxTotalFee = networkFee + protocolFeeOf(networkFee);
+  const h = sha256(Buffer.concat([DOMAIN_V4, Buffer.from([11]), accountId32, u64(nonce), u64(amount), destPub.toBuffer(), i64(expiry), u16(POLICY_V1), u64(maxTotalFee)]));
   const s = signPayload(keypair, h);
   return new Transaction().add(new TransactionInstruction({
     keys: [
@@ -219,7 +204,7 @@ function withdrawIx(pda, accountId32, destPub, nonce, amount, expiry, networkFee
       { pubkey: INSTRUCTIONS, isSigner: false, isWritable: false },
     ],
     programId: PROGRAM,
-    data: Buffer.concat([Buffer.from([1]), u64(nonce), u64(amount), destPub.toBuffer(), i64(expiry), u16(POLICY_V1), u64(networkFee), u16(s.clientDataJSON.length), s.clientDataJSON]),
+    data: Buffer.concat([Buffer.from([11]), u64(nonce), u64(amount), destPub.toBuffer(), i64(expiry), u16(POLICY_V1), u64(networkFee), u64(maxTotalFee), u16(s.clientDataJSON.length), s.clientDataJSON]),
   }), buildSecpIx(s.comp, s.sig, s.messageData));
 }
 function rotateIx(pda, accountId32, nonce, newAuthComp, expiry, keypair) {
@@ -243,6 +228,7 @@ const authV = compressedPub(victim.publicKey);
 const authA = compressedPub(atkA.publicKey);
 const authB = compressedPub(atkB.publicKey);
 const NETWORK_FEE = 100_000n;
+const MAX_TOTAL_FEE = NETWORK_FEE + protocolFeeOf(NETWORK_FEE);
 
 const liveNow = async () => conn.getBlockTime(await conn.getSlot());
 const fund = async (to, lamports) => {
@@ -277,20 +263,20 @@ async function main() {
   }
   await fund(TREASURY_PDA, 1e9).catch(() => {});
 
-  // ---- 1. V3 bound claim (pre-funded PDA) ----
+  // ---- 1. V4 bound claim (pre-funded PDA) ----
   const id1 = pidToSeed32(`b1v3-${TAG}@pid`);
   const pda1 = vaultPda(id1, authV);
   await fund(pda1, 2e9);
-  await expectOk(activateIxV3(id1, authV, POLICY_V1, await liveNow().then((t) => t + 300), NETWORK_FEE, payer.publicKey, pda1, victim),
-    [payer], "V3 bound claim activates pre-funded PDA");
+  await expectOk(activateIxV4(id1, authV, POLICY_V1, await liveNow().then((t) => t + 300), NETWORK_FEE, MAX_TOTAL_FEE, payer.publicKey, pda1, victim),
+    [payer], "V4 bound claim activates pre-funded PDA");
   {
     const st = await conn.getAccountInfo(pda1);
-    assert.equal(st.data.length, 112, "V3 state is 112 bytes");
+    assert.equal(st.data.length, 112, "V3 bound state is 112 bytes");
     assert.equal(st.data[0], 3, "version 3");
     assert.ok(Buffer.from(st.data.subarray(12, 45)).equals(authV), "authority stored");
     assert.ok(Buffer.from(st.data.subarray(48, 80)).equals(id1), "account_id stored");
     assert.ok(Buffer.from(st.data.subarray(80, 112)).equals(keyHash(authV)), "claim-time key hash stored");
-    results.push("PASS V3 bound state layout"); passed++;
+    results.push("PASS V4-driven bound state layout"); passed++;
   }
 
   // ---- 2. V4 bound claim (second pid) ----
@@ -311,7 +297,7 @@ async function main() {
   await fund(pdaV, 1e9);
   const victimBefore = (await conn.getAccountInfo(pdaV)).lamports;
   await fund(pdaA, 1e9);
-  await expectOk(activateIxV3(idV, authA, POLICY_V1, await liveNow().then((t) => t + 300), NETWORK_FEE, payer.publicKey, pdaA, atkA),
+  await expectOk(activateIxV4(idV, authA, POLICY_V1, await liveNow().then((t) => t + 300), NETWORK_FEE, MAX_TOTAL_FEE, payer.publicKey, pdaA, atkA),
     [payer], "attacker self-claim lands on attacker PDA (permissionless, harmless)");
   {
     const v = await conn.getAccountInfo(pdaV);
@@ -324,7 +310,7 @@ async function main() {
   // Second attacker re-claims the same pid: lands on THEIR PDA (no tombstone —
   // the victim never closed; each key owns its own vault).
   await fund(pdaB, 1e9);
-  await expectOk(activateIxV3(idV, authB, POLICY_V1, await liveNow().then((t) => t + 300), NETWORK_FEE, payer.publicKey, pdaB, atkB),
+  await expectOk(activateIxV4(idV, authB, POLICY_V1, await liveNow().then((t) => t + 300), NETWORK_FEE, MAX_TOTAL_FEE, payer.publicKey, pdaB, atkB),
     [payer], "second attacker lands on a third PDA (no shared-vault squat)");
   assert.equal((await conn.getAccountInfo(pdaV)).lamports, victimBefore, "victim pre-fund still untouched");
 
@@ -386,7 +372,7 @@ async function main() {
     const idF = pidToSeed32(`b1fresh-${TAG}@pid`);
     const pdaF = vaultPda(idF, authV);
     await fund(pdaF, 2e9);
-    await expectOk(activateIxV3(idF, authV, POLICY_V1, await liveNow().then((t) => t + 300), NETWORK_FEE, payer.publicKey, pdaF, victim),
+    await expectOk(activateIxV4(idF, authV, POLICY_V1, await liveNow().then((t) => t + 300), NETWORK_FEE, MAX_TOTAL_FEE, payer.publicKey, pdaF, victim),
       [payer], "fresh vault claimed");
     await expectErr(cancelIx(pdaF, idF, authV, 0n, await liveNow().then((t) => t + 300), victim),
       [payer], "ticketless cancel rejected (CloseTicketNotFound)");

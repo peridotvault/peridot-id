@@ -27,8 +27,6 @@ use crate::errors::PeridotError;
 use crate::programdata;
 #[cfg(any(target_os = "solana", target_arch = "bpf"))]
 use crate::treasury::{RevenueConfigMut, CONFIG_LEN};
-#[cfg(any(target_os = "solana", target_arch = "bpf"))]
-use pinocchio_system::create_account_with_minimum_balance_signed;
 use pinocchio::{account::AccountView, error::ProgramError, Address, ProgramResult};
 
 use super::InstructionData;

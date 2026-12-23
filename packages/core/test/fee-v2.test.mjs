@@ -55,7 +55,7 @@ describe("solana fee v2 (ANT-544 B3, ANT-747 pure 50%)", () => {
   it("V4 domain/op-tags are pinned and disjoint from V3", async () => {
     assert.deepEqual([...DOMAIN_V4].join(","), [...Buffer.from("PID|SOLANA|SMART_ACCOUNT|v4", "ascii")].join(","));
     assert.deepEqual(IX_V4, { withdrawSol: 11, withdrawToken: 12, execute: 13, activate: 14 });
-    assert.deepEqual(OP_V4, { withdrawSol: 11, withdrawToken: 12, execute: 13, activate: 14 });
+    assert.deepEqual(OP_V4, { withdrawSol: 11, withdrawToken: 12, execute: 13, activate: 14, executeBatch: 36 });
     const a = await buildAuthorizationPayloadV4(13, [new Uint8Array([1, 2, 3])]);
     const b = await buildAuthorizationPayloadV4(13, [new Uint8Array([1, 2, 4])]);
     assert.notDeepEqual(a, b);
