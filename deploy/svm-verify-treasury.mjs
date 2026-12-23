@@ -2,9 +2,10 @@
 // ANT-869: read-only treasury verification — run BEFORE ANY funding.
 //
 // Asserts the config/treasury PDAs of <program-id> are initialized with
-// exactly the expected operator as admins[0], and that no other writer can
-// exist post-init (first-writer-wins: either PDA program-owned rejects a
-// second InitTreasury with ConfigAlreadyInitialized).
+// exactly the expected operator as admins[0]. InitTreasury is gated on the
+// program's upgrade authority (WP4) and then first-writer-wins: a
+// non-authority signer fails Unauthorized, and either PDA program-owned
+// rejects a second InitTreasury with ConfigAlreadyInitialized.
 //
 // This script is READ-ONLY: it takes no keypair, sends no transactions, and
 // is safe to run against any cluster (including mainnet) at any time. The

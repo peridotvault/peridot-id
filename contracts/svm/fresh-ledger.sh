@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Isolated localnet ledger for one validator-suite run (ANT-870 P6.3).
 #
-# Footgun this fixes: treasury `init_treasury` is first-writer-wins per
+# Footgun this fixes: treasury `init_treasury` is upgrade-authority gated
+# (WP4) and then first-writer-wins per
 # program id (ConfigAlreadyInitialized on re-init). Rerunning two suites
 # against ONE ledger therefore fails the second suite at treasury init — not
 # because the code regressed, but because the ledger still holds the first

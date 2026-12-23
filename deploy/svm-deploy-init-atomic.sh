@@ -5,13 +5,17 @@
 #   `solana program deploy|upgrade` + `init_treasury` (disc 15) into a single
 #   fail-closed run with the SAME operator keypair as initer == initial admin,
 #   then verifies config PDA admins[0] == operator before declaring success.
-#   Closes the deploy->init frontrunner window (first-writer-wins tiebreak).
+#   WP4: on-chain gates init_treasury on the program's upgrade authority, which
+#   the deploy/upgrade above sets to the operator — a non-authority frontrunner
+#   fails Unauthorized before any CPI/state write. First-writer-wins remains
+#   the tiebreak after the authority gate.
 #
 # Blast radius: writes ONLY the program account + config/treasury PDAs on the
 #   target cluster. No API, no backend, no user PDAs, no shared-stack deploys.
-# Rollback path: treasury init is first-writer-wins and IRREVERSIBLE on that
-#   program id. If init is not yours (exit 3/4), redeploy under a FRESH program
-#   keypair and re-run this script. Never reuse a raced program id in prod.
+# Rollback path: treasury init is IRREVERSIBLE on that program id (upgrade
+#   authority gate + first-writer-wins). If init is not yours (exit 3/4),
+#   redeploy under a FRESH program keypair and re-run this script. Never reuse
+#   a raced program id in prod.
 # Verify: script exits 0 only after on-chain config verify; CI runs
 #   `node --check` on the companion .mjs (see .github/workflows/ci.yml).
 # Who is affected: the human operator running the prod deploy; no live stack

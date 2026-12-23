@@ -303,13 +303,17 @@ the `peridot_id` role + database, then runs `prisma migrate deploy`.
 
 ## SVM program deploy + treasury init (atomic, ANT-869)
 
-The revenue vault (`InitTreasury`, disc 15) is **first-writer-wins**: whoever
-lands `init_treasury` first becomes `admins[0]` and owns the fee stream via
-`WithdrawRevenue`. The contract (ANT-801 H3) additionally binds
-`initial_admin == initer signer` — genesis appoints self only, anything else
-fails `Unauthorized` (0x2). The deploy flow below closes the remaining
-deploy→init frontrunner window by running init **back-to-back in the same
-operator execution**, then verifying on-chain before declaring success.
+The revenue vault (`InitTreasury`, disc 15) is gated on the program's
+**upgrade authority** (WP4): the initer must be the current upgrade authority
+recorded in the program's ProgramData (the program checks the program account
+and ProgramData PDA; immutable/finalized programs are rejected). After that
+gate it is **first-writer-wins**: whoever lands `init_treasury` first becomes
+`admins[0]` and owns the fee stream via `WithdrawRevenue`. The contract
+(ANT-801 H3) additionally binds `initial_admin == initer signer` — genesis
+appoints self only, anything else fails `Unauthorized` (0x2). The deploy flow
+below runs init **back-to-back in the same operator execution** (the deploy
+makes the operator the upgrade authority), then verifies on-chain before
+declaring success.
 
 ### Keys
 
@@ -365,8 +369,9 @@ for rotation without redeploys.
 
 ### Rollback
 
-Treasury init is **irreversible** on that program id (first-writer-wins has no
-undo). If init is not yours (script exits 3/4, or verify FAILs): do NOT retry
+Treasury init is **irreversible** on that program id (upgrade-authority gate +
+first-writer-wins have no undo). If init is not yours (script exits 3/4, or
+verify FAILs): do NOT retry
 init — redeploy under a **fresh** program keypair (new program id) and re-run
 the atomic flow. Never reuse a raced program id in production.
 

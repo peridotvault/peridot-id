@@ -32,6 +32,9 @@
 //   node tests/integration.mjs <program-id>   # ~67 cases incl. vault admin/withdraw + V3 hard-close pins (count printed at end)
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
   Connection, Keypair, PublicKey, SystemProgram, Transaction,
   sendAndConfirmTransaction, LAMPORTS_PER_SOL, TransactionInstruction,
@@ -43,7 +46,11 @@ const SECP = new PublicKey("Secp256r1SigVerify1111111111111111111111111");
 const INSTRUCTIONS = new PublicKey("Sysvar1nstructions1111111111111111111111111");
 const DOMAIN_V3 = Buffer.from("PID|SOLANA|SMART_ACCOUNT|v3");
 const DOMAIN_V4 = Buffer.from("PID|SOLANA|SMART_ACCOUNT|v4");
+const DOMAIN_V5 = Buffer.from("PID|SOLANA|SMART_ACCOUNT|v5");
 const DOMAIN_V2 = Buffer.from("PID|SOLANA|SMART_ACCOUNT|v2");
+// Local/devnet default build bakes an all-zero CLUSTER_ID (PID_CLUSTER_ID unset).
+const CLUSTER_ID = Buffer.alloc(32);
+const BPF_LOADER = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
 // Authenticator-data prefix for fixtures. The program never compares these
 // bytes (ANT-197 domain-free); any 32-byte prefix verifies if key/message/
 // challenge/UV pass. Neutral value — never a real RP hash.
@@ -53,6 +60,7 @@ const N = BigInt("0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC63
 const OP = { initialize: 0, withdrawSol: 1, withdrawToken: 2, updateAuthority: 3, close: 4, activate: 5, execute: 6 };
 // V4 fee-capped siblings (ANT-863 B2: the only live fee paths).
 const OP_V4 = { withdrawSol: 11, withdrawToken: 12, execute: 13, activate: 14 };
+const OP_V5 = { updateAuthority: 20, execute: 21 };
 // V3Deprecated custom error (PeridotError::V3Deprecated = 37 = 0x25).
 const V3_DEPRECATED_HEX = "0x25";
 // FeeExceedsMax custom error (PeridotError::FeeExceedsMax = 12 = 0xc).
@@ -79,11 +87,24 @@ const tombstonePda = (accountId32) => PublicKey.findProgramAddressSync(
 // every claim; the `[b"config"]` PDA holds the admin set (init-once below).
 const [TREASURY_PDA] = PublicKey.findProgramAddressSync([Buffer.from("treasury")], PROGRAM);
 const [CONFIG_PDA] = PublicKey.findProgramAddressSync([Buffer.from("config")], PROGRAM);
+// WP4: InitTreasury is gated on the program's upgrade authority, which the
+// local deploy sets to the CLI payer keypair (~/.config/solana/id.json) unless
+// --keypair overrides it. Override with PID_UPGRADE_AUTHORITY_KEYPAIR.
+const [PROGRAM_DATA_PDA] = PublicKey.findProgramAddressSync([PROGRAM.toBuffer()], BPF_LOADER);
+function loadUpgradeAuthority() {
+  const file = process.env.PID_UPGRADE_AUTHORITY_KEYPAIR || path.join(os.homedir(), ".config", "solana", "id.json");
+  try {
+    return Keypair.fromSecretKey(Uint8Array.from(JSON.parse(fs.readFileSync(file, "utf8"))));
+  } catch (e) {
+    throw new Error(`need the program upgrade authority keypair (${file}): ${e.message}`);
+  }
+}
+const upgradeAuthority = loadUpgradeAuthority();
 // Volunteer submitter: a random payer with no special role, proving creation
 // needs no allowlist (ANT-612 AC-S1: activation by >=2 distinct payers).
-// Vault admin (test-only fresh key; production uses a cold/multisig key, never
-// a relayer hot key — spec section 12).
-const adminKp = Keypair.generate();
+// Vault admin: the fee-capped InitTreasury authority (WP4), which is the
+// upgrade authority that deployed the program.
+const adminKp = upgradeAuthority;
 const volunteer = Keypair.generate();
 
 function lowS(sig) {
@@ -172,6 +193,10 @@ const executePayloadV3 = (accountId32, nonce, expiry, policy, callHash) =>
 // disc=13 execute V4: op-tag ‖ account ‖ nonce ‖ expiry ‖ policy ‖ max_total_fee ‖ call_hash.
 const executePayloadV4 = (accountId32, nonce, expiry, policy, maxTotalFee, callHash) =>
   sha256(Buffer.concat([DOMAIN_V4, Buffer.from([OP_V4.execute]), accountId32, u64(nonce), i64(expiry), u16(policy), u64(maxTotalFee), callHash]));
+// disc=21 execute V5 (fee-capped V5 sibling): op ‖ program ‖ cluster ‖ account ‖ nonce ‖
+// expiry ‖ policy ‖ max_total_fee ‖ call_hash.
+const executePayloadV5 = (accountId32, nonce, expiry, policy, maxTotalFee, callHash) =>
+  sha256(Buffer.concat([DOMAIN_V5, Buffer.from([OP_V5.execute]), PROGRAM.toBuffer(), CLUSTER_ID, accountId32, u64(nonce), i64(expiry), u16(policy), u64(maxTotalFee), callHash]));
 // disc=13 layout: nonce|target|count|metas|data_len|data|expiry|policy|network_fee|max_total_fee|len|json.
 // Remaining keys cover each non-PDA meta in order (the PDA maps to account 0).
 function executeIx(pda, relayerPub, nonce, target, metas, data, policy, networkFee, maxTotalFee, expiry, keypair, accountId32, assertionOpts) {
@@ -374,14 +399,19 @@ async function main() {
   console.log(`treasury ${TREASURY_PDA.toBase58()} config ${CONFIG_PDA.toBase58()}`);
 
   // ---- ANT-635 revenue vault (disc 15-18): init + admin mgmt + withdraw ----
-  // InitTreasury (15): [initer signer/writable, config PDA, treasury PDA, system].
-  await conn.confirmTransaction(await conn.requestAirdrop(adminKp.publicKey, 2 * LAMPORTS_PER_SOL), "confirmed");
+  if ((await conn.getBalance(adminKp.publicKey)) < LAMPORTS_PER_SOL) {
+    await conn.confirmTransaction(await conn.requestAirdrop(adminKp.publicKey, 2 * LAMPORTS_PER_SOL), "confirmed");
+  }
+  // InitTreasury (15) accounts: [initer signer/writable, config PDA, treasury PDA,
+  // system, program account (this id), ProgramData PDA] — WP4 authority gate.
   const initTreasuryIx = (initerPub, initialAdmin) => new TransactionInstruction({
     keys: [
       { pubkey: initerPub, isSigner: true, isWritable: true },
       { pubkey: CONFIG_PDA, isSigner: false, isWritable: true },
       { pubkey: TREASURY_PDA, isSigner: false, isWritable: true },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: PROGRAM, isSigner: false, isWritable: false },
+      { pubkey: PROGRAM_DATA_PDA, isSigner: false, isWritable: false },
     ],
     programId: PROGRAM,
     data: Buffer.concat([Buffer.from([15]), initialAdmin]),
@@ -393,8 +423,17 @@ async function main() {
     [rentPayer],
     "delegated treasury appoint rejected (Unauthorized)",
   );
-  // Idempotent across reruns on one ledger (first-writer-wins).
+  // Idempotent across reruns on one ledger (first-writer-wins after the WP4
+  // upgrade-authority gate).
   if (!(await conn.getAccountInfo(CONFIG_PDA))) {
+    // WP4: a non-authority signer (even with H3 self-binding) is rejected
+    // before any CPI/state write (Unauthorized = 0x2).
+    await expectCustom(
+      new Transaction().add(initTreasuryIx(rentPayer.publicKey, rentPayer.publicKey.toBuffer())),
+      [rentPayer],
+      "non-upgrade-authority init rejected (Unauthorized)",
+      "0x2",
+    );
     await expectOk(
       new Transaction().add(initTreasuryIx(adminKp.publicKey, adminKp.publicKey.toBuffer())),
       [adminKp],
@@ -1229,6 +1268,49 @@ await conn.confirmTransaction(await sendAndConfirmTransaction(conn, new Transact
         data: wdData(13, [u64(6), TOKEN_PROG.toBuffer(), Buffer.from([exMetas.length]), metaBytes, u16(otherData.length), otherData, i64(exExpiry), u16(POLICY_V1), u64(100_000n), u64(150_000n)], s.clientDataJSON),
       });
       await expectErr(new Transaction().add(subIx, buildSecpIx(s.comp, s.sig, s.messageData)), [rentPayer], "execute call substitution rejected (InvalidChallenge)");
+    }
+
+    // ---- V5 execute (disc 21): fee-capped layout + signed max_total_fee ----
+    {
+      const v5CallData = exData;
+      const v5Call = execCall(TOKEN_PROG.toBuffer(), exMetas, v5CallData);
+      const v5CallHash = sha256(v5Call);
+      const v5Expiry = exp();
+      const v5MetaBytes = Buffer.concat(exMetas.flatMap(([a, f]) => [a, Buffer.from([f])]));
+      const v5Ix = (nonce, networkFee, maxTotalFee, sig) => new TransactionInstruction({
+        keys: [
+          { pubkey: pda, isSigner: false, isWritable: true },
+          { pubkey: rentPayer.publicKey, isSigner: true, isWritable: true },
+          { pubkey: TREASURY_PDA, isSigner: false, isWritable: true },
+          { pubkey: TOKEN_PROG, isSigner: false, isWritable: false },
+          { pubkey: INSTRUCTIONS, isSigner: false, isWritable: false },
+          { pubkey: smartToken.address, isSigner: false, isWritable: true },
+          { pubkey: destToken.address, isSigner: false, isWritable: true },
+        ],
+        programId: PROGRAM,
+        data: wdData(21, [u64(nonce), TOKEN_PROG.toBuffer(), Buffer.from([exMetas.length]), v5MetaBytes, u16(v5CallData.length), v5CallData, i64(v5Expiry), u16(POLICY_V1), u64(networkFee), u64(maxTotalFee)], sig.clientDataJSON),
+      });
+      // WP1: relayer inflates network_fee above the signed max_total_fee →
+      // FeeExceedsMax (0xc) before nonce burn / CPI.
+      {
+        const cap = 150_000n;
+        const inflatedNet = 1_000_000n;
+        const payload = executePayloadV5(accountId32, 6, v5Expiry, POLICY_V1, cap, v5CallHash);
+        const s = signPayload({ privateKey: k2, publicKey: p2 }, payload);
+        await expectCustom(new Transaction().add(v5Ix(6, inflatedNet, cap, s), buildSecpIx(s.comp, s.sig, s.messageData)), [rentPayer], "V5 execute inflated network_fee rejected (FeeExceedsMax)", FEE_EXCEEDS_MAX_HEX);
+      }
+      // Valid V5 execute at the same nonce 6 with the new encoding.
+      {
+        const net = exEst;
+        const cap = exEst * 2n;
+        const payload = executePayloadV5(accountId32, 6, v5Expiry, POLICY_V1, cap, v5CallHash);
+        const s = signPayload({ privateKey: k2, publicKey: p2 }, payload);
+        const tBefore = (await conn.getAccountInfo(TREASURY_PDA)).lamports;
+        const smartBefore = BigInt((await conn.getTokenAccountBalance(smartToken.address)).value.amount);
+        await expectOk(new Transaction().add(v5Ix(6, net, cap, s), buildSecpIx(s.comp, s.sig, s.messageData)), [rentPayer], "V5 execute valid (fee-capped layout)");
+        assert.equal((await conn.getAccountInfo(TREASURY_PDA)).lamports - tBefore, Number(protocolFeeOf(net)), "V5 execute protocol fee exact");
+        assert.equal(smartBefore - BigInt((await conn.getTokenAccountBalance(smartToken.address)).value.amount), exAmount, "V5 execute moved the signed token amount");
+      }
     }
   }
 

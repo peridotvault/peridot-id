@@ -18,7 +18,7 @@ import {
   getAssociatedTokenAddress,
   TOKEN_PROGRAM_ID,
 } from "@solana/spl-token";
-import { concat, u16le, u64le, i64le, fromAscii, serializeExecuteCall, serializeExecuteBatch, serializeSessionMetas } from "@peridotvault/pid-core";
+import { concat, u16le, u64le, i64le, fromAscii, serializeExecuteCall, serializeExecuteBatch, serializeSessionMetas, deriveProgramDataAddress } from "@peridotvault/pid-core";
 import type { Bytes, ExecuteBatchCall, ExecuteMeta, SessionMeta } from "@peridotvault/pid-core";
 import { IX, IX_BATCH, IX_CLOSE, IX_SESSION, IX_V4, IX_V5, IX_VAULT, TREASURY_SEED, CONFIG_SEED, INSTRUCTIONS_SYSVAR, PID_PROGRAM_ID, SECP256R1_PRECOMPILE, MAX_PROTECTED } from "@peridotvault/pid-core";
 
@@ -852,10 +852,11 @@ export function buildExecuteInstructionV3(
 }
 
 /**
- * V5 cluster-bound `execute` (ANT-868 B4, disc 21): byte-identical layout to
- * V3 `execute` — same keys, same confinement checks. The version lives in the
- * discriminant + the V5 signed payload (op-tag ‖ program ‖ cluster ‖ account
- * ‖ nonce ‖ expiry ‖ policy ‖ callHash, see `buildExecutePayloadV5`).
+ * V5 cluster-bound `execute` (ANT-868 B4, disc 21): fee-capped V5 sibling.
+ * Layout matches V4 `execute` (`max_total_fee` after `network_fee`) — same
+ * keys, same confinement checks. The V5 signed payload binds op-tag ‖ program
+ * ‖ cluster ‖ account ‖ nonce ‖ expiry ‖ policy ‖ max_total_fee ‖ callHash
+ * (see `buildExecutePayloadV5`).
  */
 export function buildExecuteInstructionV5(
   smartAccount: PublicKey,
@@ -867,6 +868,7 @@ export function buildExecuteInstructionV5(
   data: Uint8Array,
   feePolicyVersion: number,
   networkFeeLamports: bigint,
+  maxTotalFeeLamports: bigint,
   expiry: number,
   clientDataJSON: Uint8Array,
   programId: PublicKey = PID_PROGRAM_ID,
@@ -897,7 +899,7 @@ export function buildExecuteInstructionV5(
       })),
     ],
     programId,
-    data: concat([IX_V5.execute], u64le(nonce), call, i64le(expiry), u16le(feePolicyVersion), u64le(networkFeeLamports), u16le(clientDataJSON.length), clientDataJSON) as unknown as Buffer,
+    data: concat([IX_V5.execute], u64le(nonce), call, i64le(expiry), u16le(feePolicyVersion), u64le(networkFeeLamports), u64le(maxTotalFeeLamports), u16le(clientDataJSON.length), clientDataJSON) as unknown as Buffer,
   });
 }
 
@@ -1176,9 +1178,12 @@ export function assertCanonicalTreasury(
 /**
  * Build `InitTreasury(initial_admin)` (disc 15). Accounts (§5a):
  * `[initer signer/writable, config PDA writable, treasury PDA writable,
- * system program]`. No auth payload — ANT-801 (H3): `initialAdmin` MUST
- * equal `initer` (genesis appoints self only; on-chain enforces with
- * `Unauthorized`). The initer funds rent AND becomes `admins[0]` atomically.
+ * system program, program account, ProgramData PDA]`. No auth payload —
+ * ANT-801 (H3): `initialAdmin` MUST equal `initer` (genesis appoints self
+ * only; on-chain enforces with `Unauthorized`). WP4: the initer MUST be the
+ * program's upgrade authority (on-chain verifies the program account +
+ * ProgramData authority). The initer funds rent AND becomes `admins[0]`
+ * atomically.
  */
 export function buildInitTreasuryInstruction(
   initer: PublicKey,
@@ -1190,12 +1195,15 @@ export function buildInitTreasuryInstruction(
   }
   const [config] = deriveRevenueConfigPda(programId);
   const [treasury] = deriveTreasuryPda(programId);
+  const { address: programData } = deriveProgramDataAddress(programId);
   return new TransactionInstruction({
     keys: [
       { pubkey: initer, isSigner: true, isWritable: true },
       { pubkey: config, isSigner: false, isWritable: true },
       { pubkey: treasury, isSigner: false, isWritable: true },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: programId, isSigner: false, isWritable: false },
+      { pubkey: programData, isSigner: false, isWritable: false },
     ],
     programId,
     data: concat([IX_VAULT.initTreasury], initialAdmin.toBytes()) as unknown as Buffer,
@@ -1233,12 +1241,23 @@ export function buildWithdrawRevenueInstruction(
 /**
  * Build `AddAdmin(new_admin)` (disc 17). Accounts (§5a):
  * `[config writable, existing admin signer/writable]`.
+ * WP6 (tooling-side hygiene): `newAdmin` must be an on-curve Ed25519 key —
+ * a PDA/off-curve key can never sign the admin paths (`is_signer` never
+ * passes) and would burn one of the 8 fixed slots. `pinocchio 0.10.2` cannot
+ * curve-check on BPF, so the SDK rejects fail-fast here; on-chain keeps the
+ * zero/duplicate/cap/floor guards.
  */
 export function buildAddAdminInstruction(
   admin: PublicKey,
   newAdmin: PublicKey,
   programId: PublicKey = PID_PROGRAM_ID,
 ): TransactionInstruction {
+  if (newAdmin.toBytes().every((b) => b === 0)) {
+    throw new Error("addAdmin: newAdmin must not be the zero address");
+  }
+  if (!PublicKey.isOnCurve(newAdmin.toBytes())) {
+    throw new Error("addAdmin: newAdmin must be an on-curve Ed25519 key (PDA/off-curve keys can never sign)");
+  }
   const [config] = deriveRevenueConfigPda(programId);
   return new TransactionInstruction({
     keys: [

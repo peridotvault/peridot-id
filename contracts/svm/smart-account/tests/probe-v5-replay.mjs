@@ -21,6 +21,9 @@
 //   PID_PROGRAM_ID=<prog-pubkey> PID_CLUSTER_A=<idA> PID_CLUSTER_B=<idB> node tests/probe-v5-replay.mjs
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { Connection, Keypair, PublicKey, SystemProgram, Transaction, sendAndConfirmTransaction, TransactionInstruction, LAMPORTS_PER_SOL } from "@solana/web3.js";
 
 const PROGRAM = new PublicKey(process.env.PID_PROGRAM_ID ?? "2GYEaGkaPMBuWzrjxVUPzNajyF2oFMUdm2f4HLmPS2Nx");
@@ -49,6 +52,13 @@ const i64 = (v) => { const b = Buffer.alloc(8); b.writeBigInt64LE(BigInt(v)); re
 const u16 = (v) => { const b = Buffer.alloc(2); b.writeUInt16LE(v); return b; };
 const [TREASURY_PDA] = PublicKey.findProgramAddressSync([Buffer.from("treasury")], PROGRAM);
 const [CONFIG_PDA] = PublicKey.findProgramAddressSync([Buffer.from("config")], PROGRAM);
+const BPF_LOADER = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
+const [PROGRAM_DATA_PDA] = PublicKey.findProgramAddressSync([PROGRAM.toBuffer()], BPF_LOADER);
+function loadUpgradeAuthority() {
+  const file = process.env.PID_UPGRADE_AUTHORITY_KEYPAIR || path.join(os.homedir(), ".config", "solana", "id.json");
+  return Keypair.fromSecretKey(Uint8Array.from(JSON.parse(fs.readFileSync(file, "utf8"))));
+}
+const upgradeAuthority = loadUpgradeAuthority();
 
 const kV = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
 const authV = compressedPub(kV.publicKey);
@@ -65,10 +75,12 @@ const [tombstone] = PublicKey.findProgramAddressSync([Buffer.from("peridot_id"),
 async function setup(conn) {
   const payer = Keypair.generate(); const dest = Keypair.generate();
   await conn.confirmTransaction(await conn.requestAirdrop(payer.publicKey, 20e9), "confirmed");
-  const admin = Keypair.generate();
-  await conn.confirmTransaction(await conn.requestAirdrop(admin.publicKey, 2e9), "confirmed");
+  const admin = upgradeAuthority;
+  if ((await conn.getBalance(admin.publicKey)) < 1e9) {
+    await conn.confirmTransaction(await conn.requestAirdrop(admin.publicKey, 2e9), "confirmed");
+  }
   try {
-    await sendAndConfirmTransaction(conn, new Transaction().add(new TransactionInstruction({ keys: [{ pubkey: admin.publicKey, isSigner: true, isWritable: true }, { pubkey: CONFIG_PDA, isSigner: false, isWritable: true }, { pubkey: TREASURY_PDA, isSigner: false, isWritable: true }, { pubkey: SystemProgram.programId, isSigner: false, isWritable: false }], programId: PROGRAM, data: Buffer.concat([Buffer.from([15]), admin.publicKey.toBuffer()]) })), [admin], { commitment: "confirmed", skipPreflight: true });
+    await sendAndConfirmTransaction(conn, new Transaction().add(new TransactionInstruction({ keys: [{ pubkey: admin.publicKey, isSigner: true, isWritable: true }, { pubkey: CONFIG_PDA, isSigner: false, isWritable: true }, { pubkey: TREASURY_PDA, isSigner: false, isWritable: true }, { pubkey: SystemProgram.programId, isSigner: false, isWritable: false }, { pubkey: PROGRAM, isSigner: false, isWritable: false }, { pubkey: PROGRAM_DATA_PDA, isSigner: false, isWritable: false }], programId: PROGRAM, data: Buffer.concat([Buffer.from([15]), admin.publicKey.toBuffer()]) })), [admin], { commitment: "confirmed", skipPreflight: true });
   } catch {}
   await conn.confirmTransaction(await sendAndConfirmTransaction(conn, new Transaction().add(SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: pda, lamports: 2 * LAMPORTS_PER_SOL })), [payer], { commitment: "confirmed" }), "confirmed");
   // ANT-863 B2: setup activates via the fee-capped V4 sibling (V3 activate is
