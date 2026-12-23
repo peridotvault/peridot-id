@@ -209,6 +209,16 @@ const BUCKET_SLUG: Record<Bucket, string> = {
   "Equity ETFs": "equityEtfs",
 };
 
+/** Compact axis labels under the bars; full class names live in Blueprint. */
+const BUCKET_SHORT_LABEL: Record<Bucket, string> = {
+  Crypto: "Crypto",
+  "Crypto ETFs": "Cr.ETF",
+  Stablecoins: "Stable",
+  Gold: "Gold",
+  Stocks: "Stocks",
+  "Equity ETFs": "Eq.ETF",
+};
+
 const ALLOCATION_CHART_CONFIG = {
   current: { label: "Current", color: "var(--color-accent)" },
   target: { label: "Target", color: "var(--color-muted-foreground)" },
@@ -361,9 +371,18 @@ function AllocationBars({
   }));
   const reduceMotion = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   return (
-    <ChartContainer config={ALLOCATION_CHART_CONFIG}>
+    <ChartContainer config={ALLOCATION_CHART_CONFIG} aria-label="Allocation by asset class">
       <BarChart accessibilityLayer data={rows} barGap={-40} barCategoryGap="22%">
-        <XAxis dataKey="bucket" hide />
+        <XAxis
+          dataKey="bucket"
+          interval={0}
+          tickLine={false}
+          axisLine={false}
+          tickMargin={6}
+          height={28}
+          tick={{ fontSize: 12 }}
+          tickFormatter={(value) => BUCKET_SHORT_LABEL[value as Bucket] ?? String(value)}
+        />
         <ChartTooltip content={<ChartTooltipContent />} cursor={false} defaultIndex={1} />
         <Bar
           dataKey="current"
