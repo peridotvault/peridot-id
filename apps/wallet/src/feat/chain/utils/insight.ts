@@ -68,6 +68,28 @@ export function profileOfLevel(level: number): ProfileKey {
   return "aggressive";
 }
 
+/** Product planning preset: balance-weighted mean of the selected assets'
+ *  class risk presets (1–10). Null when nothing is selected. This is not the
+ *  validated portfolio market assessment (research §VII). */
+export function profileScoreFromAssets(
+  entries: readonly { risk: number | null; weight: number }[],
+): number | null {
+  const valid = entries.filter(
+    (e): e is { risk: number; weight: number } =>
+      e.risk !== null && Number.isFinite(e.risk) && Number.isFinite(e.weight) && e.weight >= 0,
+  );
+  if (valid.length === 0) return null;
+  const total = valid.reduce((sum, e) => sum + e.weight, 0);
+  return total > 0
+    ? valid.reduce((sum, e) => sum + e.risk * e.weight, 0) / total
+    : valid.reduce((sum, e) => sum + e.risk, 0) / valid.length;
+}
+
+/** Clamp to 1–10 on the stored half-step grid. */
+export function roundHalfStep(value: number): number {
+  return Math.min(10, Math.max(1, Math.round(value * 2) / 2));
+}
+
 /** Adaptive drift tolerance for a bucket: 25% of the target weight, at least
  *  1pt and at most 10pt. A 5% target therefore flags a 0% holding (5pt off),
  *  while a 60% target tolerates normal rebalance noise up to 10pt. A 0% target

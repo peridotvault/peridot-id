@@ -558,3 +558,14 @@ This is change-driven maintenance, not automatic monitoring of new publications.
 [25] CoinGecko, “Coins List with Market Data,” “Coin Data by ID,” and “Search Queries,” official API documentation. [Market pages](https://docs.coingecko.com/reference/coins-markets), [asset metadata](https://docs.coingecko.com/reference/coins-id), [search](https://docs.coingecko.com/reference/search-data). Reviewed December 15, 2026; category IDs additionally verified via the live public `/coins/categories/list` API and an xStocks market request. This is market-data metadata, not an independent asset taxonomy or rating.
 
 [26] xStocks, “Assets,” public API v2 and developer documentation. [API contract](https://docs.xstocks.fi/apis/openapi/assets), [integrator guide](https://docs.xstocks.fi/developers). Reviewed and public read verified December 15, 2026. Underlying identifiers and deployment metadata are issuer statements, not independently verified reserves.
+
+**Asset-picked risk profile, December 23, 2026:** The wallet's Risk Profile
+score shown on Insight is now derived from the assets the user includes in the
+profile: each held asset maps to its class preset (`ASSET_STANDARDS` risk,
+including cash = 1), and the profile is the balance-weighted mean of the
+selected assets' presets, clamped to 1–10 on the stored half-step grid. This is
+an internal planning-preset summary (product policy), not the validated
+portfolio market assessment of §VII and not Equation (10) instrument
+aggregation; the weighted mean must not be read as a research rating. Unrated
+assets are excluded from the mean. The computed level is stored through the
+existing risk-profile endpoint so MCP reads stay consistent.

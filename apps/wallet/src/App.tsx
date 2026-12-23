@@ -31,6 +31,8 @@ import { useWideLayout } from "./shared/hooks/useWideLayout";
 import type { FiatItem, FiatLedgerItem } from "./shared/data/fiat";
 import { coinSlug, type Coin, type InsightSnapshot } from "./feat/chain/utils/coins";
 import { usePortfolioData } from "./feat/chain/hooks/usePortfolioData";
+import { exploreDetail } from "./shared/data/explore";
+import { exploreCoinFromDetail } from "./feat/explore/utils/coin";
 import { pages } from "./pages/route";
 import {
   agentPaymentPath,
@@ -88,8 +90,10 @@ function snapshotReady(s: InsightSnapshot | null): boolean {
   return s !== null && (s.complete || s.settled === true);
 }
 
-/** Screens whose content comes from the shell's portfolio snapshot. */
-const SNAPSHOT_SCREENS: ReadonlySet<Screen> = new Set(["insight", "asset-classification", "tokens", "send", "swap"]);
+/** Push-flows that need a loaded portfolio before they render (send/swap
+ *  pick tokens from it). Insight and classification open immediately and show
+ *  their own loading skeleton while the background portfolio read settles. */
+const SNAPSHOT_SCREENS: ReadonlySet<Screen> = new Set(["tokens", "send", "swap"]);
 
 /** Tab root a pushed screen belongs to on a cold load or refresh. */
 function baseTabOf(screen: Screen): Screen {
@@ -102,6 +106,10 @@ const TAB_ROOT_LIST: readonly TabKey[] = ["home", "money", "explore", "insight",
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>("login");
+  // False until the first post-auth route is applied from the URL: the shell
+  // stays on the loader so a reload on /money, /insight or an overlay never
+  // paints Home first and opens the real page directly.
+  const [routeSettled, setRouteSettled] = useState(false);
   // Tab roots mount once on first visit and then stay mounted (hidden when
   // inactive), so switching tabs back never replays their loading screens.
   const [visitedTabs, setVisitedTabs] = useState<ReadonlySet<Screen>>(() => new Set());
@@ -174,9 +182,9 @@ export default function App() {
   const gate = useStartupGate();
   const offline = useOffline();
   useEffect(() => {
-    if (!isTabRootScreen(screen)) return;
+    if (!routeSettled || !isTabRootScreen(screen)) return;
     setVisitedTabs((prev) => (prev.has(screen) ? prev : new Set(prev).add(screen)));
-  }, [screen]);
+  }, [routeSettled, screen]);
   useEffect(() => {
     if (!session.authed) setVisitedTabs(new Set());
   }, [session.authed]);
@@ -222,7 +230,11 @@ export default function App() {
   );
   const deepApplied = useRef(false);
   useEffect(() => {
-    if (deepApplied.current || !session.authed) return;
+    if (!session.authed) return;
+    if (deepApplied.current) { setRouteSettled(true); return; }
+    // Post-auth routing (bootstrap/routeAfterAuth) sets the landing screen
+    // asynchronously; stay on the loader instead of flashing Home.
+    if (screen === "login") return;
     if (consentRequestId) {
       const step = consentResumeStep({
         consentRequestId,
@@ -240,13 +252,13 @@ export default function App() {
         setStack([]);
         setScreen("consent");
       }
+      setRouteSettled(true);
       return;
     }
     if (agentRoute) {
-      // Wait for post-auth routing to land on Home (it runs async after authed);
-      // burning the guard earlier would drop the payment link.
       if (screen !== "home") {
         if (screen === agentRoute.screen) deepApplied.current = true;
+        setRouteSettled(true);
         return;
       }
       deepApplied.current = true;
@@ -254,29 +266,37 @@ export default function App() {
       setScreen("home");
       setStack([agentRoute.screen]);
       clearAgentPaymentLink();
+      setRouteSettled(true);
       return;
     }
-    if (!deepLink) return;
-    // Wait for post-auth routing to land on Home (it runs async after authed);
-    // burning the guard on the login screen would drop every deep link.
+    if (!deepLink) {
+      // A shared /token/<slug> link resolves from the shell portfolio below;
+      // keep the loader until that coin opens instead of falling through Home.
+      if (pendingCoinSlug && !deepApplied.current) return;
+      setRouteSettled(true);
+      return;
+    }
     if (screen !== "home") {
       // Already on the landing screen the link asks for (e.g. /setup): done.
       if (deepLink === screen) deepApplied.current = true;
+      setRouteSettled(true);
       return;
     }
     // Screens fed by the portfolio snapshot wait for its first settled read
-    // instead of opening empty or replacing the tab with a loader on a cold device.
+    // on the loader (never on Home).
     if (SNAPSHOT_SCREENS.has(deepLink) && !snapshotReady(portfolio.snapshot)) return;
     deepApplied.current = true;
     if (isTopLevelScreen(deepLink)) {
       setScreen(deepLink);
+      setRouteSettled(true);
       return;
     }
     // Pushed screens live in the overlay stack over their tab root: a cold load
     // or refresh opens that overlay on the tab it belongs to.
     setScreen(baseTabOf(deepLink));
     setStack([deepLink]);
-  }, [agentRoute, consentRequestId, deepLink, portfolio.snapshot, session.authed, screen]);
+    setRouteSettled(true);
+  }, [agentRoute, consentRequestId, deepLink, pendingCoinSlug, portfolio.snapshot, session.authed, screen]);
   useEffect(() => {
     if (!urlOwned || session.bootstrapping) return;
     if (!session.authed) {
@@ -292,7 +312,8 @@ export default function App() {
       }
       return;
     }
-  }, [session.authed, session.bootstrapping, urlOwned]);
+    if (!routeSettled) return;
+  }, [routeSettled, session.authed, session.bootstrapping, urlOwned]);
   useEffect(() => {
     if (!urlOwned) return;
     const onPop = () => {
@@ -310,7 +331,8 @@ export default function App() {
         setPendingCoinSlug(coinRoute.slug);
         setPendingCoinScreen(coinRoute.screen);
         setStack([]);
-        setScreen("home");
+        const stored = window.history.state?.screen;
+        setScreen(isTabRootScreen(stored as Screen) ? (stored as Screen) : "explore");
         return;
       }
       const next = screenOf(window.location.pathname);
@@ -429,7 +451,7 @@ export default function App() {
     if (window.location.pathname === path) return;
     if (ownEntry) window.history.pushState({ screen }, "", path);
     else window.history.replaceState({ screen }, "", path);
-  }, [agentPaymentId, agentRoute, coin, consentRequestId, pendingCoinScreen, pendingCoinSlug, screen, session.authed, session.bootstrapping, stack, urlOwned]);
+  }, [agentPaymentId, agentRoute, coin, consentRequestId, pendingCoinScreen, pendingCoinSlug, routeSettled, screen, session.authed, session.bootstrapping, stack, urlOwned]);
 
   // Persistent shell chrome (top bar + tab bar/sidebar) mounts on tab roots
   // only — pushes render chromeless, as before.
@@ -475,6 +497,42 @@ export default function App() {
     },
     [],
   );
+
+  // Shared /token/<slug> (or /history) links resolve right here from the
+  // shell-owned portfolio — they never depend on Home being mounted first.
+  const attemptedCoinSlug = useRef<string | null>(null);
+  useEffect(() => {
+    if (!pendingCoinSlug) { attemptedCoinSlug.current = null; return; }
+    if (!session.authed) return;
+    const openResolved = (item: Coin) => {
+      const base = routeSettled && isTabRootScreen(screen) ? screen : "explore";
+      deepApplied.current = true;
+      setCoin(item);
+      setPendingCoinSlug(null);
+      setScreen(base);
+      setStack(pendingCoinScreen === "coin-history" ? ["coin-detail", "coin-history"] : ["coin-detail"]);
+      setRouteSettled(true);
+    };
+    const hit = portfolio.coins.find((c) => coinSlug(c.key) === pendingCoinSlug);
+    if (hit) { openResolved(hit); return; }
+    // A held coin must resolve from the wallet's own balances, so wait for the
+    // portfolio read to settle before falling back to explore metadata.
+    if (!portfolio.snapshot.complete && !portfolio.snapshot.settled) return;
+    const slug = pendingCoinSlug;
+    if (attemptedCoinSlug.current === slug) return;
+    attemptedCoinSlug.current = slug;
+    let alive = true;
+    exploreDetail(slug)
+      .then((detail) => { if (alive) openResolved(exploreCoinFromDetail(detail)); })
+      .catch(() => {
+        if (!alive) return;
+        deepApplied.current = true;
+        setPendingCoinSlug(null);
+        setScreen("explore");
+        setRouteSettled(true);
+      });
+    return () => { alive = false; };
+  }, [pendingCoinSlug, pendingCoinScreen, portfolio.coins, portfolio.snapshot.complete, portfolio.snapshot.settled, routeSettled, screen, session.authed]);
 
   const openLedgerDetail = useCallback(
     (item: FiatLedgerItem) => {
@@ -642,6 +700,11 @@ export default function App() {
   if ((session.bootstrapping || (!gate.fontsLoaded && !gate.fontError)) && !gate.gateForced) {
     return <LoadingScreen />;
   }
+  // Logged in but the URL route is still resolving: keep the loader, never
+  // mount Home as a placeholder before the requested screen/overlay appears.
+  if (session.authed && !routeSettled) {
+    return <LoadingScreen />;
+  }
 
   return (
     <AppContext.Provider value={{ peridot }}>
@@ -742,9 +805,6 @@ export default function App() {
                         goPasskeys={openPasskey}
                         goAddProvider={() => push("connected")}
                         onOpenCoin={openCoin}
-                        pendingCoinSlug={pendingCoinSlug}
-                        pendingCoinScreen={pendingCoinScreen}
-                        onCoinOpened={() => setPendingCoinSlug(null)}
                       />
                     )}
                     {tab === "money" && (

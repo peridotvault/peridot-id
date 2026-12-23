@@ -12,6 +12,8 @@ import {
   marketRiskFromSeries,
   marketRiskScore,
   profileOfLevel,
+  profileScoreFromAssets,
+  roundHalfStep,
   projectionPoints,
   projectValue,
   PROFILES,
@@ -68,6 +70,27 @@ describe("profile targets", () => {
     assert.equal(PROFILES.conservative.target["Crypto ETFs"], 0);
     assert.ok(PROFILES.aggressive.target["Crypto ETFs"] > PROFILES.balanced.target["Crypto ETFs"]);
     assert.ok(PROFILES.conservative.target.Stablecoins > PROFILES.aggressive.target.Stablecoins);
+  });
+});
+
+describe("risk profile from selected assets", () => {
+  it("weights each selected asset by its balance", () => {
+    const score = profileScoreFromAssets([
+      { risk: 8, weight: 0.25 },
+      { risk: 4, weight: 0.75 },
+    ]);
+    assert.equal(score, 5);
+    assert.equal(roundHalfStep(5.74), 5.5);
+    assert.equal(roundHalfStep(5.76), 6);
+    assert.equal(roundHalfStep(0), 1);
+    assert.equal(roundHalfStep(12), 10);
+  });
+
+  it("ignores unrated assets and falls back to equal weights without balances", () => {
+    assert.equal(profileScoreFromAssets([{ risk: null, weight: 100 }, { risk: 6, weight: 0 }]), 6);
+    assert.equal(profileScoreFromAssets([{ risk: 4, weight: 0 }, { risk: 8, weight: 0 }]), 6);
+    assert.equal(profileScoreFromAssets([]), null);
+    assert.equal(profileScoreFromAssets([{ risk: null, weight: 10 }]), null);
   });
 });
 
