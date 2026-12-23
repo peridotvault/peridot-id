@@ -147,7 +147,9 @@ impl TryFrom<u8> for Instruction {
 /// The `len u16` prefixes the raw WebAuthn clientDataJSON passed for on-chain
 /// verification.
 /// New vault instructions (ANT-635, additive discriminants 15-18):
-/// - InitTreasury (15): `initial_admin [u8; 32]`
+/// - InitTreasury (15): `initial_admin [u8; 32]` — accounts: initer signer/writable, config PDA,
+///   treasury PDA, system program, program account (this program id), ProgramData PDA
+///   (upgrade-authority gate: initer must be the current upgrade authority)
 /// - WithdrawRevenue (16): `amount u64`
 /// - AddAdmin (17): `new_admin [u8; 32]`
 /// - RemoveAdmin (18): `admin [u8; 32]`
@@ -155,8 +157,8 @@ impl TryFrom<u8> for Instruction {
 /// `floor(network_fee × bps / 10_000)` per the signed fee-policy version.
 /// V5 cluster-bound layouts (ANT-868 B4 — discriminators 20-21, verified
 /// under `DOMAIN_V5` with `program_id ‖ CLUSTER_ID` bound after the op-tag):
-/// - UpdateAuthorityV5 (20): same bytes as V3 UpdateAuthority
-/// - ExecuteV5 (21):          same bytes as V3 Execute
+/// - UpdateAuthorityV5 (20): same bytes as V3 UpdateAuthority (rotation bumps the session epoch)
+/// - ExecuteV5 (21):          fee-capped V5 sibling: same bytes as V4 Execute (includes `max_total_fee` after `network_fee`); payload binds `max_total_fee` after `policy`
 /// ANT-866 B1 close-grace layouts (discriminators 33-35, V3 domain):
 /// - CloseRequest (33):  `nonce u64 | destination [u8; 32] | expiry i64 | len u16 | clientDataJSON`
 /// - CloseCancel (34):   `nonce u64 | expiry i64 | len u16 | clientDataJSON`

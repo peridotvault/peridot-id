@@ -48,7 +48,8 @@ const TOKEN_ACCOUNT_MIN_LEN: usize = 72;
 ///   1. `[WRITE]` source ATA (must be owned by the PDA for `mint`)
 ///   2. `[]` mint
 ///   3. `[WRITE]` destination ATA (must be for `mint`)
-///   4. `[]` token program
+///   4. `[]` token program (must be the classic SPL Token program; Token-2022
+///      and foreign programs are rejected early with `InvalidDestination`)
 ///   5. `[]` instructions sysvar
 ///   6. `[WRITE]` canonical revenue vault (receives the protocol fee; must be the `[b"treasury"]` PDA vault (ANT-635))
 ///   7. `[WRITE, SIGNER]` relayer (pays the network fee; receives the exact reimbursement)
@@ -65,6 +66,7 @@ pub fn process(
     let source_ata = &accounts[1];
     let mint = &accounts[2];
     let destination_ata = &accounts[3];
+    let token_program = &accounts[4];
     let instructions = &accounts[5];
     let treasury = &accounts[6];
     let relayer = &accounts[7];
@@ -85,6 +87,14 @@ pub fn process(
     // `[b"treasury"]` (verified against the runtime program_id), not the
     // build-baked `config::TREASURY` const (removed). Fee math unchanged (D5).
     verify_treasury_pda(treasury, program_id)?;
+
+    // WP7: `pinocchio-token` Transfer hardcodes the classic SPL Token program
+    // twice, so a Token-2022/foreign program would pass the extension gate and
+    // then fail inside the CPI. Reject it explicitly before the matrix/CPI.
+    // Token-2022 withdrawals are not supported by this instruction yet.
+    if !programdata::is_classic_token_program(token_program.address()) {
+        return Err(PeridotError::InvalidDestination.into());
+    }
 
     let nonce = data.read_u64_at(NONCE_OFFSET)?;
     let amount = data.read_u64_at(AMOUNT_OFFSET)?;

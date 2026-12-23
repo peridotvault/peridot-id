@@ -30,6 +30,9 @@
 //   node tests/session.mjs <program-id> <forwarder-id>
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
   Connection, Keypair, PublicKey, SystemProgram, Transaction,
   sendAndConfirmTransaction, LAMPORTS_PER_SOL, TransactionInstruction,
@@ -47,6 +50,10 @@ const DOMAIN_SESSION = Buffer.from("PID|SOLANA|SESSION|v1");
 // still verifies under it (no fee path). V3 fee discs 1/2/5/6 never appear.
 const DOMAIN_V3 = Buffer.from("PID|SOLANA|SMART_ACCOUNT|v3");
 const DOMAIN_V4 = Buffer.from("PID|SOLANA|SMART_ACCOUNT|v4");
+const DOMAIN_V5 = Buffer.from("PID|SOLANA|SMART_ACCOUNT|v5");
+// Local/devnet default build bakes an all-zero CLUSTER_ID (PID_CLUSTER_ID unset).
+const CLUSTER_ID = Buffer.alloc(32);
+const BPF_LOADER = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
 const POLICY_V1 = 1;
 const ACTIVATE_NETWORK_FEE = 100_000;
 const ACTIVATE_MAX_TOTAL_FEE = 150_000; // network + 50% protocol (V4 cap)
@@ -73,6 +80,18 @@ const u32 = (v) => { const b = Buffer.alloc(4); b.writeUInt32LE(v); return b; };
 // permissionless, no allowlist involved.
 const [TREASURY_PDA] = PublicKey.findProgramAddressSync([Buffer.from("treasury")], PROGRAM);
 const [CONFIG_PDA] = PublicKey.findProgramAddressSync([Buffer.from("config")], PROGRAM);
+// WP4: InitTreasury is gated on the program's upgrade authority. Load the
+// deployer/authority keypair (CLI default unless overridden).
+const [PROGRAM_DATA_PDA] = PublicKey.findProgramAddressSync([PROGRAM.toBuffer()], BPF_LOADER);
+function loadUpgradeAuthority() {
+  const file = process.env.PID_UPGRADE_AUTHORITY_KEYPAIR || path.join(os.homedir(), ".config", "solana", "id.json");
+  try {
+    return Keypair.fromSecretKey(Uint8Array.from(JSON.parse(fs.readFileSync(file, "utf8"))));
+  } catch (e) {
+    throw new Error(`need the program upgrade authority keypair (${file}): ${e.message}`);
+  }
+}
+const upgradeAuthority = loadUpgradeAuthority();
 
 function lowS(sig) {
   const r = BigInt("0x" + sig.subarray(0, 32).toString("hex"));
@@ -234,25 +253,30 @@ async function main() {
   const sessionPda3 = sessionPdaOf(accountId32, authorityComp, session3.publicKey);
   console.log(`program ${PROGRAM.toBase58()} vault ${pda.toBase58()}`);
 
-  // ---- revenue vault init (ANT-635, disc 15, first-writer-wins) ----
+  // ---- revenue vault init (ANT-635, disc 15, WP4 upgrade-authority gate + first-writer-wins) ----
   // The PDA vault must exist and be program-owned before `activate` can
   // credit it (`verify_treasury_pda` checks derivation + owner). `payer`
   // is just a funded signer here; production uses the deployer key.
   // Idempotent across reruns on one ledger (covers suite chaining).
   if (!(await conn.getAccountInfo(CONFIG_PDA))) {
+    if ((await conn.getBalance(upgradeAuthority.publicKey)) < LAMPORTS_PER_SOL) {
+      await conn.confirmTransaction(await conn.requestAirdrop(upgradeAuthority.publicKey, 2 * LAMPORTS_PER_SOL), "confirmed");
+    }
     await expectOk(
       new Transaction().add(new TransactionInstruction({
         keys: [
-          { pubkey: payer.publicKey, isSigner: true, isWritable: true },
+          { pubkey: upgradeAuthority.publicKey, isSigner: true, isWritable: true },
           { pubkey: CONFIG_PDA, isSigner: false, isWritable: true },
           { pubkey: TREASURY_PDA, isSigner: false, isWritable: true },
           { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+          { pubkey: PROGRAM, isSigner: false, isWritable: false },
+          { pubkey: PROGRAM_DATA_PDA, isSigner: false, isWritable: false },
         ],
         programId: PROGRAM,
-        data: Buffer.concat([Buffer.from([15]), payer.publicKey.toBuffer()]),
+        data: Buffer.concat([Buffer.from([15]), upgradeAuthority.publicKey.toBuffer()]),
       })),
-      [payer],
-      "vault init treasury (program-bound PDA)",
+      [upgradeAuthority],
+      "vault init treasury (upgrade-authority gated PDA)",
     );
   }
   // ---- vault setup (fund + permissionless activate V4 + SPL position) ----
@@ -786,6 +810,71 @@ async function main() {
     const userBefore = BigInt((await conn.getTokenAccountBalance(userAta.address)).value.amount);
     await expectOk(freshExecTx, [freshKp], "post-rotation session executes (recovery path)");
     assert.equal(BigInt((await conn.getTokenAccountBalance(userAta.address)).value.amount) - userBefore, 50n, "recovery gameplay moved exactly 50");
+
+    // ---- WP2: V5 rotation also revokes sessions (epoch bump) ----
+    {
+      const { privateKey: v5Priv, publicKey: v5Pub } = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+      const v5Owner = { privateKey: v5Priv, publicKey: v5Pub };
+      const v5Comp = compressedPub(v5Pub);
+      const nonce3 = await vaultNonce();
+      const v5Expiry = exp();
+      const v5Payload = sha256(Buffer.concat([
+        DOMAIN_V5, Buffer.from([20]), PROGRAM.toBuffer(), CLUSTER_ID, accountId32,
+        u64(nonce3), v5Comp, i64(v5Expiry),
+      ]));
+      const v5s = signPayload(newOwner, v5Payload);
+      await expectOk(new Transaction().add(new TransactionInstruction({
+        keys: [
+          { pubkey: pda, isSigner: false, isWritable: true },
+          { pubkey: INSTRUCTIONS, isSigner: false, isWritable: false },
+        ],
+        programId: PROGRAM,
+        data: wdData(20, [u64(nonce3), v5Comp, i64(v5Expiry)], v5s.clientDataJSON),
+      }), buildSecpIx(v5s.comp, v5s.sig, v5s.messageData)), [payer], "V5 rotate authority (WP2 epoch bump)");
+      assert.equal((await conn.getAccountInfo(pda)).data[3], 2, "vault epoch bumped to 2 by V5 rotation");
+
+      // The epoch-1 session is now stale (SessionStaleGeneration 0x1d).
+      const seqFresh = (await conn.getAccountInfo(freshPda)).data.readBigUInt64LE(82);
+      const v5StaleData = Buffer.concat([Buffer.from([3]), u64(10)]);
+      const v5StaleTx = execTx(freshPda, freshKp.publicKey, TOKEN_PROGRAM_ID, TOKEN_PROGRAM_ID, seqFresh,
+        v5StaleData, [
+          [freshAta.address.toBuffer(), F(true, false)],
+          [userAta.address.toBuffer(), F(true, false)],
+          [freshPda.toBuffer(), F(false, true)],
+        ], [
+          { pubkey: freshAta.address, isSigner: false, isWritable: true },
+          { pubkey: userAta.address, isSigner: false, isWritable: true },
+        ], []);
+      await expectErrCode(v5StaleTx, [freshKp], "0x1d", "post-V5-rotation epoch-1 session rejected (SessionStaleGeneration)");
+
+      // A fresh session under the V5 authority stamped epoch 2 executes.
+      const v5FreshKp = Keypair.generate();
+      await conn.confirmTransaction(await conn.requestAirdrop(v5FreshKp.publicKey, LAMPORTS_PER_SOL), "confirmed");
+      const v5FreshPda = sessionPdaOf(accountId32, authorityComp, v5FreshKp.publicKey);
+      const v5FreshAta = await getOrCreateAssociatedTokenAccount(conn, payer, mint, v5FreshPda, true);
+      await mintTo(conn, payer, mint, v5FreshAta.address, mintAuthority, 500_000n);
+      const nonce4 = await vaultNonce();
+      const rp2 = registerPayload(accountId32, nonce4, v5FreshKp.publicKey.toBuffer(), TOKEN_PROGRAM_ID.toBuffer(), expiresAt, tokRec.hasAuth, Buffer.from(tokRec.auth), tokRec.slot, exp());
+      const rs2 = signPayload(v5Owner, rp2);
+      await expectOk(new Transaction().add(
+        registerIx(v5FreshPda, v5FreshKp.publicKey, TOKEN_PROGRAM_ID, tokEvidence, expiresAt, tokRec.hasAuth, Buffer.from(tokRec.auth), tokRec.slot, nonce4, exp(), rs2),
+        buildSecpIx(rs2.comp, rs2.sig, rs2.messageData),
+      ), [payer], "fresh session registered under V5 authority");
+      assert.equal((await conn.getAccountInfo(v5FreshPda)).data[205], 2, "fresh session stamped epoch 2");
+      const v5GameData = Buffer.concat([Buffer.from([3]), u64(25)]);
+      const v5ExecTx = execTx(v5FreshPda, v5FreshKp.publicKey, TOKEN_PROGRAM_ID, TOKEN_PROGRAM_ID, 0n,
+        v5GameData, [
+          [v5FreshAta.address.toBuffer(), F(true, false)],
+          [userAta.address.toBuffer(), F(true, false)],
+          [v5FreshPda.toBuffer(), F(false, true)],
+        ], [
+          { pubkey: v5FreshAta.address, isSigner: false, isWritable: true },
+          { pubkey: userAta.address, isSigner: false, isWritable: true },
+        ], []);
+      const userBeforeV5 = BigInt((await conn.getTokenAccountBalance(userAta.address)).value.amount);
+      await expectOk(v5ExecTx, [v5FreshKp], "post-V5-rotation session executes (recovery path)");
+      assert.equal(BigInt((await conn.getTokenAccountBalance(userAta.address)).value.amount) - userBeforeV5, 25n, "V5-recovery gameplay moved exactly 25");
+    }
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

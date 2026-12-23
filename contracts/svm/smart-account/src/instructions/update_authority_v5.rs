@@ -11,10 +11,9 @@
 //! bytes submitted to a second cluster fail with `InvalidChallenge`.
 //!
 //! Rotation still rewrites key bytes only (the PDA never moves) and still
-//! rejects the zero key. NOTE (B3 merge follow-up): when the ANT-863 B3
-//! epoch lands on `paperclip`, this path must saturating-bump the vault
-//! session-generation exactly like `update_authority` — otherwise a V5
-//! rotation would not revoke sessions. Tracked in the ANT-868 child issue.
+//! rejects the zero key. ANT-863 B3: rotation also saturating-bumps the vault
+//! session-generation epoch exactly like `update_authority`, so a V5 rotation
+//! implicitly revokes every live session (`SessionStaleGeneration`).
 
 use crate::{
     auth,
@@ -91,6 +90,9 @@ pub fn process(
     let mut data_ref = smart_account.try_borrow_mut()?;
     let mut state = SmartAccountMut::try_from_bytes(&mut data_ref)?;
     state.set_authority(new_authority);
+    // ANT-863 B3: rotation revokes all live sessions (epoch bump; sessions
+    // stamped older fail `session_execute` with `SessionStaleGeneration`).
+    state.bump_session_generation();
     state.increment_nonce();
     drop(data_ref);
 

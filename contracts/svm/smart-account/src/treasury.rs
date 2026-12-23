@@ -216,17 +216,19 @@ impl<'data> RevenueConfigMut<'data> {
     /// another admin). No new error discriminant (additivity frozen): the
     /// duplicate path already uses `InvalidAccountData`.
     ///
-    /// PDA prohibition (documented, not enforced on-chain): any PDA —
-    /// including the treasury/config PDAs — likewise can never pass
+    /// PDA prohibition (documented, SDK-gated, not enforced on-chain): any
+    /// PDA — including the treasury/config PDAs — likewise can never pass
     /// `is_signer` on these paths (there is no `invoke_signed` signer
     /// escalation here), so operators MUST NOT add PDAs as admins. A full
     /// on-chain off-curve check is deliberately omitted: `solana-address`
     /// 2.1.0 `is_on_curve` is `unimplemented!()` on BPF, and vendoring an
     /// ed25519 decompressor into the program would cost compute units and
     /// audit surface disproportionate to a Low (Gas optimization, Economy
-    /// of Mechanism). Operational review of each `AddAdmin` remains
-    /// required — an on-curve key with a lost private key is equally dead
-    /// and no curve check can catch that.
+    /// of Mechanism). The SDK `buildAddAdminInstruction` rejects off-curve/PDA
+    /// `new_admin` fail-fast (`PublicKey.isOnCurve`) before building the
+    /// instruction; operational review of each `AddAdmin` remains required —
+    /// an on-curve key with a lost private key is equally dead and no curve
+    /// check can catch that.
     pub fn add_admin(&mut self, new_admin: [u8; 32]) -> Result<(), ProgramError> {
         let count = self.admin_count();
         if count >= MAX_ADMINS {

@@ -73,6 +73,26 @@ const PROGRAMDATA_VARIANT: u32 = 3;
 /// Minimum length; bytecode follows.
 const PROGRAMDATA_META_LEN: usize = 45;
 
+/// Loader `UpgradeableLoaderState::Program` variant tag + its ProgramData
+/// address field (`u32` variant ‖ `[u8; 32]` bincode payload).
+const PROGRAM_VARIANT: u32 = 2;
+const PROGRAM_META_LEN: usize = 4 + 32;
+
+/// Parse the upgradeable loader's `Program` state account: variant 2 followed
+/// by the ProgramData address. Pure (host-testable).
+pub fn parse_program(data: &[u8]) -> Result<[u8; 32], ProgramError> {
+    if data.len() < PROGRAM_META_LEN {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    let variant = u32::from_le_bytes(data[0..4].try_into().map_err(|_| ProgramError::InvalidAccountData)?);
+    if variant != PROGRAM_VARIANT {
+        return Err(ProgramError::InvalidAccountData);
+    }
+    let mut address = [0u8; 32];
+    address.copy_from_slice(data.get(4..36).ok_or(ProgramError::InvalidAccountData)?);
+    Ok(address)
+}
+
 /// Parsed ProgramData upgrade record: `(slot, authority, has_authority)`.
 pub fn parse_programdata(data: &[u8]) -> Result<(u64, [u8; 32], bool), ProgramError> {
     if data.len() < PROGRAMDATA_META_LEN {
@@ -93,6 +113,26 @@ pub fn parse_programdata(data: &[u8]) -> Result<(u64, [u8; 32], bool), ProgramEr
         authority.copy_from_slice(data.get(13..45).ok_or(ProgramError::InvalidAccountData)?);
     }
     Ok((slot, authority, has_authority))
+}
+
+/// Upgrade-authority gate over raw ProgramData bytes: requires an authority
+/// (rejects finalized/immutable programs) and that it equals `expected`.
+/// Returns the parsed upgrade slot. Pure (host-testable).
+pub fn check_programdata_authority(
+    data: &[u8],
+    expected: &[u8; 32],
+) -> Result<u64, ProgramError> {
+    let (slot, authority, has_authority) = parse_programdata(data)?;
+    if !has_authority || &authority != expected {
+        return Err(PeridotError::Unauthorized.into());
+    }
+    Ok(slot)
+}
+
+/// True only for the classic SPL Token program id (Token-2022/foreign
+/// programs fail closed in instructions that CPI through classic bindings).
+pub fn is_classic_token_program(address: &pinocchio::Address) -> bool {
+    address.as_array() == &TOKEN_PROGRAM_ID
 }
 
 /// Derive the ProgramData address for a program id: PDA `[program_id]` under
@@ -461,6 +501,50 @@ mod tests {
         let mut data = [0u8; 48];
         data[0..4].copy_from_slice(&1u32.to_le_bytes());
         assert!(parse_programdata(&data).is_err());
+    }
+
+    #[test]
+    fn program_parses_programdata_address() {
+        let mut data = [0u8; 36];
+        data[0..4].copy_from_slice(&2u32.to_le_bytes());
+        data[4..36].copy_from_slice(&[0x5au8; 32]);
+        assert_eq!(parse_program(&data).unwrap(), [0x5au8; 32]);
+        // Wrong variant (ProgramData is 3) and short buffers fail closed.
+        data[0..4].copy_from_slice(&3u32.to_le_bytes());
+        assert!(parse_program(&data).is_err());
+        assert!(parse_program(&data[..35]).is_err());
+    }
+
+    #[test]
+    fn programdata_authority_requires_match_and_presence() {
+        let expected = [0xabu8; 32];
+        let mut data = [0u8; 45];
+        data[0..4].copy_from_slice(&3u32.to_le_bytes());
+        data[4..12].copy_from_slice(&77u64.to_le_bytes());
+        data[12] = 1;
+        data[13..45].copy_from_slice(&expected);
+        assert_eq!(check_programdata_authority(&data, &expected).unwrap(), 77);
+        // Different signer rejected (Unauthorized).
+        assert_eq!(
+            check_programdata_authority(&data, &[0xacu8; 32]),
+            Err(PeridotError::Unauthorized.into())
+        );
+        // Finalized / immutable record (no authority) rejected.
+        data[12] = 0;
+        assert_eq!(
+            check_programdata_authority(&data, &expected),
+            Err(PeridotError::Unauthorized.into())
+        );
+    }
+
+    #[test]
+    fn classic_token_program_gate_rejects_token_2022_and_foreign() {
+        let classic = pinocchio::Address::new_from_array(TOKEN_PROGRAM_ID);
+        let token2022 = pinocchio::Address::new_from_array(TOKEN_2022_PROGRAM_ID);
+        let foreign = pinocchio::Address::new_from_array([0x11u8; 32]);
+        assert!(is_classic_token_program(&classic));
+        assert!(!is_classic_token_program(&token2022));
+        assert!(!is_classic_token_program(&foreign));
     }
 
     // ---- ANT-870 P6.1: extension-matrix probe tests ----

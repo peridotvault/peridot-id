@@ -3,11 +3,12 @@
 //
 // One operator execution, back-to-back with the program deploy, using the SAME
 // operator keypair as initer AND initial admin (ANT-801 H3: on-chain enforces
-// `initial_admin == initer`, Unauthorized otherwise). First-writer-wins is
-// still the tiebreak — anyone winning the deploy->init race self-appoints and
-// owns the fee stream via WithdrawRevenue. This script closes that window by
-// running init in the same operator execution as the deploy, then verifying
-// the config PDA before declaring success.
+// `initial_admin == initer`, Unauthorized otherwise). WP4: on-chain also gates
+// `init_treasury` on the program's upgrade authority — only the current
+// upgrade authority (the deployer/operator on a fresh deploy) can initialize.
+// First-writer-wins remains the tiebreak after that gate. This script runs
+// init in the same operator execution as the deploy, passes the program +
+// ProgramData accounts, then verifies the config PDA before declaring success.
 //
 // Usage:
 //   node deploy/svm-init-treasury-atomic.mjs <program-id> \
@@ -51,6 +52,7 @@ export const CONFIG_VERSION_V1 = 1;
 export const OFF_ADMIN_COUNT = 1;
 export const OFF_ADMINS = 8;
 export const ADMIN_LEN = 32;
+export const BPF_LOADER_UPGRADEABLE_ID = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
 
 export function deriveConfigPda(programId) {
   return PublicKey.findProgramAddressSync([Buffer.from(CONFIG_SEED)], programId);
@@ -60,16 +62,30 @@ export function deriveTreasuryPda(programId) {
   return PublicKey.findProgramAddressSync([Buffer.from(TREASURY_SEED)], programId);
 }
 
-// ANT-801 H3 client-side fail-fast: genesis appoints self only.
+// WP4: loader ProgramData PDA [program_id] under the upgradeable loader.
+export function deriveProgramDataPda(programId) {
+  const [programData] = PublicKey.findProgramAddressSync(
+    [programId.toBuffer()],
+    BPF_LOADER_UPGRADEABLE_ID,
+  );
+  return programData;
+}
+
+// ANT-801 H3 client-side fail-fast: genesis appoints self only. WP4: the
+// program + ProgramData accounts let the program verify the initer is the
+// current upgrade authority before creating the PDAs.
 export function buildSelfInitTreasuryIx(operatorPubkey, programId) {
   const [config] = deriveConfigPda(programId);
   const [treasury] = deriveTreasuryPda(programId);
+  const programData = deriveProgramDataPda(programId);
   return new TransactionInstruction({
     keys: [
       { pubkey: operatorPubkey, isSigner: true, isWritable: true },
       { pubkey: config, isSigner: false, isWritable: true },
       { pubkey: treasury, isSigner: false, isWritable: true },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: programId, isSigner: false, isWritable: false },
+      { pubkey: programData, isSigner: false, isWritable: false },
     ],
     programId,
     data: Buffer.concat([Buffer.from([INIT_TREASURY_DISC]), operatorPubkey.toBytes()]),

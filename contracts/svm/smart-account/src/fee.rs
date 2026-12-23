@@ -90,6 +90,16 @@ pub fn total_fee(network_fee: u64, protocol_fee: u64) -> u64 {
     network_fee.saturating_add(protocol_fee)
 }
 
+/// User-approved fee cap (V4/V5): the attested `network_fee + protocol_fee`
+/// must not exceed the signed `max_total_fee` (`FeeExceedsMax`). Pure so the
+/// cap can be host-tested with an inflated relayer-attested network fee.
+pub fn check_max_total_fee(total: u64, max_total_fee: u64) -> Result<(), ProgramError> {
+    if total > max_total_fee {
+        return Err(PeridotError::FeeExceedsMax.into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,6 +245,30 @@ mod tests {
             let t = total_fee(r, p);
             assert!(t >= r, "total never below the relayer leg");
         }
+    }
+
+    #[test]
+    fn inflated_network_fee_above_max_total_fee_reverts_fee_exceeds_max() {
+        // Relayer inflates the attested network_fee past the passkey-signed
+        // max_total_fee -> FeeExceedsMax (V4/V5 path, every policy version).
+        let max_total_fee = 150_000u64;
+        for version in [FEE_POLICY_V1, FEE_POLICY_V2, FEE_POLICY_V3] {
+            let (relayer_fee, protocol_fee) = split_fee_v4(1_000_000, version).unwrap();
+            assert_eq!(
+                check_max_total_fee(total_fee(relayer_fee, protocol_fee), max_total_fee),
+                Err(PeridotError::FeeExceedsMax.into()),
+                "policy {version} inflated fee must exceed the cap"
+            );
+        }
+        // At the cap passes; one lamport over fails.
+        let (r, p) = split_fee_v4(100_000, FEE_POLICY_V1).unwrap();
+        let total = total_fee(r, p);
+        assert_eq!(total, 150_000);
+        assert!(check_max_total_fee(total, max_total_fee).is_ok());
+        assert_eq!(
+            check_max_total_fee(total, max_total_fee - 1),
+            Err(PeridotError::FeeExceedsMax.into())
+        );
     }
 
     #[test]

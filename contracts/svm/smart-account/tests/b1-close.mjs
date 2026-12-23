@@ -36,6 +36,9 @@
 //   node tests/b1-close.mjs <program-id> [rpc-url]
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { Connection, Keypair, PublicKey, SystemProgram, Transaction, sendAndConfirmTransaction, TransactionInstruction } from "@solana/web3.js";
 
 const PROGRAM = new PublicKey(process.argv[2] || "CiwLJ1hMNjSRdZj2yMVt9BseRTjVd4pjz7Mxr9yXf6NT");
@@ -65,6 +68,16 @@ const ticketPda = (accountId32, authComp) => PublicKey.findProgramAddressSync(
   [Buffer.from("peridot_id"), Buffer.from("close"), accountId32, keyHash(authComp)], PROGRAM)[0];
 const [TREASURY_PDA] = PublicKey.findProgramAddressSync([Buffer.from("treasury")], PROGRAM);
 const [CONFIG_PDA] = PublicKey.findProgramAddressSync([Buffer.from("config")], PROGRAM);
+const BPF_LOADER = new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
+const [PROGRAM_DATA_PDA] = PublicKey.findProgramAddressSync([PROGRAM.toBuffer()], BPF_LOADER);
+function loadUpgradeAuthority() {
+  const file = process.env.PID_UPGRADE_AUTHORITY_KEYPAIR || path.join(os.homedir(), ".config", "solana", "id.json");
+  try {
+    return Keypair.fromSecretKey(Uint8Array.from(JSON.parse(fs.readFileSync(file, "utf8"))));
+  } catch (e) {
+    throw new Error(`need the program upgrade authority keypair (${file}): ${e.message}`);
+  }
+}
 
 function lowS(sig) {
   const r = BigInt("0x" + sig.subarray(0, 32).toString("hex"));
@@ -241,9 +254,12 @@ const fund = async (to, lamports) => {
 async function main() {
   await conn.confirmTransaction(await conn.requestAirdrop(payer.publicKey, 20e9), "confirmed");
   console.log(`program ${PROGRAM.toBase58()} rpc ${RPC} tag ${TAG}`);
-  // Treasury init (idempotent across reruns on one ledger).
-  const adminKp = Keypair.generate();
-  await conn.confirmTransaction(await conn.requestAirdrop(adminKp.publicKey, 2e9), "confirmed");
+  // Treasury init (idempotent across reruns on one ledger; WP4 gated on the
+  // program's upgrade authority).
+  const adminKp = loadUpgradeAuthority();
+  if ((await conn.getBalance(adminKp.publicKey)) < 1e9) {
+    await conn.confirmTransaction(await conn.requestAirdrop(adminKp.publicKey, 2e9), "confirmed");
+  }
   if (!(await conn.getAccountInfo(CONFIG_PDA))) {
     await sendAndConfirmTransaction(conn, new Transaction().add(new TransactionInstruction({
       keys: [
@@ -251,6 +267,8 @@ async function main() {
         { pubkey: CONFIG_PDA, isSigner: false, isWritable: true },
         { pubkey: TREASURY_PDA, isSigner: false, isWritable: true },
         { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+        { pubkey: PROGRAM, isSigner: false, isWritable: false },
+        { pubkey: PROGRAM_DATA_PDA, isSigner: false, isWritable: false },
       ],
       programId: PROGRAM,
       data: Buffer.concat([Buffer.from([15]), adminKp.publicKey.toBuffer()]),

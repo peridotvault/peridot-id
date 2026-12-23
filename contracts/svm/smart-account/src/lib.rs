@@ -860,6 +860,7 @@ mod ant863_b2_deprecation_tests {
 /// hard-closed by B2 and rejects regardless of TTL).
 #[cfg(test)]
 mod ant868_v5_pins {
+    use super::assert_effect_before_interaction;
     use crate::auth;
     use crate::instructions::Instruction;
 
@@ -916,12 +917,111 @@ mod ant868_v5_pins {
     }
 
     #[test]
+    fn v5_execute_binds_max_total_fee_before_nonce_burn() {
+        // WP1: V5 execute is fee-capped like V4 — max_total_fee is signed and
+        // enforced (FeeExceedsMax) before the nonce burn / CPI.
+        let src = include_str!("instructions/execute_v5.rs");
+        assert!(
+            src.contains("max_total_fee.to_le_bytes()"),
+            "execute_v5.rs: payload must bind max_total_fee"
+        );
+        assert!(
+            src.contains("check_max_total_fee(total, max_total_fee)?"),
+            "execute_v5.rs: must enforce the signed max_total_fee cap"
+        );
+        assert_effect_before_interaction(
+            "execute_v5.rs",
+            src,
+            "check_max_total_fee(total, max_total_fee)?",
+            "state.increment_nonce()",
+        );
+    }
+
+    #[test]
+    fn v5_rotation_bumps_session_generation_before_nonce() {
+        // WP2: V5 rotation revokes sessions exactly like V3 rotation.
+        let src = include_str!("instructions/update_authority_v5.rs");
+        assert!(
+            !src.contains("NOTE (B3 merge follow-up)"),
+            "update_authority_v5.rs: stale follow-up NOTE must be removed"
+        );
+        assert_effect_before_interaction(
+            "update_authority_v5.rs",
+            src,
+            "state.set_authority(new_authority)",
+            "state.bump_session_generation()",
+        );
+        assert_effect_before_interaction(
+            "update_authority_v5.rs",
+            src,
+            "state.bump_session_generation()",
+            "state.increment_nonce()",
+        );
+    }
+
+    #[test]
     fn v5_cluster_id_default_is_zero_local() {
         // Local/dev builds bake zeros (warning at build time); named clusters
         // must set PID_CLUSTER_ID (build-time hard error). The pin documents
         // the default — a probe across same-default validators still verifies,
         // which is why the replay probe builds with distinct ids.
         assert_eq!(crate::CLUSTER_ID, [0u8; 32]);
+    }
+}
+
+/// WP4 (upgrade-authority gate on InitTreasury): source-order pin showing the
+/// authority validation precedes any create_account CPI / state write.
+#[cfg(test)]
+mod wp4_init_treasury_authority_tests {
+    use super::assert_effect_before_interaction;
+
+    #[test]
+    fn init_treasury_verifies_upgrade_authority_before_create_cpi() {
+        let src = include_str!("instructions/init_treasury.rs");
+        assert!(
+            src.contains("verify_upgrade_authority(program_id, program_account, programdata, initer.address())?"),
+            "init_treasury.rs: must verify the upgrade authority"
+        );
+        assert_effect_before_interaction(
+            "init_treasury.rs",
+            src,
+            "verify_upgrade_authority(program_id, program_account, programdata, initer.address())?",
+            "        pinocchio_system::create_account_with_minimum_balance_signed(",
+        );
+    }
+
+    #[test]
+    fn init_treasury_authority_gate_rejects_immutable_and_mismatch() {
+        let src = include_str!("instructions/init_treasury.rs");
+        for needle in [
+            "programdata::classify_loader(&programdata::owner_bytes(program_account))",
+            "programdata::parse_program(&borrowed)?",
+            "programdata::check_programdata_authority(&borrowed, initer_address.as_array())?",
+        ] {
+            assert!(src.contains(needle), "init_treasury.rs: missing `{needle}`");
+        }
+    }
+}
+
+/// WP7 (withdraw_token_v4 token-program check): classic SPL Token only; the
+/// gate runs before the extension matrix / Token CPI.
+#[cfg(test)]
+mod wp7_token_program_gate_tests {
+    use super::assert_effect_before_interaction;
+
+    #[test]
+    fn withdraw_token_v4_rejects_non_classic_token_program_early() {
+        let src = include_str!("instructions/withdraw_token_v4.rs");
+        assert!(
+            src.contains("is_classic_token_program(token_program.address())"),
+            "withdraw_token_v4.rs: must check account 4 is the classic token program"
+        );
+        assert_effect_before_interaction(
+            "withdraw_token_v4.rs",
+            src,
+            "is_classic_token_program(token_program.address())",
+            "check_token_account_supported(&borrowed)?",
+        );
     }
 }
 

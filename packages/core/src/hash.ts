@@ -681,9 +681,10 @@ export async function buildActivatePayloadV4(
 }
 
 // ---------------------------------------------------------------------------
-// V5 payloads (ANT-868 B4 proving slice): same tail layouts as V3, with the
-// runtime `programId` (32 bytes) + baked `clusterId` (32 bytes, the cluster's
-// genesis hash) bound right after the op-tag. Layouts MUST match
+// V5 payloads (ANT-868 B4 proving slice): tails mirror each V3/V4 sibling
+// (update_authority = V3 tail; execute = V4 fee-capped tail with max_total_fee),
+// with the runtime `programId` (32 bytes) + baked `clusterId` (32 bytes, the
+// cluster's genesis hash) bound right after the op-tag. Layouts MUST match
 // `contracts/svm/smart-account/src/instructions/{update_authority_v5,execute_v5}.rs`
 // byte-for-byte: the SDK serializes once and the program verifies the same bytes.
 // ---------------------------------------------------------------------------
@@ -715,7 +716,8 @@ export async function buildUpdateAuthorityPayloadV5(
   ]);
 }
 
-/** V5 EXECUTE payload: op-tag ‖ program ‖ cluster ‖ account ‖ nonce ‖ expiry ‖ policy ‖ callHash. */
+/** V5 EXECUTE payload: op-tag ‖ program ‖ cluster ‖ account ‖ nonce ‖ expiry ‖ policy ‖ max_total_fee ‖ callHash.
+ * Mirrors V4 `buildExecutePayloadV4` (fee cap bound after policy) + V5 program/cluster binding. */
 export async function buildExecutePayloadV5(
   programId32: Uint8Array,
   clusterId32: Uint8Array,
@@ -723,11 +725,13 @@ export async function buildExecutePayloadV5(
   nonce: bigint,
   expiry: number,
   feePolicyVersion: number,
+  maxTotalFee: bigint,
   callHash32: Uint8Array,
 ): Promise<Uint8Array> {
   if (callHash32.length !== 32) throw new Error("callHash32 must be 32 bytes");
+  if (maxTotalFee < 0n) throw new Error("maxTotalFee must be non-negative");
   return buildAuthorizationPayloadV5(OP_V5.execute, programId32, clusterId32, [
-    accountId32, u64le(nonce), i64le(expiry), u16le(feePolicyVersion), callHash32,
+    accountId32, u64le(nonce), i64le(expiry), u16le(feePolicyVersion), u64le(maxTotalFee), callHash32,
   ]);
 }
 

@@ -156,8 +156,9 @@ pub fn payload_hash_v4(parts: &[&[u8]]) -> [u8; 32] {
 /// The first part MUST be the one-byte V5 operation tag (`OP_*_V5`, equal to
 /// the V5 instruction discriminator), followed by the runtime `program_id`
 /// (32 bytes) and the baked `CLUSTER_ID` (32 bytes) — the B4 cluster binding.
-/// All remaining parts mirror the V3 counterpart's layout, so SDK builders
-/// share every serializer with V3 and only prefix the two bound parts.
+/// Remaining parts mirror each V5 counterpart's sibling: `update_authority_v5`
+/// follows the V3 layout, while `execute_v5` follows the V4 fee-capped layout
+/// (binding `max_total_fee` after `policy_version`).
 pub fn payload_hash_v5(parts: &[&[u8]]) -> [u8; 32] {
     hash_with_domain(DOMAIN_V5, parts)
 }

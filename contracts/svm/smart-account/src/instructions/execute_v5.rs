@@ -1,22 +1,24 @@
-//! Generic CPI execution, V5 authorization (ANT-868 B4).
+//! Generic CPI execution, V5 authorization (ANT-868 B4 + fee cap).
 //!
-//! V5 sibling of `execute` (which stays frozen): identical instruction layout,
-//! call-hash confinement, PDA-signer and fee flow, but the passkey signs the
-//! V5 domain-separated payload
+//! V5 sibling of `execute_v4` (which stays frozen): identical call-hash
+//! confinement, PDA-signer proof and fee-capped layout, but the passkey signs
+//! the V5 domain-separated payload
 //! (op-tag ‖ program_id ‖ cluster_id ‖ account_id ‖ nonce ‖ expiry ‖ policy ‖
-//! call_hash). The program recomputes `program_id` from its own entrypoint
-//! argument (spoof-proof) and `cluster_id` from the build-baked
+//! max_total_fee ‖ call_hash). The program recomputes `program_id` from its own
+//! entrypoint argument (spoof-proof) and `cluster_id` from the build-baked
 //! [`crate::CLUSTER_ID`] (`PID_CLUSTER_ID`, the cluster's genesis hash), so
 //! the assertion verifies on exactly one (program, cluster) pair — the same
 //! bytes submitted to a second cluster fail with `InvalidChallenge`.
 //!
 //! Relayer-substitution resistance, effects-before-interactions (nonce burn
-//! before the CPI) and fee settlement are unchanged from `execute`.
+//! before the CPI), the signed `max_total_fee` cap (`FeeExceedsMax`) and fee
+//! settlement mirror `execute_v4`; the fee formula follows the signed policy
+//! version (`split_fee_v4`).
 
 use crate::{
     auth,
     errors::PeridotError,
-    fee::{policy_protocol_bps, split_attested_fee, total_fee},
+    fee::{check_max_total_fee, split_fee_v4, total_fee},
     state::{verify_nonce, verify_pda, SmartAccount, SmartAccountMut},
     treasury::verify_treasury_pda,
     CLUSTER_ID,
@@ -26,9 +28,9 @@ use pinocchio::{account::AccountView, error::ProgramError, Address, ProgramResul
 
 use super::InstructionData;
 
-/// Instruction data layout (identical to V3 `execute`):
+/// Instruction data layout (identical to V4 `execute_v4` — fee-capped):
 /// `nonce u64 | target_program [u8; 32] | meta_count u8 | metas meta_count×(addr[32] ‖ flags u8)
-///  | data_len u16 | data | expiry i64 | policy u16 | network_fee u64 | client_json_len u16 | clientDataJSON`.
+///  | data_len u16 | data | expiry i64 | policy u16 | network_fee u64 | max_total_fee u64 | client_json_len u16 | clientDataJSON`.
 ///
 /// Meta flags: bit 0 = writable, bit 1 = signer. This exact byte encoding is
 /// also the `call_hash` input (target_program through end of data), so the SDK
@@ -148,6 +150,8 @@ pub fn process(
     cursor += 2;
     let network_fee = data.read_u64_at(cursor)?;
     cursor += 8;
+    let max_total_fee = data.read_u64_at(cursor)?;
+    cursor += 8;
     let client_json_len = u16::from_le_bytes(data.read_array::<2>(cursor)?) as usize;
     let client_json = data.read_bytes(cursor + 2, client_json_len)?;
 
@@ -160,6 +164,8 @@ pub fn process(
     };
     let bump = verify_pda(smart_account, program_id, account_id, key_hash)?;
 
+    // Version gate before signature verification (safe pre-verify, mirrors V4).
+    let (relayer_fee, protocol_fee) = split_fee_v4(network_fee, policy_version)?;
     let call_hash = auth::sha256(call_bytes);
     let payload = auth::payload_hash_v5(&[
         &[auth::OP_EXECUTE_V5],
@@ -169,14 +175,16 @@ pub fn process(
         &nonce.to_le_bytes(),
         &expiry.to_le_bytes(),
         &policy_version.to_le_bytes(),
+        &max_total_fee.to_le_bytes(),
         &call_hash,
     ]);
     auth::check_expiry(expiry)?;
     auth::verify_secp256r1_v2(instructions, &authority, client_json, &payload)?;
 
-    let bps = policy_protocol_bps(policy_version)?;
-    let (relayer_fee, protocol_fee) = split_attested_fee(network_fee, bps);
     let total = total_fee(relayer_fee, protocol_fee);
+    // User-approved bound (ANT-544 B5): revert before the CPI when the
+    // attested total exceeds what the passkey authorized.
+    check_max_total_fee(total, max_total_fee)?;
     if smart_account.lamports() < total || total < network_fee {
         return Err(PeridotError::InsufficientFunds.into());
     }
@@ -273,10 +281,12 @@ mod tests {
             &7u64.to_le_bytes(),
             &1_700_000_000i64.to_le_bytes(),
             &1u16.to_le_bytes(),
+            &150_000u64.to_le_bytes(),
             &call_hash,
         ]);
         assert_eq!(auth::OP_EXECUTE_V5, 21);
-        // Reference computation: sha256(DOMAIN_V5 ‖ parts).
+        // Reference computation: sha256(DOMAIN_V5 ‖ parts), max_total_fee
+        // bound after policy_version (mirrors V4, unlike V3).
         let mut buf = alloc::vec::Vec::new();
         buf.extend_from_slice(auth::DOMAIN_V5);
         buf.extend_from_slice(&[auth::OP_EXECUTE_V5]);
@@ -286,6 +296,7 @@ mod tests {
         buf.extend_from_slice(&7u64.to_le_bytes());
         buf.extend_from_slice(&1_700_000_000i64.to_le_bytes());
         buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&150_000u64.to_le_bytes());
         buf.extend_from_slice(&call_hash);
         assert_eq!(payload, auth::sha256(&buf));
         // The same tail under the V3 domain must differ.

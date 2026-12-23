@@ -55,10 +55,14 @@ only `PID_TREASURY` and the program-id inputs.
 
 ### Suite isolation: one fresh ledger per suite (ANT-870 P6.3)
 
-Treasury `init_treasury` is first-writer-wins per program id: once a ledger
-holds an initialized `[b"config"]` PDA, any later `init_treasury` on that
-ledger fails `ConfigAlreadyInitialized` — including a second suite rerun that
-changed nothing. Symptom of the footgun: suite A greens, suite B fails at
+Treasury `init_treasury` is gated on the program's **upgrade authority**
+(WP4: initer must equal the upgrade authority recorded in the program's
+ProgramData) and then first-writer-wins per program id: once a ledger holds an
+initialized `[b"config"]` PDA, any later `init_treasury` on that ledger fails
+`ConfigAlreadyInitialized` — including a second suite rerun that changed
+nothing. Test suites therefore need the deploy upgrade-authority keypair
+(`PID_UPGRADE_AUTHORITY_KEYPAIR` or `~/.config/solana/id.json`, i.e. the
+`solana program deploy` payer). Symptom of the footgun: suite A greens, suite B fails at
 treasury init on the same ledger, and the failure looks like a code
 regression. It is not — the ledger is dirty.
 
@@ -186,9 +190,11 @@ everywhere (the id is part of the PDA derivation). Procedure, not values:
 1. Reuse the canonical program keypair. Never generate a fresh one per env.
 2. Fund a deployer, then run the ATOMIC deploy+init flow below — never a bare
    `solana program deploy`. Init must land in the same operator execution as
-   the deploy (same operator keypair as initer == initial admin, ANT-801 H3),
-   or a frontrunner wins the deploy->init race and self-appoints (first-writer
-   wins, and owns the fee stream via WithdrawRevenue).
+   the deploy (same operator keypair as initer == initial admin, ANT-801 H3).
+   WP4 additionally gates `init_treasury` on the program's upgrade authority
+   (the operator that deployed/upgraded the program), so a non-authority
+   frontrunner fails `Unauthorized` before any CPI/state write; after that
+   first-writer-wins owns the fee stream via WithdrawRevenue.
 3. Transfer the upgrade authority to a **stakeholder-held hardware/multisig key**
    before launch (see `contracts/WHITEPAPER.md` §12 for the audit gate).
 4. Set `SOLANA_NETWORK=mainnet-beta` + 2+ production RPCs in deploy env.
@@ -215,12 +221,15 @@ What the script enforces (fail-closed, exit non-zero = do NOT cut over):
 
 - Same operator keypair signs the deploy AND the `init_treasury` (disc 15)
   with `initial_admin == initer` (on-chain H3 binding; no delegated appoint).
+  The deploy/upgrade makes that operator the program's upgrade authority, and
+  `init_treasury` verifies the program account + ProgramData authority
+  (accounts 4 and 5, WP4) match the initer.
 - Post-send verify reads the `[b"config"]` PDA: len 264, version 1,
   `admins[0] == operator`, program-owned config + treasury.
 - Pre-check makes retries safe: already-initialized-with-operator exits 0;
   initialized-with-stranger exits 3 (RACE LOST — redeploy under a FRESH
-  program keypair, never reuse a raced id: init is first-writer-wins and
-  irreversible on that program id).
+  program keypair, never reuse a raced id: init is first-writer-wins
+  (after the WP4 upgrade-authority gate) and irreversible on that program id).
 
 One keypair everywhere = one blast radius: the multisig is the single guard.
 Funds on old-program PDAs stay there — nothing migrates them.
