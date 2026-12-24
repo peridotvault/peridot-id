@@ -76,6 +76,11 @@ const BUCKET_BY_STANDARD: Record<StandardKey, Bucket | null> = {
   cash: null,
 };
 
+/** Asset class → allocation bucket, reused by Blueprint targets. */
+export function bucketOfStandard(key: StandardKey | null): Bucket | null {
+  return key ? BUCKET_BY_STANDARD[key] : null;
+}
+
 const CLASS_PREFERENCE: Record<ProfileKey, Partial<Record<StandardKey, number>>> = {
   conservative: { stable: 0, gold: 1, etf: 2, equityLarge: 3, equityMid: 4, equitySmall: 5 },
   balanced: { cryptoLarge: 0, cryptoEtf: 1, stable: 2, gold: 3, etf: 4, equityLarge: 5, equityMid: 6, equitySmall: 7 },
@@ -188,10 +193,12 @@ export function buildRebalancePlan(input: {
   cashUsd?: number;
   level: number;
   catalog: readonly RebalanceCatalogAsset[];
+  /** Explicit bucket shares (fractions) from a manual Blueprint; overrides the profile preset. */
+  targetShares?: Partial<Record<Bucket, number>>;
 }): RebalancePlan {
   const { coins, totalUsd, cashUsd = 0, level, catalog } = input;
   const profile = profileOfLevel(level);
-  const target = PROFILES[profile].target;
+  const preset = PROFILES[profile].target;
   const warnings: string[] = [];
   if (!(totalUsd > 0)) return { moves: [], estimatedMoveUsd: 0, driftPts: 0, profiles: profile, warnings };
 
@@ -207,17 +214,20 @@ export function buildRebalancePlan(input: {
     BUCKETS.map((bucket) => [bucket, bucketValues[bucket] / totalUsd]),
   ) as Record<Bucket, number>;
   const targetShares = Object.fromEntries(
-    BUCKETS.map((bucket) => [bucket, target[bucket] / 100]),
+    BUCKETS.map((bucket) => [bucket, input.targetShares?.[bucket] ?? preset[bucket] / 100]),
+  ) as Record<Bucket, number>;
+  const targetPct = Object.fromEntries(
+    BUCKETS.map((bucket) => [bucket, targetShares[bucket] * 100]),
   ) as Record<Bucket, number>;
   const driftPts = Math.round(
     BUCKETS.reduce((sum, bucket) => sum + Math.abs(shares[bucket] - targetShares[bucket]), 0) * 50,
   );
 
   const overBuckets = BUCKETS.filter(
-    (bucket) => (shares[bucket] - targetShares[bucket]) * 100 > driftTolerancePts(target[bucket]),
+    (bucket) => (shares[bucket] - targetShares[bucket]) * 100 > driftTolerancePts(targetPct[bucket]),
   ).sort((a, b) => (shares[b] - targetShares[b]) - (shares[a] - targetShares[a]));
   const underBuckets = BUCKETS.filter(
-    (bucket) => (targetShares[bucket] - shares[bucket]) * 100 > driftTolerancePts(target[bucket]),
+    (bucket) => (targetShares[bucket] - shares[bucket]) * 100 > driftTolerancePts(targetPct[bucket]),
   )
     .map((bucket) => ({
       bucket,

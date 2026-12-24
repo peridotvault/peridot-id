@@ -559,13 +559,13 @@ This is change-driven maintenance, not automatic monitoring of new publications.
 
 [26] xStocks, “Assets,” public API v2 and developer documentation. [API contract](https://docs.xstocks.fi/apis/openapi/assets), [integrator guide](https://docs.xstocks.fi/developers). Reviewed and public read verified December 15, 2026. Underlying identifiers and deployment metadata are issuer statements, not independently verified reserves.
 
-**Asset-picked risk profile, December 23, 2026:** The wallet's Risk Profile
-score shown on Insight is now derived from the assets the user includes in the
-profile: each held asset maps to its class preset (`ASSET_STANDARDS` risk,
-including cash = 1), and the profile is the balance-weighted mean of the
-selected assets' presets, clamped to 1–10 on the stored half-step grid. This is
-an internal planning-preset summary (product policy), not the validated
-portfolio market assessment of §VII and not Equation (10) instrument
-aggregation; the weighted mean must not be read as a research rating. Unrated
-assets are excluded from the mean. The computed level is stored through the
-existing risk-profile endpoint so MCP reads stay consistent.
+**Blueprint target mix, December 23, 2026:** Insight's plan is exposed as a
+Blueprint watchlist of target tokens and percentages. Automatic mode follows
+the user-set risk-profile level (1–10 half-steps) and its class target presets.
+In optional Manual mode the user picks tokens and target percentages; those
+percentages drive the allocation target hatch and the rebalance bucket shares
+(normalized to 100%), and the displayed risk profile is the percentage-weighted
+mean of the picked tokens' class presets, clamped to 1–10 on the half-step grid.
+Average of ordinal presets is an internal planning product policy, not the
+validated portfolio market assessment of §VII and not Equation (10) instrument
+aggregation; unrated tokens are excluded from the mean.

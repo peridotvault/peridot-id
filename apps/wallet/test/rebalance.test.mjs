@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { buildRebalancePlan, bucketCandidates } from "../src/feat/chain/utils/rebalance.ts";
+import { bucketCandidates, bucketOfStandard, buildRebalancePlan } from "../src/feat/chain/utils/rebalance.ts";
 
 const coin = (symbol, raw, decimals, priceUsd, marketCapUsd) => ({
   key: `solana:${symbol}`, symbol, name: symbol, amount: "1", raw, decimals, priceUsd,
@@ -24,6 +24,26 @@ describe("rebalance plan", () => {
     assert.ok(plan.moves[0].sellAmount > 0);
     assert.ok(plan.moves.some((m) => m.toBucket === "Stablecoins" && m.buy.symbol === "USDC"));
     assert.equal(plan.estimatedMoveUsd, 750);
+  });
+
+  it("maps asset classes to allocation buckets for the Blueprint", () => {
+    assert.equal(bucketOfStandard("cryptoLarge"), "Crypto");
+    assert.equal(bucketOfStandard("stable"), "Stablecoins");
+    assert.equal(bucketOfStandard("equityMid"), "Stocks");
+    assert.equal(bucketOfStandard("leveraged"), null);
+    assert.equal(bucketOfStandard(null), null);
+  });
+
+  it("honours explicit Blueprint bucket shares over the profile preset", () => {
+    const coins = [coin("SOL", "1000000000", 9, 1000, 9e10)]; // $1000 crypto
+    const plan = buildRebalancePlan({
+      coins, totalUsd: 1000, level: 6, catalog,
+      targetShares: { Crypto: 0.5, Stablecoins: 0.5 },
+    });
+    assert.equal(plan.moves.length, 1);
+    assert.equal(plan.moves[0].fromBucket, "Crypto");
+    assert.equal(plan.moves[0].toBucket, "Stablecoins");
+    assert.ok(Math.abs(plan.moves[0].notionalUsd - 500) < 0.01);
   });
 
   it("can split a bucket across multiple held tokens and multiple destinations", () => {
