@@ -231,6 +231,10 @@ export default function App() {
   const deepApplied = useRef(false);
   useEffect(() => {
     if (!session.authed) return;
+    // Auth screens own the URL (popup login/SSO/embed): there is no route to
+    // resolve, and Login stays on screen — settle immediately or the shell
+    // loader (`authed && !routeSettled`) would cover it forever.
+    if (!urlOwned) { setRouteSettled(true); return; }
     if (deepApplied.current) { setRouteSettled(true); return; }
     // Post-auth routing (bootstrap/routeAfterAuth) sets the landing screen
     // asynchronously; stay on the loader instead of flashing Home.
@@ -296,7 +300,7 @@ export default function App() {
     setScreen(baseTabOf(deepLink));
     setStack([deepLink]);
     setRouteSettled(true);
-  }, [agentRoute, consentRequestId, deepLink, pendingCoinSlug, portfolio.snapshot, session.authed, screen]);
+  }, [agentRoute, consentRequestId, deepLink, pendingCoinSlug, portfolio.snapshot, session.authed, screen, urlOwned]);
   useEffect(() => {
     if (!urlOwned || session.bootstrapping) return;
     if (!session.authed) {
