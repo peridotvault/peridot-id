@@ -369,7 +369,7 @@ async function main() {
   await expectCustomError(finalizeIx(pda, gConfig, ticket), [payer],
     "finalize with stale guardian_revision rejected (RecoveryStale)", ERR.RecoveryStale);
   // Old guardian is dead; new guardian can overwrite with the current revision.
-  await expectCustomError(initiateIx(pda, gConfig, ticket, guardian1.publicKey, authNew),
+  await expectCustomError(initiateIx(pda, gConfig, ticket, guardian1.publicKey, authOther),
     [payer, guardian1], "old guardian cannot re-initiate (Unauthorized)", 2);
   await expectOk(initiateIx(pda, gConfig, ticket, guardian2.publicKey, authNew),
     [payer, guardian2], "new guardian initiates (rev 2)");
