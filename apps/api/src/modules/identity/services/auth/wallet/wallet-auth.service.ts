@@ -137,7 +137,7 @@ export class WalletAuthService {
         pid: ctx.pid ?? null,
         origin: ctx.origin ?? null,
         redirectTo: target?.redirectTo ?? null,
-        clientId: target?.clientId ?? null,
+        clientId: target?.clientId ?? target?.unboundClientId ?? null,
         codeChallenge: input.codeChallenge ?? null,
         message,
         expiresAt,

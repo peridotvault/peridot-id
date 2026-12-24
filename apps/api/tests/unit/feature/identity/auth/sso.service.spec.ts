@@ -6,11 +6,12 @@ import { mockSecurity } from "../../../../fixtures/factories";
 function setup(apps?: {
   findActive: (clientId: string) => Promise<Record<string, unknown> | null>;
   clientSecretValid?: (app: never, secret: string) => boolean;
-}) {
+}, extraConfig: Record<string, unknown> = {}) {
   const config = {
     get: jest.fn((key: string, def?: unknown) => {
       const values: Record<string, unknown> = {
         CLIENT_REDIRECT_ALLOWLIST: "https://live2dev.com, https://peridot.id",
+        ...extraConfig,
       };
       return values[key] ?? def;
     }),
@@ -401,6 +402,42 @@ describe("SsoService", () => {
     await expect(service.resolveReturnTo("https://evil.com/steal", "pidapp_abc")).resolves.toBeNull();
     await expect(service.resolveReturnTo("https://mygame.dev.evil.com/", "pidapp_abc")).resolves.toBeNull();
     await expect(service.resolveReturnTo("https://mygame.dev/callback", "pidapp_nope")).resolves.toBeNull();
+  });
+
+  it("resolveReturnTo validates a testnet app origin against the testnet registry", async () => {
+    const fetchMock = jest.fn(async () => new Response(JSON.stringify({ name: "Live2Dev Testnet", isVerified: true }), { status: 200 }));
+    const original = global.fetch;
+    global.fetch = fetchMock as unknown as typeof fetch;
+    try {
+      const { service } = setup({ findActive: async () => null }, { API_URL: "https://api.peridot.id" });
+      await expect(service.resolveReturnTo("https://test.pro.live2dev.com", "pidapp_ts")).resolves.toEqual({
+        redirectTo: "https://test.pro.live2dev.com",
+        unboundClientId: "pidapp_ts",
+        isVerified: true,
+      });
+      expect(fetchMock).toHaveBeenCalledWith(
+        "https://testnet-api.peridot.id/v1/auth/app-info?clientId=pidapp_ts&origin=https%3A%2F%2Ftest.pro.live2dev.com",
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      );
+
+      // Unknown client / origin not allowed for that app → 404 → rejected.
+      fetchMock.mockResolvedValueOnce(new Response("{}", { status: 404 }));
+      await expect(service.resolveReturnTo("https://evil.example", "pidapp_ts")).resolves.toBeNull();
+
+      // Unverified testnet app stays unverified (consent needed).
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ isVerified: false }), { status: 200 }));
+      await expect(service.resolveReturnTo("https://app.example.com", "pidapp_ts")).resolves.toMatchObject({ isVerified: false });
+
+      // Loopback dev still works if the testnet stack is unreachable.
+      fetchMock.mockRejectedValueOnce(new Error("ECONNREFUSED"));
+      await expect(service.resolveReturnTo("http://localhost:3000", "pidapp_ts")).resolves.toEqual({
+        redirectTo: "http://localhost:3000",
+        unboundClientId: "pidapp_ts",
+        isVerified: true,
+      });
+    } finally {
+      global.fetch = original;
+    }
   });
 
   it("resolveReturnTo falls back to the global allowlist without a clientId", async () => {

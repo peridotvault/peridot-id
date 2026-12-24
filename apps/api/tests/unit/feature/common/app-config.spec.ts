@@ -16,6 +16,7 @@ import {
   parseTtlMs,
   resolveServiceUrls,
   serviceOrigins,
+  testnetApiBase,
   ttlSeconds,
   webauthnRpId,
 } from "../../../../src/shared/app-config";
@@ -34,6 +35,9 @@ describe("service-URL set (ANT-193: one set, everything derived)", () => {
 
   it("resolves local-dev defaults with no env", () => {
     const urls = resolveServiceUrls(get({}));
+    expect(testnetApiBase(get({ API_URL: "https://api.peridot.id" }))).toBe("https://testnet-api.peridot.id");
+    expect(testnetApiBase(get({ API_URL: "https://testnet-api.peridot.id" }))).toBeNull();
+    expect(testnetApiBase(get({}))).toBeNull();
     expect(urls).toEqual({
       apiUrl: "http://localhost:3300",
       walletUrl: "http://localhost:3302",

@@ -123,7 +123,7 @@ export class AuthController {
       // at callback time, not here.
       // state round-trips through Google: carries returnTo (+ clientId when present).
       // Handles are never chosen here — new credentials land on the PID picker.
-      url += `?returnTo=${encodeURIComponent(encodeState(resolved.redirectTo, resolved.clientId, dto.codeChallenge))}`;
+      url += `?returnTo=${encodeURIComponent(encodeState(resolved.redirectTo, resolved.clientId ?? resolved.unboundClientId, dto.codeChallenge))}`;
     }
     return { url };
   }
@@ -281,7 +281,7 @@ export class AuthController {
     const ticketId = await this.claimService.mintCredential(
       { provider: "email", providerUserId: email, email },
       undefined,
-      ...(resolved ? [{ redirectTo: resolved.redirectTo, clientId: resolved.clientId }] : []),
+      ...(resolved ? [{ redirectTo: resolved.redirectTo, clientId: resolved.clientId ?? resolved.unboundClientId }] : []),
     );
     setClaimCookie(res, this.config, ticketId);
     return { ok: true, pendingClaim: true };
@@ -496,7 +496,7 @@ export class AuthController {
     if (isPendingGoogleClaim(req.user)) {
       try {
         const ticketId = await this.claimService.mint(req.user.claimProfile, {
-          ...(resolved ? { redirectTo: resolved.redirectTo, clientId: resolved.clientId } : {}),
+          ...(resolved ? { redirectTo: resolved.redirectTo, clientId: resolved.clientId ?? resolved.unboundClientId } : {}),
         });
         setClaimCookie(res, this.config, ticketId);
       } catch (err) {

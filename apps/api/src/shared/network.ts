@@ -90,6 +90,26 @@ export function stripTestnetHost(apiUrl: string): string | null {
 }
 
 /**
+ * Testnet API origin as seen from the mainnet stack — the inverse of
+ * `stripTestnetHost` (`https://api.peridot.id` → `https://testnet-api.peridot.id`).
+ * Null on the testnet stack (already prefixed) and on local dev (not https):
+ * there is no peer to ask. Used to validate a testnet app's origin against the
+ * testnet registry, which owns those apps.
+ */
+export function withTestnetHost(apiUrl: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(apiUrl);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:") return null;
+  if (TESTNET_HOST_PREFIXES.some((p) => url.hostname.startsWith(p))) return null;
+  url.hostname = `testnet-${url.hostname}`;
+  return url.origin;
+}
+
+/**
  * Boot guard: `PID_NETWORK` decides whether this deployment holds identity, so
  * it must match the deployment's own API host in production. A flipped flag
  * would either serve identity routes from a DB that has none (testnet DB,
