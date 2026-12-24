@@ -103,6 +103,12 @@ pub fn process(
     if game_program.address() != &allowed_program {
         return Err(PeridotError::InvalidDestination.into());
     }
+    // Fail closed on non-executable accounts before classifying the loader:
+    // an unallocated system-owned address must never pass as an immutable
+    // native program. (The session_execute path also re-checks executable.)
+    if !game_program.executable() {
+        return Err(PeridotError::InvalidDestination.into());
+    }
 
     // Fresh session PDA only; derivation binds (account, session key).
     // (Length is checked at entry: only an unallocated account reaches here.)
@@ -200,14 +206,19 @@ pub fn process(
             pinocchio::cpi::Seed::from(bump_seed.as_slice()),
         ];
         let signer = pinocchio::cpi::Signer::from(&seeds[..]);
-        pinocchio_system::instructions::CreateAccount::with_minimum_balance(
-            payer,
+        // Absorb a pre-funded system-owned stub at the deterministic session
+        // PDA (same minimum-balance helper as activation/close paths) instead
+        // of raw CreateAccount, which rejects an account already holding
+        // lamports. Otherwise a 1-lamport grief blocks registration for that
+        // session key permanently.
+        pinocchio_system::create_account_with_minimum_balance_signed(
             session,
-            SESSION_STATE_LEN as u64,
+            SESSION_STATE_LEN,
             program_id,
+            payer,
             None,
-        )?
-        .invoke_signed(&[signer])?;
+            &[signer],
+        )?;
     }
     {
         let mut data_ref = session.try_borrow_mut()?;

@@ -57,6 +57,7 @@ contract PeridotBatchTest is Test {
 
     uint256 constant P256_N = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551;
 
+    bytes constant DOMAIN_V3 = "PID|EVM|SMART_ACCOUNT|v3";
     bytes constant DOMAIN_V4 = "PID|EVM|SMART_ACCOUNT|v4";
     bytes constant DOMAIN_PERM_V2 = "PID|EVM|PERMISSION|v2";
     bytes constant DOMAIN_PERM_V3 = "PID|EVM|PERMISSION|v3";
@@ -214,11 +215,11 @@ contract PeridotBatchTest is Test {
     }
 
     /// @dev Rotate the owner authority with an explicit owner privkey (Batch
-    /// verifies rotation under DOMAIN_V4).
+    /// verifies rotation under DOMAIN_V3, matching core/adapter builders).
     function _rotate(uint256 ownerPriv, bytes32 newX, bytes32 newY) internal {
         uint64 n = account.nonce();
         bytes32 payload = keccak256(
-            abi.encodePacked(DOMAIN_V4, uint8(0x03), block.chainid, address(account), n, newX, newY, DEADLINE)
+            abi.encodePacked(DOMAIN_V3, uint8(0x03), block.chainid, address(account), n, newX, newY, DEADLINE)
         );
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigAs(ownerPriv, payload);
         account.updateAuthority(newX, newY, DEADLINE, auth, client, r, s);
@@ -629,6 +630,30 @@ contract PeridotBatchTest is Test {
     }
 
     // ---- WP3: session-generation epoch ----
+
+    /// @dev ERC-1271 shares the V3 owner challenge with PeridotAccount/core
+    /// builders; a V4-domain challenge must not verify on Batch.
+    function test_Batch1271UsesV3Challenge() public {
+        bytes32 hash = keccak256("batch-1271-parity");
+        bytes32 expected = keccak256(
+            abi.encodePacked(DOMAIN_V3, uint8(0x16), block.chainid, address(account), hash)
+        );
+        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigOwner(expected);
+        assertEq(
+            account.isValidSignature(hash, abi.encode(auth, client, r, s)),
+            bytes4(0x1626ba7e),
+            "V3 challenge must verify"
+        );
+        bytes32 wrong = keccak256(
+            abi.encodePacked(DOMAIN_V4, uint8(0x16), block.chainid, address(account), hash)
+        );
+        (auth, client, r, s) = _sigOwner(wrong);
+        assertEq(
+            account.isValidSignature(hash, abi.encode(auth, client, r, s)),
+            bytes4(0xffffffff),
+            "V4 1271 challenge must fail on Batch"
+        );
+    }
 
     /// @dev Pre-rotation permission works on both live paths (direct single +
     /// batch executor); rotation revokes it with `SessionStaleGeneration`

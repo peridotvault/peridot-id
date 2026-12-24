@@ -71,10 +71,13 @@ contract PeridotAccountBatch {
     bytes public constant DOMAIN_PERM_V2 = "PID|EVM|PERMISSION|v2";
     bytes public constant DOMAIN_PERM = "PID|EVM|PERMISSION|v2";
     /// @dev v3 permission-execution domain (WP5): binds the settled
-    /// `feeRecipient` into the session-signed payload. Grant/revoke/module/
-    /// 1271 stay v2; v2 permission-execution payloads never verify (no
-    /// downgrade path).
+    /// `feeRecipient` into the session-signed payload. Grant/revoke/module
+    /// stay v2; v2 permission-execution payloads never verify (no downgrade path).
     bytes public constant DOMAIN_PERM_V3 = "PID|EVM|PERMISSION|v3";
+
+    /// @dev Owner non-fee domain: rotation and ERC-1271 use the same V3
+    /// challenge layout as the core/adapter builders and legacy PeridotAccount.
+    bytes public constant DOMAIN_V3 = "PID|EVM|SMART_ACCOUNT|v3";
 
     /// @dev V4 owner-execution domain (ANT-544 B5, ANT-556): fee-capped owner
     /// authorization family. Disjoint from the PERM domain, so V4 signatures
@@ -453,7 +456,8 @@ contract PeridotAccountBatch {
     }
 
     /// @notice Rotate the passkey authority. Requires a signature from the current key.
-    /// V4-only: authorized under DOMAIN_V4 (V3-signed rotations do not verify here).
+    /// Authorized under DOMAIN_V3 (same owner payload as the core/adapter
+    /// builders and the legacy implementation); rotation bumps the session epoch.
     function updateAuthority(
         bytes32 newX,
         bytes32 newY,
@@ -468,7 +472,7 @@ contract PeridotAccountBatch {
         if (block.timestamp > deadline) revert Expired();
         if (deadline - block.timestamp > MAX_TTL) revert Expired();
         bytes32 expected = keccak256(
-            abi.encodePacked(DOMAIN_V4, OP_ROTATE, block.chainid, address(this), nonce, newX, newY, deadline)
+            abi.encodePacked(DOMAIN_V3, OP_ROTATE, block.chainid, address(this), nonce, newX, newY, deadline)
         );
         _verify(expected, authenticatorData, clientDataJSON, r, s);
         authorityX = newX;
@@ -1326,7 +1330,7 @@ contract PeridotAccountBatch {
         (bytes memory authenticatorData, bytes memory clientDataJSON, bytes32 r, bytes32 s) =
             abi.decode(signature, (bytes, bytes, bytes32, bytes32));
         bytes32 expected =
-            keccak256(abi.encodePacked(DOMAIN_V4, OP_1271, block.chainid, address(this), hash));
+            keccak256(abi.encodePacked(DOMAIN_V3, OP_1271, block.chainid, address(this), hash));
         if (authenticatorData.length < 37) return MAGIC_1271_INVALID;
         // No RP-ID comparison (ANT-197 domain-free); UV flag still enforced.
         if (uint8(authenticatorData[32]) & 0x04 == 0) return MAGIC_1271_INVALID;

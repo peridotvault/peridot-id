@@ -689,7 +689,8 @@ export class EvmAdapter {
   build7579ExecuteDataV4(args: { mode: Bytes; exec: Exec7579TupleV4 }): string {
     const sel = "0x" + toHex(selector("executeV4(bytes32,bytes)"));
     mustBytes(args.mode, 32, "mode");
-    return sel + abiEncodeCall([{ t: "bytes32", value: args.mode }, { t: "tuple", fields: exec7579FieldsV4(args.exec) }]);
+    const inner = abiEncodeCall(exec7579FieldsV4(args.exec));
+    return sel + abiEncodeCall([{ t: "bytes32", value: args.mode }, { t: "bytes", value: fromHex(inner) }]);
   }
 
   /** ERC-7579 batch mode (mirrors `PeridotAccount.MODE_BATCH`): CallType 0x01
@@ -867,7 +868,8 @@ export class EvmAdapter {
   buildExecuteFromExecutorDataV2(args: { mode: Bytes; exec: PermExecTupleV2 }): string {
     const sel = "0x" + toHex(selector("executeFromExecutorV2(bytes32,bytes)"));
     mustBytes(args.mode, 32, "mode");
-    return sel + abiEncodeCall([{ t: "bytes32", value: args.mode }, { t: "tuple", fields: permExecFieldsV2(args.exec) }]);
+    const inner = abiEncodeCall(permExecFieldsV2(args.exec));
+    return sel + abiEncodeCall([{ t: "bytes32", value: args.mode }, { t: "bytes", value: fromHex(inner) }]);
   }
 
   /** ERC-7579 `installModule` / `uninstallModule` calldata (owner assertion appended). */

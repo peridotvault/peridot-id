@@ -1,15 +1,15 @@
 # Smart-account audit remediation plan — 2026-12-22
 
-Status: implemented on `feat/contract` (2026-12-23) — WP1–WP7 landed in the SVM and EVM fixes, plus EVM V1/7579 execution paths hard-closed and permission executions moved to `DOMAIN_PERM_V3` binding `feeRecipient`. Testnet only; mainnet not deployed. See validation notes below.
+Status: implemented on `feat/contract` (2026-12-23) — WP1–WP7 landed in the SVM and EVM fixes, plus EVM V1/7579 execution paths hard-closed and permission executions moved to `DOMAIN_PERM_V3` binding `feeRecipient`. Testnet only; mainnet not deployed. Second-pass audit (2026-12-24) additionally fixed: SVM canonical `TOKEN_2022_PROGRAM_ID`/`NATIVE_LOADER_ID` byte constants, executable-game check and prefund absorption in `register_session`; EVM `PeridotAccountBatch` rotation/ERC-1271 aligned to `DOMAIN_V3` (matching core/adapter builders), and adapter ERC-7579 single-calldata bytes encoding. Accepted residual (low): owner/activation EVM relayer fee is permissionless and bound only by the signed `maxTotalFee`/gas sanity (same model as SVM); binding a relayer address would require a new owner/activation payload domain.
 Source audit: smart-account security review 2026-12-22 (SVM program + spot-check EVM
 `PeridotAccountBatch` / `PeridotAccount` / `PeridotFactory`; Stellar out of scope).
 
 All findings below were re-verified against the tree at `feat/contract` (`9626051c`).
 
-Implementation verification (2026-12-23, `feat/contract` merge of `fix/evm-smart-account` + `fix/svm-smart-account`):
-- SVM: `cargo test --offline` 129 passed; live local-validator suites integration 71, b1-close 25, session 34 passed (V5 cap + V5 rotation epoch + InitTreasury upgrade-authority gate included).
-- EVM: `forge test --root contracts/evm` 139 passed (V1 deprecations, V3 permission fee recipient binding, Batch generation epoch).
-- Packages/API: pid-core 17, pid-solana 35, pid-sdk-js 122 tests passed; API permissions spec 10 passed; core/solana/evm/sdk typechecks passed.
+Implementation verification (2026-12-24, `feat/contract`):
+- SVM: `cargo test --offline` 131 passed; live local-validator suites integration 71, b1-close 25, session 35 passed (V5 cap + V5 rotation epoch + InitTreasury upgrade-authority gate + prefunded-session absorption); V5 cross-cluster replay probe passed on two validators.
+- EVM: `forge test --root contracts/evm` 140 passed (V1 deprecations, V3 permission fee recipient binding, Batch generation epoch, Batch 1271 V3 parity); all three anvil e2e loops passed.
+- Packages/API: pid-core 17, pid-solana 35, pid-sdk-js 122, pid-evm adapter 2, API permissions spec 10 passed; full `pnpm typecheck` passed.
 
 ## Findings and work packages
 

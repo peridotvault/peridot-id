@@ -377,9 +377,15 @@ async function main() {
   const F = (writable, sessionSigner) => Buffer.from([(writable ? 0x01 : 0) | (sessionSigner ? 0x02 : 0)]);
 
   // ---- register sessionKp (game = forwarder) + session3 (game = token) ----
+  // Regression: pre-fund the deterministic session PDA with a rent-exempt
+  // system stub before registration. Raw CreateAccount fails AccountAlreadyInUse;
+  // the minimum-balance create helper must absorb the stub.
+  await conn.confirmTransaction(await sendAndConfirmTransaction(conn,
+    new Transaction().add(SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: sessionPda, lamports: 1_000_000 })),
+    [payer], { commitment: "confirmed" }), "confirmed");
   const expiresAt = chainNow + 3600;
   const fwdEvidence = await evidenceOf(FORWARDER);
-  await expectOk(registerTx(sessionPda, sessionKp.publicKey, FORWARDER, fwdEvidence, expiresAt, fwdRec, await vaultNonce(), exp()), [payer], "register session (forwarder game)");
+  await expectOk(registerTx(sessionPda, sessionKp.publicKey, FORWARDER, fwdEvidence, expiresAt, fwdRec, await vaultNonce(), exp()), [payer], "register session (forwarder game, prefunded session PDA)");
   const tokEvidence = await evidenceOf(TOKEN_PROGRAM_ID);
   await expectOk(registerTx(sessionPda3, session3.publicKey, TOKEN_PROGRAM_ID, tokEvidence, expiresAt, tokRec, await vaultNonce(), exp()), [payer], "register session (token game)");
   {

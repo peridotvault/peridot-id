@@ -74,9 +74,9 @@ contract PeridotAccount {
     bytes public constant DOMAIN_PERM_V2 = "PID|EVM|PERMISSION|v2";
     bytes public constant DOMAIN_PERM = "PID|EVM|PERMISSION|v2";
     /// @dev v3 permission-execution domain (WP5): binds the settled
-    /// `feeRecipient` into the session-signed payload. Grant/revoke/module/
-    /// 1271 stay v2; v2 permission-execution payloads never verify (no
-    /// downgrade path).
+    /// `feeRecipient` into the session-signed payload. Grant/revoke/module
+    /// stay v2; owner 1271/rotation use DOMAIN_V3; v2 permission-execution
+    /// payloads never verify (no downgrade path).
     bytes public constant DOMAIN_PERM_V3 = "PID|EVM|PERMISSION|v3";
 
     /// @dev V4 owner-execution domain (ANT-544 B5, ANT-556): fee-capped owner

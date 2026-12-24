@@ -211,8 +211,16 @@ mod ant16_ordering_tests {
             "register_session.rs",
             include_str!("instructions/register_session.rs"),
             "increment_nonce()",
-            "invoke_signed",
+            "create_account_with_minimum_balance_signed",
         );
+    }
+
+    #[test]
+    fn register_session_requires_executable_and_absorbs_prefund() {
+        let src = include_str!("instructions/register_session.rs");
+        assert!(src.contains("if !game_program.executable()"), "game program must be executable");
+        assert!(src.contains("create_account_with_minimum_balance_signed("), "must absorb prefunded session PDA");
+        assert!(!src.contains("CreateAccount::with_minimum_balance"), "raw CreateAccount rejects prefund");
     }
 
     #[test]
