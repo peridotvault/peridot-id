@@ -93,18 +93,13 @@ describe("M3/M4 HTTP resource-access matrix", () => {
   const get = (path: string, bearer: string) =>
     request(app.getHttpServer()).get(path).set("authorization", `Bearer ${bearer}`);
 
-  it("default SSO read token: identity/profile allowed, financial and credential reads denied", async () => {
+  it("default SSO read token: identity/profile and own-wallet fiat reads allowed, credential and other reads denied", async () => {
     const sso = token({ scope: "read", app: APP });
-    for (const path of ["/v1/identity/me", "/v1/profile/me"]) {
+    for (const path of ["/v1/identity/me", "/v1/profile/me", "/v1/fiat/balance", "/v1/fiat/ledger"]) {
       const res = await get(path, sso);
       expect(res.status).toBe(200);
     }
-    for (const path of [
-      "/v1/identity/credentials",
-      "/v1/credentials",
-      "/v1/fiat/balance",
-      "/v1/fiat/ledger",
-    ]) {
+    for (const path of ["/v1/identity/credentials", "/v1/credentials"]) {
       const res = await get(path, sso);
       expect(res.status).toBe(403);
     }
