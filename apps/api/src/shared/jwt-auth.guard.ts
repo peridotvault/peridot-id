@@ -41,12 +41,21 @@ const cookieExtractor = (req: Request, walletOrigin?: string | null): string | n
 const READ_SCOPE_WRITE_ALLOW = [/^\/v1\/fiat\/deposits\/[^/]+\/sync\/?$/];
 
 /**
- * M3: default `pid-sso` read tokens are least-privilege identity reads only —
- * identity + profile + internal introspection. Balance, ledger, account, fiat,
- * agent-payments, credential/passkey lists and every other resource are denied
- * unless a separately named, explicitly consented permission is added later.
+ * M3: default `pid-sso` read tokens are least-privilege reads of the signed-in
+ * identity and its own fiat wallet — identity + profile + the user's fiat
+ * balance/statement/deposits (docs/RP_SESSIONS.md §2: an RP backend shows the
+ * user's balance/ledger; reads only, writes stay 403). Credential/passkey
+ * lists, account summaries, agent-payments and grants stay denied.
  */
-const SSO_READ_ALLOW = [/^\/v1\/identity\/me\/?$/, /^\/v1\/profile(\/|$)/, /^\/v1\/auth\/introspect\/?$/];
+const SSO_READ_ALLOW = [
+  /^\/v1\/identity\/me\/?$/,
+  /^\/v1\/profile(\/|$)/,
+  /^\/v1\/auth\/introspect\/?$/,
+  /^\/v1\/fiat\/balance\/?$/,
+  /^\/v1\/fiat\/ledger\/?$/,
+  /^\/v1\/fiat\/deposits\/?$/,
+  /^\/v1\/fiat\/fee-policy\/?$/,
+];
 
 @Injectable()
 export class JwtAuthGuard extends AuthGuard("jwt") {
