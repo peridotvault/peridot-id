@@ -117,58 +117,22 @@ describe("identityProxy", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  describe("app registered in the testnet registry only", () => {
-    const loginBody = JSON.stringify({ returnTo: "http://localhost:3000", clientId: "pidapp_local" });
-    const sentBody = (fetchImpl: jest.Mock): unknown =>
-      JSON.parse(Buffer.from(((fetchImpl.mock.calls[0] as unknown[])[1] as { body: Uint8Array }).body).toString("utf8"));
-
-    it("drops the app binding mainnet cannot resolve", async () => {
+  describe("app binding", () => {
+    it("forwards the login body verbatim — mainnet resolves testnet apps against the testnet registry", async () => {
       const fetchImpl = jest.fn(async () => new Response("{}", { status: 200 }));
-      const onUnbound = jest.fn();
       const { res } = fakeRes();
-      await identityProxy("https://api.peridot.id", fetchImpl as unknown as typeof fetch, "testnet", {
-        localApp: async (clientId) => clientId === "pidapp_local",
-        onUnbound,
-      })(
+      const loginBody = JSON.stringify({ returnTo: "https://test.pro.live2dev.com", clientId: "pidapp_local" });
+      await identityProxy("https://api.peridot.id", fetchImpl as unknown as typeof fetch, "testnet")(
         fakeReq("/v1/auth/login", { method: "POST", headers: { "content-type": "application/json" } }, loginBody),
         res,
         () => {
           throw new Error("must not fall through");
         },
       );
-      expect(sentBody(fetchImpl)).toEqual({ returnTo: "http://localhost:3000" });
-      expect(onUnbound).toHaveBeenCalledWith("/v1/auth/login", "pidapp_local");
-    });
-
-    it("keeps the binding for an app of the other network", async () => {
-      const fetchImpl = jest.fn(async () => new Response("{}", { status: 200 }));
-      const { res } = fakeRes();
-      await identityProxy("https://api.peridot.id", fetchImpl as unknown as typeof fetch, "testnet", {
-        localApp: async () => false,
-      })(
-        fakeReq("/v1/auth/login", { method: "POST", headers: { "content-type": "application/json" } }, loginBody),
-        res,
-        () => {
-          throw new Error("must not fall through");
-        },
+      const sent = JSON.parse(
+        Buffer.from(((fetchImpl.mock.calls[0] as unknown[])[1] as { body: Uint8Array }).body).toString("utf8"),
       );
-      expect(sentBody(fetchImpl)).toEqual(JSON.parse(loginBody));
-    });
-
-    it("never rewrites routes that are not app-bound", async () => {
-      const fetchImpl = jest.fn(async () => new Response("{}", { status: 200 }));
-      const body = JSON.stringify({ clientId: "pidapp_local", code: "abc" });
-      const { res } = fakeRes();
-      await identityProxy("https://api.peridot.id", fetchImpl as unknown as typeof fetch, "testnet", {
-        localApp: async () => true,
-      })(
-        fakeReq("/v1/auth/introspect", { method: "POST", headers: { "content-type": "application/json" } }, body),
-        res,
-        () => {
-          throw new Error("must not fall through");
-        },
-      );
-      expect(sentBody(fetchImpl)).toEqual(JSON.parse(body));
+      expect(sent).toEqual(JSON.parse(loginBody));
     });
   });
 });

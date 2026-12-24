@@ -15,6 +15,7 @@ import {
   SSO_REFRESH_TOKEN_TTL,
   resolveServiceUrls,
   serviceOrigins,
+  testnetApiBase,
   JWT_AUD_RP_REFRESH,
   JWT_AUD_SSO,
   JWT_ISSUER,
@@ -121,6 +122,12 @@ export { rpScope };
 export interface ResolvedReturnTo {
   redirectTo: string;
   clientId?: string;
+  /**
+   * Client id of a testnet app (no row on mainnet, so the code is minted
+   * unbound). Carried through tickets/challenges/state so every later resolve
+   * re-validates the origin against the testnet registry.
+   */
+  unboundClientId?: string;
   isVerified: boolean;
 }
 
@@ -318,33 +325,69 @@ export class SsoService {
    * requireVerifiedForAutoIssue); the explicit consent endpoint
    * (POST /v1/auth/authorize) is the only path that may mint for them.
    */
+  /**
+   * Apps registered on the testnet stack live in its own DB (the two stacks
+   * share no DB). The testnet public app-info endpoint is the authoritative
+   * (clientId, origin) check for them, so a developer running a testnet app on
+   * any domain can log in — not just loopback or the operator allowlist.
+   * "absent" and "unavailable" stay distinct: loopback dev must not break when
+   * the testnet stack is unreachable, while a definitive 404 keeps a disabled
+   * app disabled.
+   */
+  private async testnetApp(
+    clientId: string,
+    origin: string,
+  ): Promise<{ kind: "found"; isVerified: boolean } | { kind: "absent" } | { kind: "unavailable" }> {
+    const base = testnetApiBase((key, def) => this.config.get(key, def));
+    if (!base) return { kind: "absent" };
+    try {
+      const res = await fetch(
+        `${base}/v1/auth/app-info?clientId=${encodeURIComponent(clientId)}&origin=${encodeURIComponent(origin)}`,
+        { signal: AbortSignal.timeout(3_000) },
+      );
+      if (res.status === 404) return { kind: "absent" };
+      if (!res.ok) return { kind: "unavailable" };
+      const body = (await res.json()) as { isVerified?: unknown };
+      return { kind: "found", isVerified: body.isVerified === true };
+    } catch {
+      return { kind: "unavailable" };
+    }
+  }
+
   async resolveReturnTo(returnTo: string | undefined, clientId?: string): Promise<ResolvedReturnTo | null> {
     if (!returnTo || !validHttpUrl(returnTo)) return null;
-    if (isTopologySafeReturnTo(returnTo)) {
-      // Binding still recorded when supplied, so exchange rules stay uniform —
-      // but the app must exist, or the code could never be exchanged.
-      // Machine/LAN targets report verified: the code lands on a host the
-      // caller already controls, so a remote phisher gains nothing (H4 gate
-      // exempts local dev).
-      if (clientId) {
-        const app = await this.apps.findActive(clientId);
-        if (!app) return null;
-        return { redirectTo: returnTo, clientId, isVerified: true };
-      }
-      return { redirectTo: returnTo, clientId, isVerified: true };
+    let origin = "";
+    try {
+      origin = new URL(returnTo).origin;
+    } catch {
+      return null;
     }
+    const loopback = isTopologySafeReturnTo(returnTo);
     if (clientId) {
       const app = await this.apps.findActive(clientId);
-      if (!app) return null;
-      let origin: string;
-      try {
-        origin = new URL(returnTo).origin;
-      } catch {
-        return null;
+      if (app) {
+        if (loopback) {
+          // Binding still recorded when supplied, so exchange rules stay uniform.
+          // Machine/LAN targets report verified: the code lands on a host the
+          // caller already controls, so a remote phisher gains nothing (H4 gate
+          // exempts local dev).
+          return { redirectTo: returnTo, clientId, isVerified: true };
+        }
+        if (!app.allowedOrigins.includes(origin)) return null;
+        return { redirectTo: returnTo, clientId, isVerified: app.isVerified === true };
       }
-      if (!app.allowedOrigins.includes(origin)) return null;
-      return { redirectTo: returnTo, clientId, isVerified: app.isVerified === true };
+      // Not a mainnet app: resolve against the testnet registry. Mainnet owns
+      // no row for it, so the code stays unbound (fees/usage live on testnet).
+      const peer = await this.testnetApp(clientId, origin);
+      if (peer.kind === "found") {
+        return { redirectTo: returnTo, unboundClientId: clientId, isVerified: loopback ? true : peer.isVerified };
+      }
+      if (loopback && peer.kind === "unavailable") {
+        return { redirectTo: returnTo, unboundClientId: clientId, isVerified: true };
+      }
+      return null;
     }
+    if (loopback) return { redirectTo: returnTo, isVerified: true };
     return this.isAllowedReturnTo(returnTo) ? { redirectTo: returnTo, isVerified: true } : null;
   }
 

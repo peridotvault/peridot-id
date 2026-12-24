@@ -1803,12 +1803,19 @@ describe("W5: read-only preflight UI model, EVM/Solana funding simulation", () =
         else signal?.addEventListener("abort", abort);
       });
     const started = Date.now();
-    await withFetch(hanging, () =>
-      assert.rejects(
-        () => simulateEvmTransaction({ rpcUrl: "https://bsc.example", from: FROM, to: TO, amount: "10", timeoutMs: 25 }),
-        (e) => /didn't respond in time/i.test(e.message),
-      ),
-    );
+    // AbortSignal.timeout's timer is unref'd: with a never-settling fetch stub
+    // it leaves no live handle on Node 22, so the test runner exits first.
+    const keepAlive = setTimeout(() => {}, 1000);
+    try {
+      await withFetch(hanging, () =>
+        assert.rejects(
+          () => simulateEvmTransaction({ rpcUrl: "https://bsc.example", from: FROM, to: TO, amount: "10", timeoutMs: 25 }),
+          (e) => /didn't respond in time/i.test(e.message),
+        ),
+      );
+    } finally {
+      clearTimeout(keepAlive);
+    }
     assert.ok(Date.now() - started < 1000);
 
     await assert.rejects(

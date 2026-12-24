@@ -290,8 +290,12 @@ describe("cross-tab selection sync (M1)", () => {
     const other = new BroadcastChannel(SELECTED_CHAINS_CHANNEL);
     const raw = JSON.stringify({ version: 1, mode: "custom", chains: [SOL] });
     other.postMessage({ from: "another-tab", raw });
+    // BroadcastChannel delivery is async and a close() right after postMessage
+    // can drop it under load; poll for adoption, then close the sender.
+    for (let i = 0; i < 50 && getSelection().mode !== "custom"; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
     other.close();
-    await new Promise((r) => setTimeout(r, 30));
     assert.equal(getSelection().mode, "custom");
     assert.deepEqual(getSelection().chains, [SOL]);
     assert.equal(memStore.getItem(SELECTED_CHAINS_KEY), raw, "the mirror is updated for the next load");

@@ -69,20 +69,25 @@ stack instead of being forwarded:
   (`common/local-app-token.ts`, `pid-app` audience only).
 
 Everything else that names an app stays forwarded, because it needs identity
-that only mainnet owns. For those calls the proxy **drops the app binding**
-when the `clientId` belongs to a testnet app (`identity-proxy.ts`,
-`APP_BOUND_ROUTES`): `login`, `authorize`, `passkey/finish`, `email/verify`, and
-`exchange` then run as a first-party login, with `returnTo` validated against
-the operator allowlist (loopback always allowed). The developer experience is
-the same as mainnet — set `PID_ENV` (`sandbox` for testnet) and the SDK points
-at the right stack; no second registration, no "Invalid client" on credentials
-they never touched. A testnet app is still a *separate* record from any mainnet
-app: nothing about it is written to the mainnet DB.
+that only mainnet owns. The proxy forwards the body verbatim, and mainnet
+resolves a `clientId` it has no local app row for against the testnet registry's
+public `GET /v1/auth/app-info` (derived peer `testnet-api.<host>`): that endpoint
+is the authoritative check that the app is active and `returnTo`'s origin is one
+of its `allowedOrigins`. Any registered testnet app origin can sign in — no
+operator allowlist entry needed, not just loopback. The minted code stays
+unbound (mainnet owns no row for the app; tickets/challenges/state carry the
+testnet `clientId` so every later resolve re-validates the origin). The
+developer experience is the same as mainnet — set `PID_ENV` (`sandbox` for
+testnet) and the SDK points at the right stack; no second registration, no
+"Invalid client" on credentials they never touched. A testnet app is still a
+*separate* record from any mainnet app: nothing about it is written to the
+mainnet DB.
 
 Consequence worth knowing: a testnet login is not app-bound, so per-app
-`loginMethods` switches and the unverified-app consent gate apply to mainnet
-apps only. Fees, escrow, XP and app-user data for a testnet app are unaffected —
-they resolve the app from the testnet registry, on the testnet stack.
+`loginMethods` switches apply to mainnet apps only (the unverified-app consent
+gate does apply — `isVerified` comes from the testnet registry). Fees, escrow,
+XP and app-user data for a testnet app are unaffected — they resolve the app
+from the testnet registry, on the testnet stack.
 
 ## Cross-network signing
 

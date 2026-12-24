@@ -1,5 +1,5 @@
 import ms from "ms";
-import { stripTestnetHost } from "./network";
+import { stripTestnetHost, withTestnetHost } from "./network";
 
 /**
  * Hardcoded non-secret runtime constants (ANT-184).
@@ -168,6 +168,17 @@ export function mainnetApiBase(
   get: (key: string, def?: string) => unknown = (key, def) => process.env[key] ?? def,
 ): string | null {
   return stripTestnetHost(resolveServiceUrls(get).apiUrl);
+}
+
+/**
+ * Testnet API origin as seen from the mainnet stack, derived from this
+ * deployment's own API_URL (`https://api.peridot.id` →
+ * `https://testnet-api.peridot.id`). Null on testnet/local dev.
+ */
+export function testnetApiBase(
+  get: (key: string, def?: string) => unknown = (key, def) => process.env[key] ?? def,
+): string | null {
+  return withTestnetHost(resolveServiceUrls(get).apiUrl);
 }
 
 /**

@@ -369,9 +369,9 @@ mod tests {
 
     #[test]
     fn guides_cover_nav_slugs_plus_frozen_aliases() {
-        // 13 nav pages (12 guides + api/overview) + payments/wallet aliases
-        // that keep the Phase 1 topics resolving with real content.
-        assert_eq!(GUIDES.len(), 15);
+        // Nav pages + api/overview + payments/wallet aliases that keep the
+        // Phase 1 topics resolving with real content (16 after the 2026-12 docs).
+        assert_eq!(GUIDES.len(), 16);
         assert_eq!(GUIDE_TOPICS.len(), GUIDES.len());
         for topic in GUIDE_TOPICS {
             let hit = get_integration_guide(topic).expect("listed topic must resolve");
