@@ -14,5 +14,10 @@ ceremonies, and client key custody. No redirects, no hosts, no app flow.
   third-party apps alike; third parties delegate trust-critical actions to the
   hosted popup).
 
+Guardian recovery primitives live in `src/hash.ts`:
+`buildSetGuardianPayloadV3`, `buildCancelRecoveryPayloadV3`,
+`deriveGuardianConfigAddress`, `deriveRecoveryTicketAddress`, plus
+`IX_RECOVERY`, `OP_RECOVERY`, `RECOVERY_DELAY_SECS`.
+
 Only `pid-core` and `pid-solana` may import `@solana/web3.js` (web3.js layering rule);
 everything else goes through their surfaces.

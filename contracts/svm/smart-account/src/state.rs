@@ -1100,6 +1100,215 @@ pub fn verify_tombstone_absent(
     Ok(bump)
 }
 
+// ================= Guardian + time-lock recovery =================
+//
+// Guardian config lives in its own PDA
+// `["peridot_id", "guardian", account_id, key_hash]` (34 bytes), and a pending
+// recovery lives in `["peridot_id", "recovery", account_id, key_hash]` (76
+// bytes). The 112-byte vault layout is untouched: rotation still rewrites only
+// `authority`, and a recovery finalize is just a rotation with extra checks.
+//
+// `GuardianConfig`: `version u8 (1) | guardian [32] | revision u8`. Revision
+// starts at 1 on creation and saturates upward on every SetGuardian (including
+// setting guardian to zero = recovery disabled).
+//
+// `RecoveryTicket`: `version u8 (1) | new_authority [33] | old_authority [33] |
+//  deadline i64LE | guardian_revision u8`. The ticket records the authority it
+// was opened against (`old_authority`) and the guardian revision that opened
+// it, so Finalize fails stale if the owner rotated or the guardian changed
+// after initiation.
+
+/// Seconds between recovery initiation and permissionless finalize (3 days).
+pub const RECOVERY_DELAY_SECS: i64 = 259_200;
+
+pub const GUARDIAN_CONFIG_VERSION: u8 = 1;
+pub const GUARDIAN_CONFIG_LEN: usize = 34;
+const G_OFF_VERSION: usize = 0;
+const G_OFF_GUARDIAN: usize = 1; // [u8; 32]
+const G_OFF_REVISION: usize = 33; // u8
+
+pub const RECOVERY_TICKET_VERSION: u8 = 1;
+pub const RECOVERY_TICKET_LEN: usize = 76;
+const R_OFF_VERSION: usize = 0;
+const R_OFF_NEW_AUTHORITY: usize = 1; // [u8; 33]
+const R_OFF_OLD_AUTHORITY: usize = 34; // [u8; 33]
+const R_OFF_DEADLINE: usize = 67; // i64 LE
+const R_OFF_GUARDIAN_REVISION: usize = 75; // u8
+
+/// Pure maturity comparison: permissionless finalize opens at/after `deadline`.
+pub fn check_recovery_mature(deadline: i64, now: i64) -> Result<(), crate::errors::PeridotError> {
+    if now < deadline {
+        return Err(crate::errors::PeridotError::RecoveryNotReady);
+    }
+    Ok(())
+}
+
+/// Guardian config. Read-only views borrow the account data.
+#[derive(Clone, Copy)]
+pub struct GuardianConfig<'data> {
+    data: &'data [u8],
+}
+
+impl<'data> GuardianConfig<'data> {
+    pub fn try_from_bytes(data: &'data [u8]) -> Result<Self, ProgramError> {
+        if data.len() != GUARDIAN_CONFIG_LEN || data[G_OFF_VERSION] != GUARDIAN_CONFIG_VERSION {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        Ok(Self { data })
+    }
+
+    pub fn guardian(&self) -> [u8; 32] {
+        self.data[G_OFF_GUARDIAN..G_OFF_GUARDIAN + 32]
+            .try_into()
+            .expect("slice is 32 bytes")
+    }
+
+    pub fn revision(&self) -> u8 {
+        self.data[G_OFF_REVISION]
+    }
+}
+
+/// Mutable guardian config — writes into the account data.
+pub struct GuardianConfigMut<'data> {
+    data: &'data mut [u8],
+}
+
+impl<'data> GuardianConfigMut<'data> {
+    pub fn try_from_bytes(data: &'data mut [u8]) -> Result<Self, ProgramError> {
+        if data.len() != GUARDIAN_CONFIG_LEN {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        Ok(Self { data })
+    }
+
+    pub fn initialize(&mut self, guardian: [u8; 32], revision: u8) {
+        self.data[G_OFF_VERSION] = GUARDIAN_CONFIG_VERSION;
+        self.data[G_OFF_GUARDIAN..G_OFF_GUARDIAN + 32].copy_from_slice(&guardian);
+        self.data[G_OFF_REVISION] = revision;
+    }
+}
+
+/// Recovery ticket. Read-only views borrow the account data.
+#[derive(Clone, Copy)]
+pub struct RecoveryTicket<'data> {
+    data: &'data [u8],
+}
+
+impl<'data> RecoveryTicket<'data> {
+    pub fn try_from_bytes(data: &'data [u8]) -> Result<Self, ProgramError> {
+        if data.len() != RECOVERY_TICKET_LEN || data[R_OFF_VERSION] != RECOVERY_TICKET_VERSION {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        Ok(Self { data })
+    }
+
+    pub fn new_authority(&self) -> [u8; 33] {
+        self.data[R_OFF_NEW_AUTHORITY..R_OFF_NEW_AUTHORITY + AUTHORITY_LEN]
+            .try_into()
+            .expect("slice is 33 bytes")
+    }
+
+    pub fn old_authority(&self) -> [u8; 33] {
+        self.data[R_OFF_OLD_AUTHORITY..R_OFF_OLD_AUTHORITY + AUTHORITY_LEN]
+            .try_into()
+            .expect("slice is 33 bytes")
+    }
+
+    pub fn deadline(&self) -> i64 {
+        i64::from_le_bytes(
+            self.data[R_OFF_DEADLINE..R_OFF_DEADLINE + 8]
+                .try_into()
+                .expect("slice is 8 bytes"),
+        )
+    }
+
+    pub fn guardian_revision(&self) -> u8 {
+        self.data[R_OFF_GUARDIAN_REVISION]
+    }
+}
+
+/// Mutable recovery ticket — writes into the account data.
+pub struct RecoveryTicketMut<'data> {
+    data: &'data mut [u8],
+}
+
+impl<'data> RecoveryTicketMut<'data> {
+    pub fn try_from_bytes(data: &'data mut [u8]) -> Result<Self, ProgramError> {
+        if data.len() != RECOVERY_TICKET_LEN {
+            return Err(ProgramError::InvalidAccountData);
+        }
+        Ok(Self { data })
+    }
+
+    pub fn initialize(
+        &mut self,
+        new_authority: [u8; 33],
+        old_authority: [u8; 33],
+        deadline: i64,
+        guardian_revision: u8,
+    ) {
+        self.data[R_OFF_VERSION] = RECOVERY_TICKET_VERSION;
+        self.data[R_OFF_NEW_AUTHORITY..R_OFF_NEW_AUTHORITY + AUTHORITY_LEN]
+            .copy_from_slice(&new_authority);
+        self.data[R_OFF_OLD_AUTHORITY..R_OFF_OLD_AUTHORITY + AUTHORITY_LEN]
+            .copy_from_slice(&old_authority);
+        self.data[R_OFF_DEADLINE..R_OFF_DEADLINE + 8].copy_from_slice(&deadline.to_le_bytes());
+        self.data[R_OFF_GUARDIAN_REVISION] = guardian_revision;
+    }
+}
+
+/// Verify the guardian-config PDA against seeds
+/// `["peridot_id", "guardian", account_id, key_hash]` and return the bump.
+pub fn verify_guardian_pda(
+    guardian_config: &pinocchio::AccountView,
+    program_id: &pinocchio::Address,
+    account_id: [u8; 32],
+    key_hash: [u8; 32],
+) -> Result<u8, ProgramError> {
+    #[cfg(any(target_os = "solana", target_arch = "bpf"))]
+    {
+        let (expected, bump) = pinocchio::Address::find_program_address(
+            &[b"peridot_id", b"guardian", &account_id, &key_hash],
+            program_id,
+        );
+        if guardian_config.address() != &expected {
+            return Err(crate::errors::PeridotError::InvalidPda.into());
+        }
+        Ok(bump)
+    }
+    #[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+    {
+        let _ = (guardian_config, program_id, account_id, key_hash);
+        Ok(255)
+    }
+}
+
+/// Verify the recovery-ticket PDA against seeds
+/// `["peridot_id", "recovery", account_id, key_hash]` and return the bump.
+pub fn verify_recovery_pda(
+    recovery_ticket: &pinocchio::AccountView,
+    program_id: &pinocchio::Address,
+    account_id: [u8; 32],
+    key_hash: [u8; 32],
+) -> Result<u8, ProgramError> {
+    #[cfg(any(target_os = "solana", target_arch = "bpf"))]
+    {
+        let (expected, bump) = pinocchio::Address::find_program_address(
+            &[b"peridot_id", b"recovery", &account_id, &key_hash],
+            program_id,
+        );
+        if recovery_ticket.address() != &expected {
+            return Err(crate::errors::PeridotError::InvalidPda.into());
+        }
+        Ok(bump)
+    }
+    #[cfg(not(any(target_os = "solana", target_arch = "bpf")))]
+    {
+        let _ = (recovery_ticket, program_id, account_id, key_hash);
+        Ok(255)
+    }
+}
+
 #[cfg(test)]
 mod ant866_close_flow_tests {
     use super::*;
@@ -1200,5 +1409,77 @@ mod ant866_close_flow_tests {
         let view = SmartAccount::try_from_bytes(&bytes).unwrap();
         assert_eq!(view.status(), STATUS_CLOSING);
         assert_eq!(view.require_active(), Err(PeridotError::AccountClosing));
+    }
+}
+
+#[cfg(test)]
+mod recovery_codec_tests {
+    use super::*;
+
+    #[test]
+    fn recovery_constants_pinned() {
+        assert_eq!(RECOVERY_DELAY_SECS, 259_200);
+        assert_eq!(GUARDIAN_CONFIG_LEN, 34);
+        assert_eq!(RECOVERY_TICKET_LEN, 76);
+        // The vault layout must not move for recovery state.
+        assert_eq!(STATE_LEN_V3, 112);
+    }
+
+    #[test]
+    fn guardian_config_codec_roundtrip_and_rejects() {
+        let mut bytes = [0u8; GUARDIAN_CONFIG_LEN];
+        {
+            let mut cfg = GuardianConfigMut::try_from_bytes(&mut bytes).unwrap();
+            cfg.initialize([7u8; 32], 3);
+        }
+        let view = GuardianConfig::try_from_bytes(&bytes).unwrap();
+        assert_eq!(view.guardian(), [7u8; 32]);
+        assert_eq!(view.revision(), 3);
+
+        // Zero guardian is a valid (disable-recovery) config.
+        let mut zero = [0u8; GUARDIAN_CONFIG_LEN];
+        {
+            let mut cfg = GuardianConfigMut::try_from_bytes(&mut zero).unwrap();
+            cfg.initialize([0u8; 32], 3);
+        }
+        assert_eq!(GuardianConfig::try_from_bytes(&zero).unwrap().guardian(), [0u8; 32]);
+
+        // Wrong length / version rejected.
+        assert!(GuardianConfig::try_from_bytes(&bytes[..33]).is_err());
+        assert!(GuardianConfig::try_from_bytes(&[0u8; 35]).is_err());
+        let mut bad = bytes;
+        bad[G_OFF_VERSION] = 2;
+        assert!(GuardianConfig::try_from_bytes(&bad).is_err());
+        assert!(GuardianConfigMut::try_from_bytes(&mut bytes[..30]).is_err());
+    }
+
+    #[test]
+    fn recovery_ticket_codec_roundtrip_and_rejects() {
+        let mut bytes = [0u8; RECOVERY_TICKET_LEN];
+        {
+            let mut ticket = RecoveryTicketMut::try_from_bytes(&mut bytes).unwrap();
+            ticket.initialize([5u8; 33], [9u8; 33], 1_800_000_000, 4);
+        }
+        let view = RecoveryTicket::try_from_bytes(&bytes).unwrap();
+        assert_eq!(view.new_authority(), [5u8; 33]);
+        assert_eq!(view.old_authority(), [9u8; 33]);
+        assert_eq!(view.deadline(), 1_800_000_000);
+        assert_eq!(view.guardian_revision(), 4);
+
+        assert!(RecoveryTicket::try_from_bytes(&bytes[..75]).is_err());
+        let mut bad = bytes;
+        bad[R_OFF_VERSION] = 9;
+        assert!(RecoveryTicket::try_from_bytes(&bad).is_err());
+        assert!(RecoveryTicketMut::try_from_bytes(&mut bytes[..70]).is_err());
+    }
+
+    #[test]
+    fn recovery_maturity_opens_at_deadline() {
+        assert_eq!(
+            check_recovery_mature(1000, 999),
+            Err(crate::errors::PeridotError::RecoveryNotReady)
+        );
+        assert!(check_recovery_mature(1000, 1000).is_ok());
+        assert!(check_recovery_mature(1000, 1001).is_ok());
     }
 }

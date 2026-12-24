@@ -5,6 +5,7 @@ use pinocchio::error::ProgramError;
 pub mod activate;
 pub mod activate_v4;
 pub mod add_admin;
+pub mod cancel_recovery;
 pub mod close;
 pub mod close_cancel;
 pub mod close_finalize;
@@ -12,6 +13,9 @@ pub mod close_request;
 pub mod close_session;
 pub mod execute;
 pub mod execute_batch;
+pub mod finalize_recovery;
+pub mod initiate_recovery;
+pub mod set_guardian;
 /// V5 cluster-bound sibling of `execute` (ANT-868 B4 proving slice):
 /// identical layout, V5 domain + program/cluster binding. Additive-only.
 pub mod execute_v5;
@@ -82,6 +86,14 @@ pub enum Instruction {
     /// Generic batch CPI execution (V4 fee-capped domain): several calls under
     /// one passkey assertion and one nonce burn/fee settlement.
     ExecuteBatch = 36,
+    /// Guardian time-lock recovery (additive-only, discriminants 38-41):
+    /// `set_guardian` (owner passkey), `initiate_recovery` (guardian signer),
+    /// `cancel_recovery` (owner passkey), `finalize_recovery` (permissionless
+    /// after `RECOVERY_DELAY_SECS`). 37 stays unassigned.
+    SetGuardian = 38,
+    InitiateRecovery = 39,
+    CancelRecovery = 40,
+    FinalizeRecovery = 41,
 }
 
 impl TryFrom<u8> for Instruction {
@@ -114,6 +126,10 @@ impl TryFrom<u8> for Instruction {
             34 => Ok(Self::CloseCancel),
             35 => Ok(Self::CloseFinalize),
             36 => Ok(Self::ExecuteBatch),
+            38 => Ok(Self::SetGuardian),
+            39 => Ok(Self::InitiateRecovery),
+            40 => Ok(Self::CancelRecovery),
+            41 => Ok(Self::FinalizeRecovery),
             _ => Err(ProgramError::InvalidInstructionData),
         }
     }
@@ -163,6 +179,19 @@ impl TryFrom<u8> for Instruction {
 /// - CloseRequest (33):  `nonce u64 | destination [u8; 32] | expiry i64 | len u16 | clientDataJSON`
 /// - CloseCancel (34):   `nonce u64 | expiry i64 | len u16 | clientDataJSON`
 /// - CloseFinalize (35): no data (permissionless; ticket + chain clock authorize)
+/// Guardian time-lock recovery layouts (discriminators 38-41):
+/// - SetGuardian (38):      `nonce u64 | guardian [u8; 32] | expiry i64 | len u16 | clientDataJSON`
+///   (V3 domain payload: `op 38 ‖ account_id ‖ nonce ‖ guardian ‖ expiry`).
+///   accounts: `[vault (write), guardian_config (write), payer (write, signer),
+///   instructions sysvar, system program]`.
+/// - InitiateRecovery (39): `new_authority [u8; 33]` (guardian signer, no payload).
+///   accounts: `[vault (read), guardian_config (read), recovery_ticket (write),
+///   guardian (write, signer), system program]`.
+/// - CancelRecovery (40):   `nonce u64 | expiry i64 | len u16 | clientDataJSON`
+///   (V3 domain payload: `op 40 ‖ account_id ‖ nonce ‖ expiry`).
+///   accounts: `[vault (write), recovery_ticket (write), instructions sysvar]`.
+/// - FinalizeRecovery (41): no data (permissionless; config + ticket + chain clock).
+///   accounts: `[vault (write), guardian_config (read), recovery_ticket (write)]`.
 pub struct InstructionData<'a> {
     data: &'a [u8],
 }

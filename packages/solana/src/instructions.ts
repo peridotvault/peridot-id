@@ -20,7 +20,7 @@ import {
 } from "@solana/spl-token";
 import { concat, u16le, u64le, i64le, fromAscii, serializeExecuteCall, serializeExecuteBatch, serializeSessionMetas, deriveProgramDataAddress } from "@peridotvault/pid-core";
 import type { Bytes, ExecuteBatchCall, ExecuteMeta, SessionMeta } from "@peridotvault/pid-core";
-import { IX, IX_BATCH, IX_CLOSE, IX_SESSION, IX_V4, IX_V5, IX_VAULT, TREASURY_SEED, CONFIG_SEED, INSTRUCTIONS_SYSVAR, PID_PROGRAM_ID, SECP256R1_PRECOMPILE, MAX_PROTECTED } from "@peridotvault/pid-core";
+import { IX, IX_BATCH, IX_CLOSE, IX_RECOVERY, IX_SESSION, IX_V4, IX_V5, IX_VAULT, TREASURY_SEED, CONFIG_SEED, INSTRUCTIONS_SYSVAR, PID_PROGRAM_ID, SECP256R1_PRECOMPILE, MAX_PROTECTED } from "@peridotvault/pid-core";
 
 /**
  * Build the passkey-signed `initialize(account_id, authority, clientDataJSON)` instruction (disc 0).
@@ -795,6 +795,116 @@ export function buildCloseFinalizeInstruction(
     ],
     programId,
     data: concat([IX_CLOSE.finalize]) as unknown as Buffer,
+  });
+}
+
+/**
+ * Guardian time-lock recovery `set_guardian` (disc 38, V3 passkey payload):
+ * `nonce | guardian [32] | expiry | clientDataJSON`. Mode: the owner passkey
+ * signs `op 38 ‖ account_id ‖ nonce ‖ guardian ‖ expiry`; the program creates
+ * or updates the guardian-config PDA and bumps its revision. Layout MUST match
+ * `set_guardian.rs` byte-for-byte.
+ */
+export function buildSetGuardianInstruction(
+  smartAccount: PublicKey,
+  guardianConfig: PublicKey,
+  payer: PublicKey,
+  nonce: bigint,
+  guardian: Uint8Array,
+  expiry: number,
+  clientDataJSON: Uint8Array,
+  programId: PublicKey = PID_PROGRAM_ID,
+): TransactionInstruction {
+  if (guardian.length !== 32) throw new Error("guardian must be 32 bytes");
+  return new TransactionInstruction({
+    keys: [
+      { pubkey: smartAccount, isSigner: false, isWritable: true },
+      { pubkey: guardianConfig, isSigner: false, isWritable: true },
+      { pubkey: payer, isSigner: true, isWritable: true },
+      { pubkey: INSTRUCTIONS_SYSVAR, isSigner: false, isWritable: false },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    programId,
+    data: concat([IX_RECOVERY.setGuardian], u64le(nonce), guardian, i64le(expiry), u16le(clientDataJSON.length), clientDataJSON) as unknown as Buffer,
+  });
+}
+
+/**
+ * Guardian time-lock recovery `initiate_recovery` (disc 39): `new_authority
+ * [33]`. Signed by the configured guardian (not the passkey); creates or
+ * overwrites the recovery ticket with a 3-day deadline. Layout MUST match
+ * `initiate_recovery.rs` byte-for-byte.
+ */
+export function buildInitiateRecoveryInstruction(
+  smartAccount: PublicKey,
+  guardianConfig: PublicKey,
+  recoveryTicket: PublicKey,
+  guardian: PublicKey,
+  newAuthorityCompressed: Uint8Array,
+  programId: PublicKey = PID_PROGRAM_ID,
+): TransactionInstruction {
+  if (newAuthorityCompressed.length !== 33) {
+    throw new Error("new authority must be the 33-byte compressed pubkey");
+  }
+  return new TransactionInstruction({
+    keys: [
+      { pubkey: smartAccount, isSigner: false, isWritable: false },
+      { pubkey: guardianConfig, isSigner: false, isWritable: false },
+      { pubkey: recoveryTicket, isSigner: false, isWritable: true },
+      { pubkey: guardian, isSigner: true, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    programId,
+    data: concat([IX_RECOVERY.initiateRecovery], newAuthorityCompressed) as unknown as Buffer,
+  });
+}
+
+/**
+ * Guardian time-lock recovery `cancel_recovery` (disc 40, V3 passkey
+ * payload): `nonce | expiry | clientDataJSON`. Owner passkey signs
+ * `op 40 ‖ account_id ‖ nonce ‖ expiry`; the ticket rent refunds into the
+ * vault and the ticket closes. Layout MUST match `cancel_recovery.rs`.
+ */
+export function buildCancelRecoveryInstruction(
+  smartAccount: PublicKey,
+  recoveryTicket: PublicKey,
+  nonce: bigint,
+  expiry: number,
+  clientDataJSON: Uint8Array,
+  programId: PublicKey = PID_PROGRAM_ID,
+): TransactionInstruction {
+  return new TransactionInstruction({
+    keys: [
+      { pubkey: smartAccount, isSigner: false, isWritable: true },
+      { pubkey: recoveryTicket, isSigner: false, isWritable: true },
+      { pubkey: INSTRUCTIONS_SYSVAR, isSigner: false, isWritable: false },
+    ],
+    programId,
+    data: concat([IX_RECOVERY.cancelRecovery], u64le(nonce), i64le(expiry), u16le(clientDataJSON.length), clientDataJSON) as unknown as Buffer,
+  });
+}
+
+/**
+ * Guardian time-lock recovery `finalize_recovery` (disc 41): no data,
+ * permissionless once the ticket deadline has elapsed (chain clock). Rotates
+ * the vault authority to the ticket `new_authority`, bumps session generation,
+ * refunds the ticket rent, and closes the ticket. Layout MUST match
+ * `finalize_recovery.rs`.
+ */
+export function buildFinalizeRecoveryInstruction(
+  smartAccount: PublicKey,
+  guardianConfig: PublicKey,
+  recoveryTicket: PublicKey,
+  programId: PublicKey = PID_PROGRAM_ID,
+): TransactionInstruction {
+  return new TransactionInstruction({
+    keys: [
+      { pubkey: smartAccount, isSigner: false, isWritable: true },
+      { pubkey: guardianConfig, isSigner: false, isWritable: false },
+      { pubkey: recoveryTicket, isSigner: false, isWritable: true },
+    ],
+    programId,
+    data: concat([IX_RECOVERY.finalizeRecovery]) as unknown as Buffer,
   });
 }
 

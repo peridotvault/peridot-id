@@ -118,6 +118,10 @@ pub fn process_instruction(
             Instruction::CloseCancel => instructions::close_cancel::process(program_id, accounts, &instruction_data),
             Instruction::CloseFinalize => instructions::close_finalize::process(program_id, accounts, &instruction_data),
             Instruction::ExecuteBatch => instructions::execute_batch::process(program_id, accounts, &instruction_data),
+            Instruction::SetGuardian => instructions::set_guardian::process(program_id, accounts, &instruction_data),
+            Instruction::InitiateRecovery => instructions::initiate_recovery::process(program_id, accounts, &instruction_data),
+            Instruction::CancelRecovery => instructions::cancel_recovery::process(program_id, accounts, &instruction_data),
+            Instruction::FinalizeRecovery => instructions::finalize_recovery::process(program_id, accounts, &instruction_data),
         }
 }
 
@@ -1161,5 +1165,144 @@ mod ant866_cpi_seeds_pins {
             !fin.contains("key_hash.as_slice())"),
             "close_finalize.rs: tombstone CPI must NOT bind a key"
         );
+    }
+}
+
+/// Guardian time-lock recovery regression: additive-only pins.
+/// New instructions take discriminants 38-41 and errors 38-40 (37 stays
+/// `V3Deprecated`; all pre-existing values frozen so old SDK decoders keep
+/// working). The 112-byte vault layout is untouched — guardian + recovery
+/// state live in their own PDAs.
+#[cfg(test)]
+mod recovery_pins {
+    use super::assert_effect_before_interaction;
+    use crate::errors::PeridotError;
+    use crate::instructions::Instruction;
+
+    #[test]
+    fn recovery_instruction_discriminants_pinned() {
+        assert_eq!(Instruction::SetGuardian as u8, 38);
+        assert_eq!(Instruction::InitiateRecovery as u8, 39);
+        assert_eq!(Instruction::CancelRecovery as u8, 40);
+        assert_eq!(Instruction::FinalizeRecovery as u8, 41);
+        assert_eq!(crate::auth::OP_SET_GUARDIAN, 38);
+        assert_eq!(crate::auth::OP_CANCEL_RECOVERY, 40);
+        assert_eq!(Instruction::try_from(38u8).unwrap(), Instruction::SetGuardian);
+        assert_eq!(Instruction::try_from(39u8).unwrap(), Instruction::InitiateRecovery);
+        assert_eq!(Instruction::try_from(40u8).unwrap(), Instruction::CancelRecovery);
+        assert_eq!(Instruction::try_from(41u8).unwrap(), Instruction::FinalizeRecovery);
+        // 37 stays unassigned; pre-existing frozen values untouched.
+        assert!(Instruction::try_from(37u8).is_err());
+        assert_eq!(Instruction::ExecuteBatch as u8, 36);
+        assert_eq!(Instruction::CloseFinalize as u8, 35);
+    }
+
+    #[test]
+    fn recovery_errors_pinned_additive() {
+        assert_eq!(PeridotError::RecoveryNotFound as u32, 38);
+        assert_eq!(PeridotError::RecoveryStale as u32, 39);
+        assert_eq!(PeridotError::RecoveryNotReady as u32, 40);
+        assert_eq!(PeridotError::V3Deprecated as u32, 37);
+        assert_eq!(PeridotError::CloseAlreadyRequested as u32, 36);
+        assert_eq!(PeridotError::AlreadyInitialized as u32, 0);
+    }
+
+    #[test]
+    fn recovery_delay_and_layout_pinned() {
+        assert_eq!(crate::state::RECOVERY_DELAY_SECS, 259_200);
+        assert_eq!(crate::state::GUARDIAN_CONFIG_LEN, 34);
+        assert_eq!(crate::state::RECOVERY_TICKET_LEN, 76);
+        assert_eq!(crate::state::STATE_LEN_V3, 112);
+    }
+
+    #[test]
+    fn recovery_effects_precede_interactions() {
+        let set = include_str!("instructions/set_guardian.rs");
+        assert_effect_before_interaction(
+            "set_guardian.rs",
+            set,
+            "state.increment_nonce()",
+            "create_account_with_minimum_balance_signed(",
+        );
+        assert_effect_before_interaction(
+            "set_guardian.rs",
+            set,
+            "verify_secp256r1_v2",
+            "state.increment_nonce()",
+        );
+
+        let cancel = include_str!("instructions/cancel_recovery.rs");
+        assert_effect_before_interaction(
+            "cancel_recovery.rs",
+            cancel,
+            "state.increment_nonce()",
+            "set_lamports",
+        );
+        assert_effect_before_interaction(
+            "cancel_recovery.rs",
+            cancel,
+            "verify_secp256r1_v2",
+            "state.increment_nonce()",
+        );
+
+        let finalize = include_str!("instructions/finalize_recovery.rs");
+        assert_effect_before_interaction(
+            "finalize_recovery.rs",
+            finalize,
+            "state.set_authority(new_authority)",
+            "state.bump_session_generation()",
+        );
+        assert_effect_before_interaction(
+            "finalize_recovery.rs",
+            finalize,
+            "state.bump_session_generation()",
+            "state.increment_nonce()",
+        );
+        assert_effect_before_interaction(
+            "finalize_recovery.rs",
+            finalize,
+            "state.increment_nonce()",
+            "set_lamports",
+        );
+
+        let initiate = include_str!("instructions/initiate_recovery.rs");
+        assert_effect_before_interaction(
+            "initiate_recovery.rs",
+            initiate,
+            "guardian.address().as_array() != &guardian_key",
+            "create_account_with_minimum_balance_signed(",
+        );
+    }
+
+    #[test]
+    fn recovery_cpi_seeds_bind_account_and_key_hash() {
+        for (file, src) in [
+            ("set_guardian.rs", include_str!("instructions/set_guardian.rs")),
+            (
+                "initiate_recovery.rs",
+                include_str!("instructions/initiate_recovery.rs"),
+            ),
+        ] {
+            assert!(
+                src.contains("Seed::from(key_hash.as_slice())"),
+                "{file}: recovery PDA-signer seeds must include the key hash"
+            );
+        }
+        assert!(include_str!("instructions/set_guardian.rs")
+            .contains("Seed::from(b\"guardian\".as_slice())"));
+        assert!(include_str!("instructions/initiate_recovery.rs")
+            .contains("Seed::from(b\"recovery\".as_slice())"));
+    }
+
+    #[test]
+    fn recovery_events_emitted() {
+        assert!(include_str!("instructions/set_guardian.rs")
+            .contains("PeridotEvent::GuardianUpdated"));
+        assert!(include_str!("instructions/initiate_recovery.rs")
+            .contains("PeridotEvent::RecoveryInitiated"));
+        assert!(include_str!("instructions/cancel_recovery.rs")
+            .contains("PeridotEvent::RecoveryCancelled"));
+        assert!(include_str!("instructions/finalize_recovery.rs")
+            .contains("PeridotEvent::RecoveryFinalized"));
     }
 }

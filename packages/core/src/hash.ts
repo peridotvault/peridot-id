@@ -94,6 +94,31 @@ export const OP_CLOSE = {
 /** Unclaim grace window in seconds (must match `state::CLOSE_GRACE_SECS`). */
 export const CLOSE_GRACE_SECS = 604_800;
 
+/** Guardian time-lock recovery discriminators (must match
+ * `src/instructions/mod.rs` 38-41). 37 stays unassigned. */
+export const IX_RECOVERY = {
+  setGuardian: 38,
+  initiateRecovery: 39,
+  cancelRecovery: 40,
+  finalizeRecovery: 41,
+} as const;
+
+/** Guardian recovery V3 op-tags — equal the owner-signed discriminators.
+ * Initiate (guardian-signed) and finalize (permissionless) carry no passkey
+ * payload, so they have no op-tag. */
+export const OP_RECOVERY = {
+  setGuardian: 38,
+  cancelRecovery: 40,
+} as const;
+
+/** Seconds between recovery initiation and permissionless finalize (3 days,
+ * matches `state::RECOVERY_DELAY_SECS`). */
+export const RECOVERY_DELAY_SECS = 259_200;
+/** Guardian-config PDA data length (version 1 | guardian [32] | revision u8). */
+export const GUARDIAN_CONFIG_LEN = 34;
+/** Recovery-ticket PDA data length (version 1 | new [33] | old [33] | deadline i64 | guardian_revision u8). */
+export const RECOVERY_TICKET_LEN = 76;
+
 /**
  * ANT-635 revenue-vault discriminators (must match `src/instructions/mod.rs`
  * 15-18). Spec ANT-637 reserved 11-14, but those were already taken by the V4
@@ -861,6 +886,66 @@ export function deriveProgramDataAddress(programId: PublicKey): { address: Publi
   const [address, bump] = PublicKey.findProgramAddressSync(
     [programId.toBytes() as unknown as Buffer],
     BPF_LOADER_UPGRADEABLE,
+  );
+  return { address, bump };
+}
+
+/** Guardian recovery SET_GUARDIAN payload: `op 38 ‖ account_id ‖ nonce ‖
+ * guardian [32] ‖ expiry` (V3 domain; matches `set_guardian.rs`). */
+export async function buildSetGuardianPayloadV3(
+  accountId32: Uint8Array,
+  nonce: bigint,
+  guardian32: Uint8Array,
+  expiry: number,
+): Promise<Uint8Array> {
+  if (accountId32.length !== 32) throw new Error("accountId32 must be 32 bytes");
+  if (guardian32.length !== 32) throw new Error("guardian must be 32 bytes");
+  return buildAuthorizationPayloadV3(OP_RECOVERY.setGuardian, [
+    accountId32, u64le(nonce), guardian32, i64le(expiry),
+  ]);
+}
+
+/** Guardian recovery CANCEL_RECOVERY payload: `op 40 ‖ account_id ‖ nonce ‖
+ * expiry` (V3 domain; matches `cancel_recovery.rs`). */
+export async function buildCancelRecoveryPayloadV3(
+  accountId32: Uint8Array,
+  nonce: bigint,
+  expiry: number,
+): Promise<Uint8Array> {
+  if (accountId32.length !== 32) throw new Error("accountId32 must be 32 bytes");
+  return buildAuthorizationPayloadV3(OP_RECOVERY.cancelRecovery, [
+    accountId32, u64le(nonce), i64le(expiry),
+  ]);
+}
+
+/** Derive the guardian-config PDA:
+ * `["peridot_id", "guardian", account_id, sha256(authority)]`. */
+export function deriveGuardianConfigAddress(
+  accountId32: Uint8Array,
+  authority: Uint8Array,
+  programId: PublicKey = PID_PROGRAM_ID,
+): { address: PublicKey; bump: number } {
+  if (accountId32.length !== 32) throw new Error("accountId32 must be 32 bytes");
+  if (authority.length !== 33) throw new Error("vault authority must be 33 bytes");
+  const [address, bump] = PublicKey.findProgramAddressSync(
+    [Buffer.from("peridot_id"), Buffer.from("guardian"), accountId32 as unknown as Buffer, vaultKeyHash(authority) as unknown as Buffer],
+    programId,
+  );
+  return { address, bump };
+}
+
+/** Derive the recovery-ticket PDA:
+ * `["peridot_id", "recovery", account_id, sha256(authority)]`. */
+export function deriveRecoveryTicketAddress(
+  accountId32: Uint8Array,
+  authority: Uint8Array,
+  programId: PublicKey = PID_PROGRAM_ID,
+): { address: PublicKey; bump: number } {
+  if (accountId32.length !== 32) throw new Error("accountId32 must be 32 bytes");
+  if (authority.length !== 33) throw new Error("vault authority must be 33 bytes");
+  const [address, bump] = PublicKey.findProgramAddressSync(
+    [Buffer.from("peridot_id"), Buffer.from("recovery"), accountId32 as unknown as Buffer, vaultKeyHash(authority) as unknown as Buffer],
+    programId,
   );
   return { address, bump };
 }

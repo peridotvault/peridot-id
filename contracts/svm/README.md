@@ -16,9 +16,41 @@ introspection (secp256r1 owner passkey).
   - `tests/session.mjs` — session adversarial suite (24 cases: PDA isolation,
     forwarding bounds, protected invariants, replay, lifecycle; needs the mock
     forwarder below)
+  - `tests/recovery.mjs` — guardian time-lock recovery suite (set guardian,
+    initiate, cancel, premature/stale finalize rejections; the 3-day finalize
+    success leg needs a clock warp and is host-tested)
 - `mock-forwarder/` — adversarial test helper ONLY (never deployed beyond
   localnet): forwards received signer bits to a third program, proving what
   signer forwarding can and cannot move
+
+## Guardian time-lock recovery (discs 38–41)
+
+The 112-byte vault layout is unchanged; guardian and recovery state live in
+separate PDAs keyed by `(account_id, key_hash)`:
+
+- **Guardian config PDA** `["peridot_id", "guardian", account_id, key_hash]`,
+  34 bytes v1: `version u8 | guardian [32] | revision u8`. `set_guardian` (38,
+  owner passkey, V3 payload `op ‖ account_id ‖ nonce ‖ guardian ‖ expiry`)
+  creates it at revision 1 or bumps the stored revision (saturating). Setting
+  guardian to zero disables recovery (revision still bumps).
+- **Recovery ticket PDA** `["peridot_id", "recovery", account_id, key_hash]`,
+  76 bytes v1: `version u8 | new_authority [33] | old_authority [33] |
+  deadline i64 | guardian_revision u8`. `initiate_recovery` (39, guardian
+  signer) writes the ticket with `deadline = now + RECOVERY_DELAY_SECS`
+  (259_200 s = 3 days) and the current guardian revision; the guardian may
+  overwrite an existing valid ticket.
+- `cancel_recovery` (40, owner passkey, V3 payload `op ‖ account_id ‖ nonce ‖
+  expiry`) refunds ticket rent to the vault, closes the ticket, and burns the
+  owner nonce — allowed any time before finalize, including after the deadline.
+- `finalize_recovery` (41, permissionless, no data) requires the chain clock
+  at/after `deadline`, the guardian still enabled, the guardian revision
+  unchanged, and the vault authority still equal to the ticket `old_authority`
+  (rotation makes pending recoveries stale: `RecoveryStale`). It rotates the
+  vault authority, bumps session generation (revoking live sessions), burns
+  the nonce, refunds ticket rent, and closes the ticket.
+
+Additive errors after `V3Deprecated = 37`: `RecoveryNotFound = 38`,
+`RecoveryStale = 39`, `RecoveryNotReady = 40`.
 
 ## Prereqs
 

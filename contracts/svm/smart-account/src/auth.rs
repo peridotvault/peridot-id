@@ -104,6 +104,12 @@ pub const OP_CLOSE_CANCEL: u8 = 34;
 /// Op-tag equals the discriminant; binds the hash of all calls under one
 /// passkey assertion.
 pub const OP_EXECUTE_BATCH: u8 = 36;
+/// Guardian recovery (discriminators 38-41, V3 domain): owner-signed
+/// `set_guardian` (38) and `cancel_recovery` (40) carry these op-tags.
+/// `initiate_recovery` (39) is guardian-signed (not a passkey payload) and
+/// `finalize_recovery` (41) is permissionless — neither has an op-tag.
+pub const OP_SET_GUARDIAN: u8 = 38;
+pub const OP_CANCEL_RECOVERY: u8 = 40;
 
 /// Maximum authorization lifetime in seconds, enforced on-chain alongside expiry.
 /// Bounds cross-cluster replay: the same PDA exists on every cluster by design,

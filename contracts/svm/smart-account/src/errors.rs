@@ -126,6 +126,17 @@ pub enum PeridotError {
     /// 31-36 on `paperclip` first; error-code namespace is disjoint
     /// from B4's reserved instruction discriminants 22-29/30-32).
     V3Deprecated = 37,
+    /// Guardian recovery: `cancel_recovery`/`finalize_recovery` with no live
+    /// program-owned recovery ticket for this (account_id, key_hash).
+    /// Additive-only (new discriminant 38).
+    RecoveryNotFound = 38,
+    /// Guardian recovery: the pending ticket is stale — guardian disabled or
+    /// changed since initiation (`guardian_revision`), or the vault authority
+    /// rotated since initiation (`old_authority`). Additive-only (39).
+    RecoveryStale = 39,
+    /// Guardian recovery: `finalize_recovery` before the ticket `deadline`
+    /// (chain clock). Additive-only (40).
+    RecoveryNotReady = 40,
 }
 
 impl From<PeridotError> for ProgramError {

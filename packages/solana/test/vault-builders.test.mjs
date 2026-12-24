@@ -8,7 +8,12 @@ import { Keypair, PublicKey, SystemProgram } from "@solana/web3.js";
 const {
   buildInitTreasuryInstruction,
   buildAddAdminInstruction,
+  buildSetGuardianInstruction,
+  buildInitiateRecoveryInstruction,
+  buildCancelRecoveryInstruction,
+  buildFinalizeRecoveryInstruction,
   buildExecuteInstructionV5,
+  INSTRUCTIONS_SYSVAR,
   deriveProgramDataAddress,
   deriveRevenueConfigPda,
   deriveTreasuryPda,
@@ -82,4 +87,54 @@ test("execute V5 encodes max_total_fee after network_fee (WP1)", () => {
     1, networkFee, maxTotalFee + 1n, expiry, json, PID_PROGRAM_ID,
   );
   assert.notDeepEqual(Array.from(ix.data), Array.from(ix2.data));
+});
+
+test("guardian recovery builders encode exact account order and data (discs 38-41)", () => {
+  const vault = Keypair.generate().publicKey;
+  const config = Keypair.generate().publicKey;
+  const ticket = Keypair.generate().publicKey;
+  const payer = Keypair.generate().publicKey;
+  const guardianKey = Keypair.generate().publicKey;
+  const guardian32 = Buffer.alloc(32, 0x44);
+  const newAuth = Buffer.alloc(33, 0x02);
+  const json = Buffer.from('{"challenge":"x"}');
+  const nonce = 4n;
+  const expiry = 1_700_000_400;
+
+  const setIx = buildSetGuardianInstruction(vault, config, payer, nonce, guardian32, expiry, json, PID_PROGRAM_ID);
+  assert.equal(setIx.keys.length, 5);
+  assert.ok(setIx.keys[0].pubkey.equals(vault) && !setIx.keys[0].isSigner && setIx.keys[0].isWritable);
+  assert.ok(setIx.keys[1].pubkey.equals(config) && !setIx.keys[1].isSigner && setIx.keys[1].isWritable);
+  assert.ok(setIx.keys[2].pubkey.equals(payer) && setIx.keys[2].isSigner && setIx.keys[2].isWritable);
+  assert.ok(setIx.keys[3].pubkey.equals(INSTRUCTIONS_SYSVAR));
+  assert.ok(setIx.keys[4].pubkey.equals(SystemProgram.programId));
+  assert.deepEqual(Array.from(setIx.data), Array.from(Buffer.concat([
+    Buffer.from([38]), u64le(nonce), guardian32, i64le(expiry), u16le(json.length), json,
+  ])));
+  assert.throws(() => buildSetGuardianInstruction(vault, config, payer, nonce, Buffer.alloc(31), expiry, json, PID_PROGRAM_ID));
+
+  const initIx = buildInitiateRecoveryInstruction(vault, config, ticket, guardianKey, newAuth, PID_PROGRAM_ID);
+  assert.equal(initIx.keys.length, 5);
+  assert.ok(initIx.keys[0].pubkey.equals(vault) && !initIx.keys[0].isWritable);
+  assert.ok(initIx.keys[1].pubkey.equals(config) && !initIx.keys[1].isWritable);
+  assert.ok(initIx.keys[2].pubkey.equals(ticket) && initIx.keys[2].isWritable);
+  assert.ok(initIx.keys[3].pubkey.equals(guardianKey) && initIx.keys[3].isSigner && initIx.keys[3].isWritable);
+  assert.ok(initIx.keys[4].pubkey.equals(SystemProgram.programId));
+  assert.deepEqual(Array.from(initIx.data), Array.from(Buffer.concat([Buffer.from([39]), newAuth])));
+
+  const cancelIx = buildCancelRecoveryInstruction(vault, ticket, nonce, expiry, json, PID_PROGRAM_ID);
+  assert.equal(cancelIx.keys.length, 3);
+  assert.ok(cancelIx.keys[0].pubkey.equals(vault) && cancelIx.keys[0].isWritable);
+  assert.ok(cancelIx.keys[1].pubkey.equals(ticket) && cancelIx.keys[1].isWritable);
+  assert.ok(cancelIx.keys[2].pubkey.equals(INSTRUCTIONS_SYSVAR));
+  assert.deepEqual(Array.from(cancelIx.data), Array.from(Buffer.concat([
+    Buffer.from([40]), u64le(nonce), i64le(expiry), u16le(json.length), json,
+  ])));
+
+  const finIx = buildFinalizeRecoveryInstruction(vault, config, ticket, PID_PROGRAM_ID);
+  assert.equal(finIx.keys.length, 3);
+  assert.ok(finIx.keys[0].pubkey.equals(vault) && finIx.keys[0].isWritable);
+  assert.ok(finIx.keys[1].pubkey.equals(config) && !finIx.keys[1].isWritable);
+  assert.ok(finIx.keys[2].pubkey.equals(ticket) && finIx.keys[2].isWritable);
+  assert.deepEqual(Array.from(finIx.data), [41]);
 });

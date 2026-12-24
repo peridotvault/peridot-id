@@ -29,6 +29,17 @@ Builders: `deriveSessionAddress`, `deriveProgramDataAddress`,
 `buildRevokeSessionInstruction`, `buildCloseSessionInstruction`
 (`src/instructions.ts`, layouts match the program exactly).
 
+## Guardian recovery
+
+Guardian time-lock recovery (program discs 38–41): `set_guardian` (owner
+passkey), `initiate_recovery` (guardian signer), `cancel_recovery` (owner
+passkey), and permissionless `finalize_recovery` after 3 days. PDA helpers and
+payload builders: `deriveGuardianConfigAddress`, `deriveRecoveryTicketAddress`,
+`buildSetGuardianPayloadV3`, `buildCancelRecoveryPayloadV3`,
+`buildSetGuardianInstruction`, `buildInitiateRecoveryInstruction`,
+`buildCancelRecoveryInstruction`, `buildFinalizeRecoveryInstruction`
+(`IX_RECOVERY`, `OP_RECOVERY`, `RECOVERY_DELAY_SECS`).
+
 Scope note: this adapter is Solana-only. The EVM V4 permission layer (scoped
 session keys, ERC-7579, ERC-1271 — WHITEPAPER.md §10) lives in `@peridotvault/pid-evm`
 and `contracts/evm`; nothing in it ports to Solana (structurally different
