@@ -29,6 +29,8 @@ export const OP_EVM = {
   execute: 0x01,
   updateAuthority: 0x03,
   activate: 0x05,
+  setGuardian: 0x17,
+  cancelRecovery: 0x18,
 } as const;
 
 /** V4 permission domain (canonical). Disjoint from all SMART_ACCOUNT domains. */
@@ -489,7 +491,7 @@ export function buildExec7579Payload(args: {
   ]);
 }
 
-/** Owner-signed ERC-7579 `executeV4` payload: as above plus `maxTotalFee`. */
+/** Owner-signed ERC-7579 `executeV4` payload: as above plus `maxTotalFee` and the bound `feeRecipient`. */
 export function buildExec7579PayloadV4(args: {
   chainId: bigint | number;
   account: string;
@@ -500,6 +502,7 @@ export function buildExec7579PayloadV4(args: {
   deadline: bigint | number;
   feePolicyVersion: number;
   maxTotalFee: bigint | number;
+  feeRecipient: string;
 }): Uint8Array {
   return buildEvmPermissionPayload(OP_PERM.exec7579, [
     beUint(args.chainId, 32),
@@ -511,10 +514,11 @@ export function buildExec7579PayloadV4(args: {
     beUint(args.deadline, 8),
     beUint(args.feePolicyVersion, 2),
     beUint(args.maxTotalFee, 32),
+    addrBytes(args.feeRecipient),
   ]);
 }
 
-/** Owner-signed V4 `executeV4` payload: `DOMAIN_V4 ‖ OP_EXECUTE ‖ … ‖ maxTotalFee`. */
+/** Owner-signed V4 `executeV4` payload: `DOMAIN_V4 ‖ OP_EXECUTE ‖ … ‖ maxTotalFee ‖ feeRecipient`. */
 export function buildExecuteV4Payload(args: {
   chainId: bigint | number;
   account: string;
@@ -525,6 +529,7 @@ export function buildExecuteV4Payload(args: {
   deadline: bigint | number;
   feePolicyVersion: number;
   maxTotalFee: bigint | number;
+  feeRecipient: string;
 }): Uint8Array {
   return buildEvmAuthorizationPayloadV4(OP_EVM.execute, [
     beUint(args.chainId, 32),
@@ -536,10 +541,11 @@ export function buildExecuteV4Payload(args: {
     beUint(args.deadline, 8),
     beUint(args.feePolicyVersion, 2),
     beUint(args.maxTotalFee, 32),
+    addrBytes(args.feeRecipient),
   ]);
 }
 
-/** Owner-signed V4 `initializeV4` payload (fee-capped activation). */
+/** Owner-signed V4 `initializeV4` payload (fee-capped activation; binds `feeRecipient` after factory). */
 export function buildActivateV4Payload(args: {
   salt: Uint8Array;
   x: Uint8Array;
@@ -549,6 +555,7 @@ export function buildActivateV4Payload(args: {
   deadline: bigint | number;
   chainId: bigint | number;
   factory: string;
+  feeRecipient: string;
 }): Uint8Array {
   if (args.salt.length !== 32) throw new Error("salt must be 32 bytes");
   if (args.x.length !== 32 || args.y.length !== 32) throw new Error("authority coordinates must be 32+32 bytes");
@@ -561,6 +568,41 @@ export function buildActivateV4Payload(args: {
     beUint(args.deadline, 8),
     beUint(args.chainId, 32),
     addrBytes(args.factory),
+    addrBytes(args.feeRecipient),
+  ]);
+}
+
+/** Owner-signed guardian update payload (DOMAIN_V3, OP_SET_GUARDIAN).
+ * `keccak256(DOMAIN_V3 ‖ OP_SET_GUARDIAN ‖ chainid ‖ account ‖ nonce ‖ newGuardian ‖ deadline)`. */
+export function buildSetGuardianPayload(args: {
+  chainId: bigint | number;
+  account: string;
+  nonce: bigint | number;
+  newGuardian: string;
+  deadline: bigint | number;
+}): Uint8Array {
+  return buildEvmAuthorizationPayloadV3(OP_EVM.setGuardian, [
+    beUint(args.chainId, 32),
+    addrBytes(args.account),
+    beUint(args.nonce, 8),
+    addrBytes(args.newGuardian),
+    beUint(args.deadline, 8),
+  ]);
+}
+
+/** Owner-signed recovery cancel payload (DOMAIN_V3, OP_CANCEL_RECOVERY).
+ * `keccak256(DOMAIN_V3 ‖ OP_CANCEL_RECOVERY ‖ chainid ‖ account ‖ nonce ‖ deadline)`. */
+export function buildCancelRecoveryPayload(args: {
+  chainId: bigint | number;
+  account: string;
+  nonce: bigint | number;
+  deadline: bigint | number;
+}): Uint8Array {
+  return buildEvmAuthorizationPayloadV3(OP_EVM.cancelRecovery, [
+    beUint(args.chainId, 32),
+    addrBytes(args.account),
+    beUint(args.nonce, 8),
+    beUint(args.deadline, 8),
   ]);
 }
 

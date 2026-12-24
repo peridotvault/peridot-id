@@ -72,7 +72,17 @@ contract PeridotAccountTest is Test {
         );
     }
 
+    address constant FEE_RECIPIENT = address(0xFEE);
+
     function _actPayloadV4(bytes32 x, bytes32 y, uint16 policy, uint256 maxFee)
+        internal
+        view
+        returns (bytes32)
+    {
+        return _actPayloadV4(x, y, policy, maxFee, address(this));
+    }
+
+    function _actPayloadV4(bytes32 x, bytes32 y, uint16 policy, uint256 maxFee, address feeRecipient)
         internal
         view
         returns (bytes32)
@@ -88,7 +98,8 @@ contract PeridotAccountTest is Test {
                 maxFee,
                 DEADLINE,
                 block.chainid,
-                address(factory)
+                address(factory),
+                feeRecipient
             )
         );
     }
@@ -102,6 +113,19 @@ contract PeridotAccountTest is Test {
         uint256 maxFee,
         uint16 policy
     ) internal view returns (bytes32) {
+        return _exePayloadV4(account, nonce, to, value, deadline, maxFee, policy, address(this));
+    }
+
+    function _exePayloadV4(
+        address account,
+        uint64 nonce,
+        address to,
+        uint256 value,
+        uint64 deadline,
+        uint256 maxFee,
+        uint16 policy,
+        address feeRecipient
+    ) internal view returns (bytes32) {
         return keccak256(
             abi.encodePacked(
                 DOMAIN_V4,
@@ -114,7 +138,8 @@ contract PeridotAccountTest is Test {
                 keccak256(""),
                 deadline,
                 policy,
-                maxFee
+                maxFee,
+                feeRecipient
             )
         );
     }
@@ -155,8 +180,15 @@ contract PeridotAccountTest is Test {
         internal
         returns (bytes memory auth, bytes memory client, bytes32 r, bytes32 s)
     {
+        return _sigAct(x, y, policy, maxFee, address(this));
+    }
+
+    function _sigAct(bytes32 x, bytes32 y, uint16 policy, uint256 maxFee, address feeRecipient)
+        internal
+        returns (bytes memory auth, bytes memory client, bytes32 r, bytes32 s)
+    {
         auth = _authData();
-        client = _clientData(_actPayloadV4(x, y, policy, maxFee));
+        client = _clientData(_actPayloadV4(x, y, policy, maxFee, feeRecipient));
         bytes32 h = sha256(bytes.concat(auth, sha256(client)));
         (r, s) = _signLowS(1, h);
     }
@@ -170,8 +202,21 @@ contract PeridotAccountTest is Test {
         uint256 maxFee,
         uint16 policy
     ) internal returns (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) {
+        return _sigExe(account, nonce, to, value, deadline, maxFee, policy, address(this));
+    }
+
+    function _sigExe(
+        address account,
+        uint64 nonce,
+        address to,
+        uint256 value,
+        uint64 deadline,
+        uint256 maxFee,
+        uint16 policy,
+        address feeRecipient
+    ) internal returns (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) {
         auth = _authData();
-        client = _clientData(_exePayloadV4(account, nonce, to, value, deadline, maxFee, policy));
+        client = _clientData(_exePayloadV4(account, nonce, to, value, deadline, maxFee, policy, feeRecipient));
         bytes32 h = sha256(bytes.concat(auth, sha256(client)));
         (r, s) = _signLowS(1, h);
     }
@@ -191,7 +236,7 @@ contract PeridotAccountTest is Test {
         vm.deal(predicted, NETWORK_FEE + _protocolFee(NETWORK_FEE));
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigAct(GX, GY, POLICY, MAX_TOTAL_FEE);
         return PeridotAccount(payable(factory.deployAndInitV4(
-            PID_HASH, GX, GY, POLICY, MAX_TOTAL_FEE, DEADLINE, NETWORK_FEE,
+            PID_HASH, GX, GY, POLICY, MAX_TOTAL_FEE, DEADLINE, NETWORK_FEE, address(this),
             auth, client, r, s
         )));
     }
@@ -203,7 +248,7 @@ contract PeridotAccountTest is Test {
         vm.deal(predicted, NETWORK_FEE + _protocolFee(NETWORK_FEE));
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigAct(GX, GY, POLICY, MAX_TOTAL_FEE);
         address account = factory.deployAndInitV4(
-            PID_HASH, GX, GY, POLICY, MAX_TOTAL_FEE, DEADLINE, NETWORK_FEE,
+            PID_HASH, GX, GY, POLICY, MAX_TOTAL_FEE, DEADLINE, NETWORK_FEE, address(this),
             auth, client, r, s
         );
         assertEq(account, predicted);
@@ -246,7 +291,7 @@ contract PeridotAccountTest is Test {
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigAct(GX, GY, POLICY, MAX_TOTAL_FEE);
         vm.expectRevert(PeridotFactory.InitFailed.selector);
         factory.deployAndInitV4(
-            PID_HASH, NEW_X, NEW_Y, POLICY, MAX_TOTAL_FEE, DEADLINE, NETWORK_FEE,
+            PID_HASH, NEW_X, NEW_Y, POLICY, MAX_TOTAL_FEE, DEADLINE, NETWORK_FEE, address(this),
             auth, client, r, s
         );
     }
@@ -260,7 +305,7 @@ contract PeridotAccountTest is Test {
         address predicted = factory.predictBound(PID_HASH, GX, GY);
         vm.expectRevert(PeridotFactory.InitFailed.selector);
         factory.deployAndInitV4(
-            PID_HASH, GX, GY, POLICY, MAX_TOTAL_FEE, DEADLINE, NETWORK_FEE,
+            PID_HASH, GX, GY, POLICY, MAX_TOTAL_FEE, DEADLINE, NETWORK_FEE, address(this),
             _authData(), _clientData(_actPayloadV4(GX, GY, POLICY, MAX_TOTAL_FEE)),
             bytes32(uint256(1)), bytes32(uint256(2))
         );
@@ -281,7 +326,7 @@ contract PeridotAccountTest is Test {
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigAct(GX, GY, POLICY, 200 ether);
         vm.expectRevert(PeridotFactory.GasAnomaly.selector);
         factory.deployAndInitV4(
-            PID_HASH, GX, GY, POLICY, 200 ether, DEADLINE, bigFee,
+            PID_HASH, GX, GY, POLICY, 200 ether, DEADLINE, bigFee, address(this),
             auth, client, r, s
         );
     }
@@ -294,7 +339,7 @@ contract PeridotAccountTest is Test {
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigAct(GX, GY, POLICY, NETWORK_FEE);
         vm.expectRevert(PeridotFactory.InitFailed.selector);
         factory.deployAndInitV4(
-            PID_HASH, GX, GY, POLICY, NETWORK_FEE, DEADLINE, NETWORK_FEE,
+            PID_HASH, GX, GY, POLICY, NETWORK_FEE, DEADLINE, NETWORK_FEE, address(this),
             auth, client, r, s
         );
         assertEq(predicted.code.length, 0);
@@ -307,7 +352,7 @@ contract PeridotAccountTest is Test {
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigAct(GX, GY, 4, MAX_TOTAL_FEE);
         vm.expectRevert(PeridotFactory.InitFailed.selector);
         factory.deployAndInitV4(
-            PID_HASH, GX, GY, 4, MAX_TOTAL_FEE, DEADLINE, NETWORK_FEE,
+            PID_HASH, GX, GY, 4, MAX_TOTAL_FEE, DEADLINE, NETWORK_FEE, address(this),
             auth, client, r, s
         );
     }
@@ -321,7 +366,7 @@ contract PeridotAccountTest is Test {
         uint256 relayerBefore = address(this).balance;
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigAct(GX, GY, 3, MAX_TOTAL_FEE);
         address account = factory.deployAndInitV4(
-            PID_HASH, GX, GY, 3, MAX_TOTAL_FEE, DEADLINE, NETWORK_FEE,
+            PID_HASH, GX, GY, 3, MAX_TOTAL_FEE, DEADLINE, NETWORK_FEE, address(this),
             auth, client, r, s
         );
         assertEq(account, predicted);
@@ -331,21 +376,23 @@ contract PeridotAccountTest is Test {
 
     function test_DeployAndInitPermissionlessSubmitter() public {
         // AC-E1 (ANT-610): no relayer allowlist — ANY submitter with a valid
-        // user authorization deploys. The fee split follows the submitter:
-        // networkFee → submitter (payer), protocolFee → factory vault.
+        // user authorization deploys. The signed feeRecipient is paid, not the
+        // submitter (frontrun-proof): networkFee → feeRecipient, protocolFee → factory vault.
         address submitter = address(0xbEEF);
         uint256 protocolFee = _protocolFee(NETWORK_FEE);
         address predicted = factory.predictBound(PID_HASH, GX, GY);
         vm.deal(predicted, NETWORK_FEE + protocolFee);
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigAct(GX, GY, POLICY, MAX_TOTAL_FEE);
+        uint256 feeBefore = address(this).balance;
         vm.prank(submitter);
         address account = factory.deployAndInitV4(
-            PID_HASH, GX, GY, POLICY, MAX_TOTAL_FEE, DEADLINE, NETWORK_FEE,
+            PID_HASH, GX, GY, POLICY, MAX_TOTAL_FEE, DEADLINE, NETWORK_FEE, address(this),
             auth, client, r, s
         );
         assertEq(account, predicted);
         assertTrue(PeridotAccount(payable(account)).initialized());
-        assertEq(submitter.balance, NETWORK_FEE);
+        assertEq(submitter.balance, 0);
+        assertEq(address(this).balance, feeBefore + NETWORK_FEE);
         assertEq(address(factory).balance, protocolFee);
     }
 
@@ -358,7 +405,7 @@ contract PeridotAccountTest is Test {
         vm.expectRevert(PeridotFactory.InitFailed.selector);
         vm.prank(address(0xdead));
         factory.deployAndInitV4(
-            PID_HASH, GX, GY, POLICY, MAX_TOTAL_FEE, DEADLINE, NETWORK_FEE,
+            PID_HASH, GX, GY, POLICY, MAX_TOTAL_FEE, DEADLINE, NETWORK_FEE, address(this),
             _authData(), client, bytes32(0), bytes32(0)
         );
         assertEq(predicted.code.length, 0);
@@ -389,7 +436,7 @@ contract PeridotAccountTest is Test {
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) =
             _sigExe(address(account), 0, to, EXE_VALUE, DEADLINE, MAX_TOTAL_FEE, POLICY);
         account.executeV4(
-            to, EXE_VALUE, "", DEADLINE, POLICY, MAX_TOTAL_FEE, NETWORK_FEE,
+            to, EXE_VALUE, "", DEADLINE, POLICY, MAX_TOTAL_FEE, NETWORK_FEE, address(this),
             auth, client, r, s
         );
         assertEq(account.nonce(), 1);
@@ -421,7 +468,7 @@ contract PeridotAccountTest is Test {
             _sigExe(address(account), 0, address(0x1234), EXE_VALUE, DEADLINE, 200 ether, POLICY);
         vm.expectRevert(PeridotAccount.GasAnomaly.selector);
         account.executeV4(
-            address(0x1234), EXE_VALUE, "", DEADLINE, POLICY, 200 ether, bigFee,
+            address(0x1234), EXE_VALUE, "", DEADLINE, POLICY, 200 ether, bigFee, address(this),
             auth, client, r, s
         );
     }
@@ -435,7 +482,7 @@ contract PeridotAccountTest is Test {
             _sigExe(address(account), 0, address(0x1234), EXE_VALUE, DEADLINE, NETWORK_FEE, POLICY);
         vm.expectRevert(PeridotAccount.FeeExceedsMax.selector);
         account.executeV4(
-            address(0x1234), EXE_VALUE, "", DEADLINE, POLICY, NETWORK_FEE, NETWORK_FEE,
+            address(0x1234), EXE_VALUE, "", DEADLINE, POLICY, NETWORK_FEE, NETWORK_FEE, address(this),
             auth, client, r, s
         );
         assertEq(account.nonce(), 0);
@@ -449,7 +496,7 @@ contract PeridotAccountTest is Test {
             _sigExe(address(account), 0, address(0x1234), EXE_VALUE, DEADLINE, MAX_TOTAL_FEE, 4);
         vm.expectRevert(PeridotAccount.UnknownFeePolicy.selector);
         account.executeV4(
-            address(0x1234), EXE_VALUE, "", DEADLINE, 4, MAX_TOTAL_FEE, NETWORK_FEE,
+            address(0x1234), EXE_VALUE, "", DEADLINE, 4, MAX_TOTAL_FEE, NETWORK_FEE, address(this),
             auth, client, r, s
         );
     }
@@ -463,7 +510,7 @@ contract PeridotAccountTest is Test {
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) =
             _sigExe(address(account), 0, address(0x1234), EXE_VALUE, DEADLINE, MAX_TOTAL_FEE, 3);
         account.executeV4(
-            address(0x1234), EXE_VALUE, "", DEADLINE, 3, MAX_TOTAL_FEE, NETWORK_FEE,
+            address(0x1234), EXE_VALUE, "", DEADLINE, 3, MAX_TOTAL_FEE, NETWORK_FEE, address(this),
             auth, client, r, s
         );
         assertEq(account.nonce(), 1);
@@ -478,7 +525,7 @@ contract PeridotAccountTest is Test {
             _sigExe(address(account), 0, address(0x1234), 0, 999_999, MAX_TOTAL_FEE, POLICY);
         vm.expectRevert(PeridotAccount.Expired.selector);
         account.executeV4(
-            address(0x1234), 0, "", 999_999, POLICY, MAX_TOTAL_FEE, 0,
+            address(0x1234), 0, "", 999_999, POLICY, MAX_TOTAL_FEE, 0, address(this),
             auth, client, r, s
         );
     }
@@ -490,7 +537,7 @@ contract PeridotAccountTest is Test {
             _sigExe(address(account), 0, address(0x1234), 0, 1_000_601, MAX_TOTAL_FEE, POLICY);
         vm.expectRevert(PeridotAccount.Expired.selector);
         account.executeV4(
-            address(0x1234), 0, "", 1_000_601, POLICY, MAX_TOTAL_FEE, 0,
+            address(0x1234), 0, "", 1_000_601, POLICY, MAX_TOTAL_FEE, 0, address(this),
             auth, client, r, s
         );
     }
@@ -502,7 +549,7 @@ contract PeridotAccountTest is Test {
             _sigExe(address(account), 0, address(0x1234), 0, DEADLINE, MAX_TOTAL_FEE, POLICY);
         vm.expectRevert(PeridotAccount.InvalidChallenge.selector);
         account.executeV4(
-            address(0x1234), 0, "", DEADLINE, POLICY, MAX_TOTAL_FEE, 0,
+            address(0x1234), 0, "", DEADLINE, POLICY, MAX_TOTAL_FEE, 0, address(this),
             _authData(), badClient, r, s
         );
     }
@@ -531,7 +578,7 @@ contract PeridotAccountTest is Test {
         (bytes32 r, bytes32 s) = _signLowS(1, h);
         vm.expectRevert(PeridotAccount.InvalidChallenge.selector);
         account.executeV4(
-            address(0x1234), 0, "", DEADLINE, POLICY, MAX_TOTAL_FEE, 0,
+            address(0x1234), 0, "", DEADLINE, POLICY, MAX_TOTAL_FEE, 0, address(this),
             _authData(), legacyClient, r, s
         );
     }
@@ -547,7 +594,7 @@ contract PeridotAccountTest is Test {
         (bytes32 r, bytes32 s) = _signLowS(1, h);
         vm.deal(address(account), EXE_VALUE + NETWORK_FEE + _protocolFee(NETWORK_FEE));
         account.executeV4(
-            address(0x1234), EXE_VALUE, "", DEADLINE, POLICY, MAX_TOTAL_FEE, NETWORK_FEE,
+            address(0x1234), EXE_VALUE, "", DEADLINE, POLICY, MAX_TOTAL_FEE, NETWORK_FEE, address(this),
             foreignAuth, client, r, s
         );
         assertEq(account.nonce(), 1);
@@ -562,7 +609,7 @@ contract PeridotAccountTest is Test {
         (bytes32 r, bytes32 s) = _signLowS(1, h);
         vm.expectRevert(PeridotAccount.Unauthorized.selector);
         account.executeV4(
-            address(0x1234), 0, "", DEADLINE, POLICY, MAX_TOTAL_FEE, 0,
+            address(0x1234), 0, "", DEADLINE, POLICY, MAX_TOTAL_FEE, 0, address(this),
             noUv, client, r, s
         );
     }
@@ -576,7 +623,7 @@ contract PeridotAccountTest is Test {
             _sigExe(address(account), 0, address(0x1234), EXE_VALUE, DEADLINE, MAX_TOTAL_FEE, POLICY);
         vm.expectRevert(PeridotAccount.InsufficientFunds.selector);
         account.executeV4(
-            address(0x1234), EXE_VALUE, "", DEADLINE, POLICY, MAX_TOTAL_FEE, 1,
+            address(0x1234), EXE_VALUE, "", DEADLINE, POLICY, MAX_TOTAL_FEE, 1, address(this),
             auth, client, r, s
         );
     }
@@ -587,7 +634,7 @@ contract PeridotAccountTest is Test {
             _sigExe(address(account), 0, address(account), 0, DEADLINE, MAX_TOTAL_FEE, POLICY);
         vm.expectRevert(PeridotAccount.InvalidTarget.selector);
         account.executeV4(
-            address(account), 0, "", DEADLINE, POLICY, MAX_TOTAL_FEE, 0,
+            address(account), 0, "", DEADLINE, POLICY, MAX_TOTAL_FEE, 0, address(this),
             auth, client, r, s
         );
     }
@@ -648,7 +695,7 @@ contract PeridotAccountTest is Test {
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigAct(GX, GY, POLICY, MAX_TOTAL_FEE);
         vm.expectRevert(PeridotFactory.Paused.selector);
         factory.deployAndInitV4(
-            PID_HASH, GX, GY, POLICY, MAX_TOTAL_FEE, DEADLINE, NETWORK_FEE,
+            PID_HASH, GX, GY, POLICY, MAX_TOTAL_FEE, DEADLINE, NETWORK_FEE, address(this),
             auth, client, r, s
         );
         assertEq(predicted.code.length, 0);
@@ -657,7 +704,7 @@ contract PeridotAccountTest is Test {
         factory.setDeploysPaused(false);
         assertFalse(factory.deploysPaused());
         address account = factory.deployAndInitV4(
-            PID_HASH, GX, GY, POLICY, MAX_TOTAL_FEE, DEADLINE, NETWORK_FEE,
+            PID_HASH, GX, GY, POLICY, MAX_TOTAL_FEE, DEADLINE, NETWORK_FEE, address(this),
             auth, client, r, s
         );
         assertEq(account, predicted);
@@ -675,7 +722,7 @@ contract PeridotAccountTest is Test {
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) =
             _sigExe(address(account), 0, to, EXE_VALUE, DEADLINE, MAX_TOTAL_FEE, POLICY);
         account.executeV4(
-            to, EXE_VALUE, "", DEADLINE, POLICY, MAX_TOTAL_FEE, NETWORK_FEE,
+            to, EXE_VALUE, "", DEADLINE, POLICY, MAX_TOTAL_FEE, NETWORK_FEE, address(this),
             auth, client, r, s
         );
         assertEq(to.balance, EXE_VALUE);
@@ -773,6 +820,358 @@ contract PeridotAccountTest is Test {
     function test_LogPayload() public view {
         address account = factory.predictBound(PID_HASH, GX, GY);
         console.logBytes32(_exePayloadV4(account, 0, address(0x1234), EXE_VALUE, DEADLINE, MAX_TOTAL_FEE, POLICY));
+    }
+
+    // --- feeRecipient binding (owner execute / 7579 / activation) ---
+
+    function _sigAny(uint256 privKey, bytes32 payload)
+        internal
+        returns (bytes memory auth, bytes memory client, bytes32 r, bytes32 s)
+    {
+        auth = _authData();
+        client = _clientData(payload);
+        bytes32 h = sha256(bytes.concat(auth, sha256(client)));
+        (r, s) = _signLowS(privKey, h);
+    }
+
+    function _exec7579PayloadA(
+        address account,
+        uint64 n_,
+        address target,
+        uint256 value,
+        bytes memory data,
+        uint64 deadline,
+        uint16 policy,
+        uint256 maxFee,
+        address feeRecipient
+    ) internal view returns (bytes32) {
+        return keccak256(
+            abi.encodePacked(
+                "PID|EVM|PERMISSION|v2", uint8(0x15), block.chainid, account, n_, target, value,
+                keccak256(data), deadline, policy, maxFee, feeRecipient
+            )
+        );
+    }
+
+    function test_ExecuteV4PaysBoundFeeRecipient() public {
+        PeridotAccount account = _deployV4();
+        address to = address(0x1234);
+        uint256 protocolFee = _protocolFee(NETWORK_FEE);
+        vm.deal(address(account), EXE_VALUE + NETWORK_FEE + protocolFee);
+        uint256 recipientBefore = FEE_RECIPIENT.balance;
+        uint256 submitterBefore = address(this).balance;
+        uint256 factoryBefore = address(factory).balance;
+        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) =
+            _sigExe(address(account), 0, to, EXE_VALUE, DEADLINE, MAX_TOTAL_FEE, POLICY, FEE_RECIPIENT);
+        account.executeV4(
+            to, EXE_VALUE, "", DEADLINE, POLICY, MAX_TOTAL_FEE, NETWORK_FEE, FEE_RECIPIENT,
+            auth, client, r, s
+        );
+        assertEq(FEE_RECIPIENT.balance, recipientBefore + NETWORK_FEE, "signed recipient paid");
+        assertEq(address(this).balance, submitterBefore, "submitter not paid");
+        assertEq(address(factory).balance, factoryBefore + protocolFee, "protocol fee to vault");
+    }
+
+    function test_ExecuteV4RejectsSubstitutedFeeRecipient() public {
+        PeridotAccount account = _deployV4();
+        address to = address(0x1234);
+        vm.deal(address(account), EXE_VALUE + NETWORK_FEE + _protocolFee(NETWORK_FEE));
+        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) =
+            _sigExe(address(account), 0, to, EXE_VALUE, DEADLINE, MAX_TOTAL_FEE, POLICY, FEE_RECIPIENT);
+        vm.expectRevert(PeridotAccount.InvalidChallenge.selector);
+        account.executeV4(
+            to, EXE_VALUE, "", DEADLINE, POLICY, MAX_TOTAL_FEE, NETWORK_FEE, address(0xCAFE),
+            auth, client, r, s
+        );
+        assertEq(account.nonce(), 0);
+    }
+
+    function test_ExecuteV4RejectsZeroFeeRecipient() public {
+        PeridotAccount account = _deployV4();
+        address to = address(0x1234);
+        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) =
+            _sigExe(address(account), 0, to, EXE_VALUE, DEADLINE, MAX_TOTAL_FEE, POLICY, FEE_RECIPIENT);
+        vm.expectRevert(PeridotAccount.ZeroAuthority.selector);
+        account.executeV4(
+            to, EXE_VALUE, "", DEADLINE, POLICY, MAX_TOTAL_FEE, NETWORK_FEE, address(0),
+            auth, client, r, s
+        );
+    }
+
+    function test_DeployAndInitV4PaysBoundFeeRecipient() public {
+        uint256 protocolFee = _protocolFee(NETWORK_FEE);
+        address predicted = factory.predictBound(PID_HASH, GX, GY);
+        vm.deal(predicted, NETWORK_FEE + protocolFee);
+        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) =
+            _sigAct(GX, GY, POLICY, MAX_TOTAL_FEE, FEE_RECIPIENT);
+        uint256 recipientBefore = FEE_RECIPIENT.balance;
+        address submitter = address(0xbEEF);
+        vm.prank(submitter);
+        address account = factory.deployAndInitV4(
+            PID_HASH, GX, GY, POLICY, MAX_TOTAL_FEE, DEADLINE, NETWORK_FEE, FEE_RECIPIENT,
+            auth, client, r, s
+        );
+        assertEq(account, predicted);
+        assertEq(FEE_RECIPIENT.balance, recipientBefore + NETWORK_FEE, "signed feeRecipient paid");
+        assertEq(submitter.balance, 0, "frontrunner submitter not paid");
+        assertEq(address(factory).balance, protocolFee);
+    }
+
+    function test_DeployAndInitV4RejectsSubstitutedFeeRecipient() public {
+        address predicted = factory.predictBound(PID_HASH, GX, GY);
+        vm.deal(predicted, NETWORK_FEE + _protocolFee(NETWORK_FEE));
+        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) =
+            _sigAct(GX, GY, POLICY, MAX_TOTAL_FEE, FEE_RECIPIENT);
+        vm.prank(address(0xbEEF));
+        vm.expectRevert(PeridotFactory.InitFailed.selector);
+        factory.deployAndInitV4(
+            PID_HASH, GX, GY, POLICY, MAX_TOTAL_FEE, DEADLINE, NETWORK_FEE, address(0xCAFE),
+            auth, client, r, s
+        );
+        assertEq(predicted.code.length, 0);
+    }
+
+    function test_DeployAndInitV4RejectsZeroFeeRecipient() public {
+        address predicted = factory.predictBound(PID_HASH, GX, GY);
+        vm.deal(predicted, NETWORK_FEE + _protocolFee(NETWORK_FEE));
+        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) =
+            _sigAct(GX, GY, POLICY, MAX_TOTAL_FEE, address(0));
+        vm.expectRevert(PeridotFactory.InitFailed.selector);
+        factory.deployAndInitV4(
+            PID_HASH, GX, GY, POLICY, MAX_TOTAL_FEE, DEADLINE, NETWORK_FEE, address(0),
+            auth, client, r, s
+        );
+    }
+
+    function test_7579ExecuteV4PaysBoundFeeRecipient() public {
+        PeridotAccount account = _deployV4();
+        address to = address(0x1234);
+        uint256 protocolFee = _protocolFee(NETWORK_FEE);
+        vm.deal(address(account), EXE_VALUE + NETWORK_FEE + protocolFee);
+        bytes32 payload = _exec7579PayloadA(
+            address(account), 0, to, EXE_VALUE, "", DEADLINE, POLICY, MAX_TOTAL_FEE, FEE_RECIPIENT
+        );
+        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigAny(1, payload);
+        uint256 recipientBefore = FEE_RECIPIENT.balance;
+        uint256 submitterBefore = address(this).balance;
+        uint256 factoryBefore = address(factory).balance;
+        account.executeV4(
+            bytes32(0),
+            abi.encode(
+                to, EXE_VALUE, "", DEADLINE, POLICY, MAX_TOTAL_FEE, NETWORK_FEE, FEE_RECIPIENT,
+                auth, client, r, s
+            )
+        );
+        assertEq(FEE_RECIPIENT.balance, recipientBefore + NETWORK_FEE);
+        assertEq(address(this).balance, submitterBefore);
+        assertEq(address(factory).balance, factoryBefore + protocolFee);
+        assertEq(account.nonce(), 1);
+
+        // Substituted feeRecipient after signing → InvalidChallenge, no nonce burn.
+        bytes32 payload2 = _exec7579PayloadA(
+            address(account), 1, to, 0, "", DEADLINE, POLICY, 0, FEE_RECIPIENT
+        );
+        (auth, client, r, s) = _sigAny(1, payload2);
+        vm.expectRevert(PeridotAccount.InvalidChallenge.selector);
+        account.executeV4(
+            bytes32(0),
+            abi.encode(
+                to, uint256(0), "", DEADLINE, POLICY, 0, 0, address(0xCAFE), auth, client, r, s
+            )
+        );
+        assertEq(account.nonce(), 1);
+
+        // Zero feeRecipient rejected pre-verify.
+        vm.expectRevert(PeridotAccount.ZeroAuthority.selector);
+        account.executeV4(
+            bytes32(0),
+            abi.encode(to, uint256(0), "", DEADLINE, POLICY, 0, 0, address(0), auth, client, r, s)
+        );
+    }
+
+    // --- guardian time-lock recovery ---
+
+    function _setGuardianPayload(address account, uint64 n_, address newGuardian, uint64 deadline)
+        internal
+        view
+        returns (bytes32)
+    {
+        return keccak256(
+            abi.encodePacked(DOMAIN_V3, uint8(0x17), block.chainid, account, n_, newGuardian, deadline)
+        );
+    }
+
+    function _cancelRecoveryPayload(address account, uint64 n_, uint64 deadline)
+        internal
+        view
+        returns (bytes32)
+    {
+        return keccak256(
+            abi.encodePacked(DOMAIN_V3, uint8(0x18), block.chainid, account, n_, deadline)
+        );
+    }
+
+    function _setGuardian(PeridotAccount account, address g) internal {
+        bytes32 p = _setGuardianPayload(address(account), account.nonce(), g, DEADLINE);
+        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigAny(1, p);
+        account.setGuardian(g, DEADLINE, auth, client, r, s);
+    }
+
+    function test_RecoverySetGuardianOwnerOnly() public {
+        PeridotAccount account = _deployV4();
+        address guardian = address(0x9001);
+        bytes32 p = _setGuardianPayload(address(account), 0, guardian, DEADLINE);
+        // Non-owner signature is rejected.
+        (bytes memory a, bytes memory c, bytes32 r, bytes32 s) = _sigAny(2, p);
+        vm.expectRevert(PeridotAccount.Unauthorized.selector);
+        account.setGuardian(guardian, DEADLINE, a, c, r, s);
+        assertEq(account.guardian(), address(0));
+        // Expired deadline rejected.
+        bytes32 pExpired = _setGuardianPayload(address(account), 0, guardian, 999_999);
+        (a, c, r, s) = _sigAny(1, pExpired);
+        vm.expectRevert(PeridotAccount.Expired.selector);
+        account.setGuardian(guardian, 999_999, a, c, r, s);
+        // Owner sets: nonce increments, event matches.
+        (bytes memory oa, bytes memory oc, bytes32 orr, bytes32 os) = _sigAny(1, p);
+        vm.expectEmit(false, false, false, true, address(account));
+        emit PeridotAccount.GuardianUpdated(guardian, 0);
+        account.setGuardian(guardian, DEADLINE, oa, oc, orr, os);
+        assertEq(account.guardian(), guardian);
+        assertEq(account.nonce(), 1);
+        // Zero disables recovery.
+        _setGuardian(account, address(0));
+        assertEq(account.guardian(), address(0));
+        assertEq(account.nonce(), 2);
+        vm.expectRevert(PeridotAccount.NotGuardian.selector);
+        vm.prank(guardian);
+        account.initiateRecovery(NEW_X, NEW_Y);
+    }
+
+    function test_RecoveryInitiateGuardianOnlyAndPendingReject() public {
+        PeridotAccount account = _deployV4();
+        vm.expectRevert(PeridotAccount.NotGuardian.selector);
+        account.initiateRecovery(NEW_X, NEW_Y); // no guardian set
+        _setGuardian(account, address(0x9001));
+        vm.expectRevert(PeridotAccount.NotGuardian.selector);
+        vm.prank(address(0xdead));
+        account.initiateRecovery(NEW_X, NEW_Y);
+        vm.expectRevert(PeridotAccount.ZeroAuthority.selector);
+        vm.prank(address(0x9001));
+        account.initiateRecovery(bytes32(0), bytes32(0));
+        uint64 expectedAfter = uint64(block.timestamp) + 3 days;
+        vm.prank(address(0x9001));
+        account.initiateRecovery(NEW_X, NEW_Y);
+        (bytes32 rx, bytes32 ry, uint64 execAfter) = account.recoveryRequest();
+        assertEq(rx, NEW_X);
+        assertEq(ry, NEW_Y);
+        assertEq(execAfter, expectedAfter);
+        assertEq(account.RECOVERY_DELAY(), 3 days);
+        vm.expectRevert(PeridotAccount.RecoveryPending.selector);
+        vm.prank(address(0x9001));
+        account.initiateRecovery(NEW_X, NEW_Y);
+    }
+
+    function test_RecoveryCancelOwnerOnly() public {
+        PeridotAccount account = _deployV4();
+        bytes32 pNone = _cancelRecoveryPayload(address(account), account.nonce(), DEADLINE);
+        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigAny(1, pNone);
+        vm.expectRevert(PeridotAccount.RecoveryNotFound.selector);
+        account.cancelRecovery(DEADLINE, auth, client, r, s);
+        _setGuardian(account, address(0x9001));
+        vm.prank(address(0x9001));
+        account.initiateRecovery(NEW_X, NEW_Y);
+        // Session/non-owner key cannot cancel.
+        bytes32 pc = _cancelRecoveryPayload(address(account), account.nonce(), DEADLINE);
+        (auth, client, r, s) = _sigAny(2, pc);
+        vm.expectRevert(PeridotAccount.Unauthorized.selector);
+        account.cancelRecovery(DEADLINE, auth, client, r, s);
+        // Owner cancels: request cleared, nonce bumped.
+        uint64 nBefore = account.nonce();
+        (auth, client, r, s) = _sigAny(1, pc);
+        account.cancelRecovery(DEADLINE, auth, client, r, s);
+        (bytes32 rx, bytes32 ry, uint64 execAfter) = account.recoveryRequest();
+        assertEq(rx, bytes32(0));
+        assertEq(ry, bytes32(0));
+        assertEq(execAfter, 0);
+        assertEq(account.nonce(), nBefore + 1);
+        // No pending request now.
+        bytes32 pc2 = _cancelRecoveryPayload(address(account), account.nonce(), DEADLINE);
+        (auth, client, r, s) = _sigAny(1, pc2);
+        vm.expectRevert(PeridotAccount.RecoveryNotFound.selector);
+        account.cancelRecovery(DEADLINE, auth, client, r, s);
+    }
+
+    // P-256 privkey 2 pubkey (used as the recovered authority).
+    bytes32 constant SX = 0x7cf27b188d034f7e8a52380304b51ac3c08969e277f21b35a60b48fc47669978;
+    bytes32 constant SY = 0x07775510db8ed040293d9ac69f7430dbba7dade63ce982299e04b79d227873d1;
+
+    function test_RecoveryFinalizeEarlyRejectAndMatureRotates() public {
+        PeridotAccount account = _deployV4();
+        _setGuardian(account, address(0x9001));
+        vm.expectRevert(PeridotAccount.RecoveryNotFound.selector);
+        account.finalizeRecovery();
+        vm.prank(address(0x9001));
+        account.initiateRecovery(SX, SY);
+        vm.expectRevert(PeridotAccount.RecoveryNotReady.selector);
+        account.finalizeRecovery();
+        uint64 executeAfter = uint64(block.timestamp) + 3 days;
+        vm.warp(executeAfter);
+        uint64 nonceBefore = account.nonce();
+        uint8 genBefore = account.sessionGeneration();
+        vm.expectEmit(false, false, false, true, address(account));
+        emit PeridotAccount.AuthorityUpdated(SX, SY, nonceBefore);
+        vm.expectEmit(false, false, false, true, address(account));
+        emit PeridotAccount.RecoveryFinalized(SX, SY);
+        vm.prank(address(0xdead)); // permissionless
+        account.finalizeRecovery();
+        assertEq(account.authorityX(), SX);
+        assertEq(account.authorityY(), SY);
+        assertEq(account.sessionGeneration(), genBefore + 1);
+        assertEq(account.nonce(), nonceBefore + 1);
+        (bytes32 rx, bytes32 ry, uint64 execAfter) = account.recoveryRequest();
+        assertEq(rx, bytes32(0));
+        assertEq(execAfter, 0);
+        // Old key is dead.
+        uint64 dl = uint64(block.timestamp) + 100;
+        bytes32 pOld = _exePayloadV4(address(account), account.nonce(), address(0x1234), 0, dl, 0, POLICY, address(this));
+        (bytes memory oa, bytes memory oc, bytes32 orr, bytes32 os) = _sigAny(1, pOld);
+        vm.expectRevert(PeridotAccount.Unauthorized.selector);
+        account.executeV4(address(0x1234), 0, "", dl, POLICY, 0, 0, address(this), oa, oc, orr, os);
+        // New key works (sign with privkey 2).
+        bytes32 pNew = _exePayloadV4(address(account), account.nonce(), address(0x1234), 0, dl, 0, POLICY, address(this));
+        (bytes memory na, bytes memory nc, bytes32 nr, bytes32 ns) = _sigAny(2, pNew);
+        account.executeV4(address(0x1234), 0, "", dl, POLICY, 0, 0, address(this), na, nc, nr, ns);
+        assertEq(account.nonce(), nonceBefore + 2);
+    }
+
+    function test_RecoveryUpdateAuthorityAndSetGuardianClearPending() public {
+        PeridotAccount account = _deployV4();
+        _setGuardian(account, address(0x9001));
+        vm.prank(address(0x9001));
+        account.initiateRecovery(NEW_X, NEW_Y);
+        // Another setGuardian clears the pending request.
+        _setGuardian(account, address(0x9002));
+        (bytes32 rx,, uint64 execAfter) = account.recoveryRequest();
+        assertEq(rx, bytes32(0));
+        assertEq(execAfter, 0);
+        // Pending again, then owner rotation by old key clears it.
+        vm.prank(address(0x9002));
+        account.initiateRecovery(NEW_X, NEW_Y);
+        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigRot(address(account), account.nonce());
+        account.updateAuthority(NEW_X, NEW_Y, DEADLINE, auth, client, r, s);
+        (rx,, execAfter) = account.recoveryRequest();
+        assertEq(rx, bytes32(0));
+        assertEq(execAfter, 0);
+        vm.expectRevert(PeridotAccount.RecoveryNotFound.selector);
+        account.finalizeRecovery();
+    }
+
+    function test_RecoveryFinalizeRejectsZeroNewAuthority() public {
+        PeridotAccount account = _deployV4();
+        // Fabricate a pending request with a zero key (never creatable via initiate).
+        vm.store(address(account), bytes32(uint256(48)), bytes32(uint256(uint64(block.timestamp))));
+        vm.expectRevert(PeridotAccount.ZeroAuthority.selector);
+        account.finalizeRecovery();
     }
 
     // --- base64url (test-local, mirrors Base64Url.decode alphabet) ---

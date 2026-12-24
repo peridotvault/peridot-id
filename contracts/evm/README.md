@@ -10,6 +10,12 @@ frozen. Nothing in V4 ports to Solana.
 
 ## Contracts
 
+- Guardian time-lock recovery (both implementations): owner-signed `setGuardian` /
+  `cancelRecovery` (DOMAIN_V3, ops `0x17`/`0x18`), guardian-only `initiateRecovery`
+  (one pending request, `RECOVERY_DELAY = 3 days`), permissionless `finalizeRecovery`
+  after the delay (rotates authority, bumps session generation, increments nonce);
+  `updateAuthority` and `setGuardian` clear any pending recovery. Owner `executeV4`
+  / activation payloads bind `feeRecipient` (signed, paid `networkFee`).
 - `src/smart-account/PeridotAccount.sol` — passkey-owned account, V3 authorization + fee schema
   (`contracts/WHITEPAPER.md` §§2–3, canonical): the `secp256r1` authority is set on
   the passkey-bound `initialize`; `execute` / `updateAuthority` verify a WebAuthn

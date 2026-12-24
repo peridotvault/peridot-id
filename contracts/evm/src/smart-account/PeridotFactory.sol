@@ -203,6 +203,9 @@ contract PeridotFactory {
     /// user-approved `maxTotalFee`. Gas sanity is enforced on this frame exactly
     /// as in `deployAndInit`. Salt derivation is identically PID-key bound
     /// (ANT-866/B1): `salt = keccak256(pidHash ‖ x ‖ y)` derived here.
+    /// Fee recipient: `feeRecipient` is bound in the signed activation payload
+    /// (appended after `_factory`) and is the ONLY address paid `networkFee` —
+    /// a frontrunner cannot redirect the activation fee to themselves.
     function deployAndInitV4(
         bytes32 pidHash,
         bytes32 x,
@@ -211,6 +214,7 @@ contract PeridotFactory {
         uint256 maxTotalFee,
         uint64 deadline,
         uint256 networkFee,
+        address feeRecipient,
         bytes calldata authenticatorData,
         bytes calldata clientDataJSON,
         bytes32 r,
@@ -233,7 +237,7 @@ contract PeridotFactory {
                     deadline,
                     networkFee,
                     address(this),
-                    msg.sender,
+                    feeRecipient,
                     authenticatorData,
                     clientDataJSON,
                     r,

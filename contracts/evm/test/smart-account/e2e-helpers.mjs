@@ -105,12 +105,12 @@ export const DOMAIN_PERM_V3 = Buffer.from("PID|EVM|PERMISSION|v3", "ascii");
 const DOMAIN_PERM_V1 = Buffer.from("PID|EVM|PERMISSION|v1", "ascii");
 const DOMAIN_PERM = DOMAIN_PERM_V2;
 
-export function actPayloadV3({ salt, x, y, feePolicyVersion, deadline, chainId, factory }) {
+export function actPayloadV3({ salt, x, y, feePolicyVersion, deadline, chainId, factory, feeRecipient }) {
   return keccak(Buffer.concat([
     DOMAIN_V3, Buffer.from([0x05]),
     b32(salt), b32(x), b32(y),
     u8(feePolicyVersion, 2), u8(deadline, 8), u8(chainId, 32),
-    addrBuf(factory),
+    addrBuf(factory), addrBuf(feeRecipient),
   ]));
 }
 
@@ -130,12 +130,12 @@ export function exePayloadV3({ chainId, account, nonce, to, value, dataHash, dea
 // --- V4 owner-execute payload: as V3 plus the user-approved maxTotalFee,
 // verified under DOMAIN_V4 with total ≤ maxTotalFee (FeeExceedsMax) ---
 
-export function exePayloadV4({ chainId, account, nonce, to, value, dataHash, deadline, feePolicyVersion, maxTotalFee }) {
+export function exePayloadV4({ chainId, account, nonce, to, value, dataHash, deadline, feePolicyVersion, maxTotalFee, feeRecipient }) {
   return keccak(Buffer.concat([
     DOMAIN_V4, Buffer.from([0x01]),
     u8(chainId, 32), addrBuf(account), u8(nonce, 8),
     addrBuf(to), u8(value, 32), b32(dataHash),
-    u8(deadline, 8), u8(feePolicyVersion, 2), u8(maxTotalFee, 32),
+    u8(deadline, 8), u8(feePolicyVersion, 2), u8(maxTotalFee, 32), addrBuf(feeRecipient),
   ]));
 }
 
@@ -159,10 +159,10 @@ export function executeData({ to, value, data, deadline, feePolicyVersion, netwo
   ).trim();
 }
 
-export function executeV4Data({ to, value, data, deadline, feePolicyVersion, maxTotalFee, networkFee, authData, clientDataJSON, r, s }) {
+export function executeV4Data({ to, value, data, deadline, feePolicyVersion, maxTotalFee, networkFee, feeRecipient, authData, clientDataJSON, r, s }) {
   return execSync(
-    `${CAST} calldata "executeV4(address,uint256,bytes,uint64,uint16,uint256,uint256,bytes,bytes,bytes32,bytes32)" ` +
-    `${to} ${value} ${hx(data)} ${deadline} ${feePolicyVersion} ${maxTotalFee} ${networkFee} ${hx(authData)} ${hx(clientDataJSON)} ${hx(r)} ${hx(s)}`,
+    `${CAST} calldata "executeV4(address,uint256,bytes,uint64,uint16,uint256,uint256,address,bytes,bytes,bytes32,bytes32)" ` +
+    `${to} ${value} ${hx(data)} ${deadline} ${feePolicyVersion} ${maxTotalFee} ${networkFee} ${feeRecipient} ${hx(authData)} ${hx(clientDataJSON)} ${hx(r)} ${hx(s)}`,
     { encoding: "utf8" },
   ).trim();
 }
@@ -248,19 +248,19 @@ export const DOMAIN_V4 = Buffer.from("PID|EVM|SMART_ACCOUNT|v4", "ascii");
 export const MODE_BATCH = "0x0100000000000000000000000000000000000000000000000000000000000000";
 const MODE_BATCH_BUF = Buffer.from(MODE_BATCH.slice(2), "hex");
 
-export function actPayloadV4({ salt, x, y, feePolicyVersion, maxTotalFee, deadline, chainId, factory }) {
+export function actPayloadV4({ salt, x, y, feePolicyVersion, maxTotalFee, deadline, chainId, factory, feeRecipient }) {
   return keccak(Buffer.concat([
     DOMAIN_V4, Buffer.from([0x05]),
     b32(salt), b32(x), b32(y),
     u8(feePolicyVersion, 2), u8(maxTotalFee, 32), u8(deadline, 8), u8(chainId, 32),
-    addrBuf(factory),
+    addrBuf(factory), addrBuf(feeRecipient),
   ]));
 }
 
-export function deployAndInitV4Data({ pidHash, x, y, feePolicyVersion, maxTotalFee, deadline, networkFee, authData, clientDataJSON, r, s }) {
+export function deployAndInitV4Data({ pidHash, x, y, feePolicyVersion, maxTotalFee, deadline, networkFee, feeRecipient, authData, clientDataJSON, r, s }) {
   return execSync(
-    `${CAST} calldata "deployAndInitV4(bytes32,bytes32,bytes32,uint16,uint256,uint64,uint256,bytes,bytes,bytes32,bytes32)" ` +
-    `${hx(pidHash)} ${hx(x)} ${hx(y)} ${feePolicyVersion} ${maxTotalFee} ${deadline} ${networkFee} ${hx(authData)} ${hx(clientDataJSON)} ${hx(r)} ${hx(s)}`,
+    `${CAST} calldata "deployAndInitV4(bytes32,bytes32,bytes32,uint16,uint256,uint64,uint256,address,bytes,bytes,bytes32,bytes32)" ` +
+    `${hx(pidHash)} ${hx(x)} ${hx(y)} ${feePolicyVersion} ${maxTotalFee} ${deadline} ${networkFee} ${feeRecipient} ${hx(authData)} ${hx(clientDataJSON)} ${hx(r)} ${hx(s)}`,
     { encoding: "utf8" },
   ).trim();
 }
@@ -287,11 +287,11 @@ export function opsHash({ targets, values, datas }) {
   return keccak(abiEncode("f(address[],uint256[],bytes[])", strArr(targets), strArr(values), hexArr(datas)));
 }
 
-export function batchOwnerPayload({ chainId, account, nonce, opsHash: h, deadline, feePolicyVersion, maxTotalFee }) {
+export function batchOwnerPayload({ chainId, account, nonce, opsHash: h, deadline, feePolicyVersion, maxTotalFee, feeRecipient }) {
   return keccak(Buffer.concat([
     DOMAIN_PERM, Buffer.from([0x15]), MODE_BATCH_BUF,
     u8(chainId, 32), addrBuf(account), u8(nonce, 8), b32(h),
-    u8(deadline, 8), u8(feePolicyVersion, 2), u8(maxTotalFee, 32),
+    u8(deadline, 8), u8(feePolicyVersion, 2), u8(maxTotalFee, 32), addrBuf(feeRecipient),
   ]));
 }
 
@@ -304,11 +304,11 @@ export function batchSessionPayload({ chainId, account, permissionId: pid, seq, 
   ]));
 }
 
-export function batchOwnerInner({ targets, values, datas, deadline, feePolicyVersion, maxTotalFee, networkFee, authData, clientDataJSON, r, s }) {
+export function batchOwnerInner({ targets, values, datas, deadline, feePolicyVersion, maxTotalFee, networkFee, feeRecipient, authData, clientDataJSON, r, s }) {
   return "0x" + abiEncode(
-    "f(address[],uint256[],bytes[],uint64,uint16,uint256,uint256,bytes,bytes,bytes32,bytes32)",
+    "f(address[],uint256[],bytes[],uint64,uint16,uint256,uint256,address,bytes,bytes,bytes32,bytes32)",
     strArr(targets), strArr(values), hexArr(datas),
-    String(deadline), String(feePolicyVersion), String(maxTotalFee), String(networkFee),
+    String(deadline), String(feePolicyVersion), String(maxTotalFee), String(networkFee), feeRecipient,
     hx(authData), hx(clientDataJSON), hx(r), hx(s),
   ).toString("hex");
 }

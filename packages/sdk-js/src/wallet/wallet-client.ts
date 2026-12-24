@@ -120,6 +120,8 @@ export interface EvmExecuteQuoteView {
   smartAccountAddress: string;
   chainId: string;
   chain?: { namespace: "eip155"; reference: string };
+  /** Relayer fee recipient to bind into the signed V4 execute payload. */
+  feeRecipient?: string;
 }
 
 export interface ExecuteMetaInput {
@@ -293,6 +295,8 @@ export interface EvmActivationView {
   maxTotalFee: string;
   feePolicyVersion: number;
   chainMinBaseUnits: string;
+  /** Relayer fee recipient to bind into the signed V4 activation payload. */
+  feeRecipient?: string;
   /**
    * Present on submit results when the signed version trails the active
    * policy by one (NFR-6). Non-blocking — render as a notice.
@@ -841,6 +845,9 @@ export class PeridotWallet {
         throw new Error("Fee quote is missing the smart-account address");
       }
       if (!/^\d+$/.test(raw.nonce ?? "")) throw new Error("Fee quote is missing the account nonce");
+      if (!/^0x[0-9a-fA-F]{40}$/.test(raw.feeRecipient ?? "")) {
+        throw new Error("Fee quote is missing the relayer fee recipient — nothing was signed");
+      }
       const { chain: _chain, ...feeRaw } = raw;
       const normalized = normalizeFeeQuote(feeRaw);
       return { raw, normalized };
@@ -862,6 +869,7 @@ export class PeridotWallet {
         deadline,
         feePolicyVersion: quote.normalized.feePolicyVersion,
         maxTotalFee: BigInt(quote.normalized.maxTotalFee),
+        feeRecipient: quote.raw.feeRecipient as string,
       });
       // H3: live claim-bound policy check immediately before the passkey signer.
       if (input.agentPaymentIntentId) {
