@@ -39,10 +39,12 @@ never in our trust boundary.
 6. **Compromised device** — mitigated: passkey requires user verification; fee payer
    blast radius = fee SOL only (assets live in the smart account).
 7. **Lost device** — mitigated: revoke the lost credential (last-credential guard keeps
-   ≥1); platform passkey sync covers cross-device; all-credentials-lost is an accepted,
-   surfaced dead end (last-credential guard). On EVM V4, permissions outlive any single device
-   only inside their owner-set `validUntil` (≤ 30d) and die immediately on
-   owner-signed `revokePermission`.
+   ≥1); platform passkey sync covers cross-device. If the owner configured a guardian, the
+   guardian can initiate a 3-day time-lock recovery (new passkey authority; old passkey may
+   cancel until finalize; finalize rotates authority and bumps the session epoch). Without a
+   guardian, all-credentials-lost remains an accepted, surfaced dead end (last-credential guard).
+   On EVM V4, permissions outlive any single device only inside their owner-set `validUntil`
+   (≤ 30d) and die immediately on owner-signed `revokePermission`.
 8. **Credential theft** — mitigated: non-extractable passkey; on-chain verification
    requires the live authenticator; low-S + challenge binding prevents signature misuse.
 9. **Replay attacks** — mitigated: on-chain owner nonce (V3 ops; EVM V4 grants,
@@ -60,10 +62,13 @@ never in our trust boundary.
     the grant (per-tx + lifetime caps, expiry, owner revocation) and need no
     per-transaction ceremony by design — the ceremony happened at grant time;
     scope, replay, and revocation are enforced on-chain (threat 18).
-13. **Smart-contract bugs** — mitigated: adversarial EVM suite (65 forge tests incl.
-    33 permission/adversarial + anvil V4 loop) and SVM adversarial suite + planned
-    external audit before mainnet (WHITEPAPER.md §12). V4 is pre-audit engineering: no
-    mainnet deploy or immutability action on this basis alone (WHITEPAPER.md §12).
+13. **Smart-contract bugs** — mitigated: adversarial EVM suite (162 forge tests incl.
+    recovery + permission/adversarial + anvil V4 loops) and SVM adversarial suites (141 host
+    tests + live integration/session/recovery/close suites + V5 cross-cluster probe).
+    Pre-mainnet external audit scope/evidence lives in
+    `docs/security/2026-12-24-smart-account-audit-package.md`; V4 remains pre-external-audit
+    engineering: no mainnet deploy or immutability action on this basis alone
+    (WHITEPAPER.md §12).
 14. **Upgrade-authority compromise** — mitigated: upgrade authority held off developer
     machines, moved to a stakeholder hardware/multisig key before mainnet (WHITEPAPER.md §12).
 15. **Phishing** — mitigated: passkey origin binding + WebAuthn user verification; UI
@@ -98,6 +103,14 @@ never in our trust boundary.
     session-owned value until expiry/revocation (keep sessions short and
     protected-listed); upgraded allowlisted games keep session scope visibly
     (record-and-log, no enforcement — owner-accepted, monitor `last_seen_*`).
+20. **Guardian recovery abuse** — mitigated: guardian is owner-set and can only initiate a
+    recovery after the 3-day chain-clock delay; `finalizeRecovery` is permissionless only after
+    that delay; the current owner passkey can cancel at any time before finalize and can rotate
+    the guardian; changing guardian, owner rotation, or a stale old authority invalidates a
+    pending recovery; finalize bumps the session-generation epoch. Residual: a compromised
+    guardian can open a recovery during the window, but the owner passkey can cancel it; a
+    compromised owner passkey can cancel the recovery (recovery targets lost-key, not
+    compromised-key, scenarios); set zero guardian to disable recovery.
 
 ## Headline answer
 
