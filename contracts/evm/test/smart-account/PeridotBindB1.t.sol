@@ -87,13 +87,13 @@ contract PeridotBindB1Test is Test {
 
     function _actPayload(bytes32 salt, bytes32 x, bytes32 y) internal view returns (bytes32) {
         return keccak256(
-            abi.encodePacked(DOMAIN_V3, uint8(0x05), salt, x, y, POLICY, DEADLINE, block.chainid, address(factory))
+            abi.encodePacked(DOMAIN_V3, uint8(0x05), salt, x, y, POLICY, DEADLINE, block.chainid, address(factory), address(this))
         );
     }
 
     function _actPayloadV4(bytes32 salt, bytes32 x, bytes32 y, uint256 maxFee) internal view returns (bytes32) {
         return keccak256(
-            abi.encodePacked(DOMAIN_V4, uint8(0x05), salt, x, y, POLICY, maxFee, DEADLINE, block.chainid, address(factory))
+            abi.encodePacked(DOMAIN_V4, uint8(0x05), salt, x, y, POLICY, maxFee, DEADLINE, block.chainid, address(factory), address(this))
         );
     }
 
@@ -149,7 +149,7 @@ contract PeridotBindB1Test is Test {
         bytes32 saltA = _boundSalt(PID_HASH, AX, AY);
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigFor(2, _actPayloadV4(saltA, AX, AY, 0));
         address deployed = factory.deployAndInitV4(
-            PID_HASH, AX, AY, POLICY, 0, DEADLINE, 0, auth, client, r, s
+            PID_HASH, AX, AY, POLICY, 0, DEADLINE, 0, address(this), auth, client, r, s
         );
         assertEq(deployed, attackerAddr);
         assertEq(PeridotAccount(payable(deployed)).authorityX(), AX);
@@ -169,7 +169,7 @@ contract PeridotBindB1Test is Test {
         uint256 maxTotalFee = NETWORK_FEE + _protocolFee(NETWORK_FEE);
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigFor(1, _actPayloadV4(saltV, GX, GY, maxTotalFee));
         vm.expectRevert(PeridotFactory.InitFailed.selector);
-        factory.deployAndInitV4(PID_HASH, AX, AY, POLICY, maxTotalFee, DEADLINE, NETWORK_FEE, auth, client, r, s);
+        factory.deployAndInitV4(PID_HASH, AX, AY, POLICY, maxTotalFee, DEADLINE, NETWORK_FEE, address(this), auth, client, r, s);
         assertEq(victimAddr.code.length, 0);
     }
 
@@ -225,14 +225,15 @@ contract PeridotBindB1Test is Test {
         bytes32 saltV = _boundSalt(PID_HASH, GX, GY);
         bytes32 payload = keccak256(
             abi.encodePacked(
-                DOMAIN_V4, uint8(0x05), saltV, GX, GY, POLICY, maxTotalFee, DEADLINE, block.chainid, address(factory)
+                DOMAIN_V4, uint8(0x05), saltV, GX, GY, POLICY, maxTotalFee, DEADLINE, block.chainid, address(factory),
+                address(this)
             )
         );
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigFor(1, payload);
         address victimAddr = factory.predictBound(PID_HASH, GX, GY);
         vm.deal(victimAddr, maxTotalFee);
         address deployed = factory.deployAndInitV4(
-            PID_HASH, GX, GY, POLICY, maxTotalFee, DEADLINE, NETWORK_FEE, auth, client, r, s
+            PID_HASH, GX, GY, POLICY, maxTotalFee, DEADLINE, NETWORK_FEE, address(this), auth, client, r, s
         );
         assertEq(deployed, victimAddr);
         assertTrue(PeridotAccount(payable(deployed)).initialized());

@@ -8,6 +8,7 @@ import { buildExecuteV4Payload, fromHex, keccak256, toHex } from "@peridotvault/
 const ACCOUNT = "0x883c7FcF54967D2Fc3F769E44Cd78f74560909D6";
 const TOKEN = "0x55d398326f99059ff775485246999027b3197955";
 const DEPOSIT = "0x2222222222222222222222222222222222222222";
+const FEE_RECIPIENT = "0x4444444444444444444444444444444444444444";
 const DATA = "0xa9059cbb" + "00".repeat(24) + DEPOSIT.slice(2) + (1000000).toString(16).padStart(64, "0");
 
 function quote(overrides = {}) {
@@ -33,6 +34,7 @@ function quote(overrides = {}) {
     smartAccountAddress: ACCOUNT,
     chainId: "97",
     chain: { namespace: "eip155", reference: "97" },
+    feeRecipient: FEE_RECIPIENT,
     ...overrides,
   };
 }
@@ -143,6 +145,7 @@ test("evmExecute quotes, gates on onQuote, runs the claim check BEFORE signing, 
       deadline: 1_000_000_300,
       feePolicyVersion: 2,
       maxTotalFee: 150_000_000_000_000n,
+      feeRecipient: FEE_RECIPIENT,
     });
     assert.equal(challenges.length, 1);
     assert.deepEqual(Array.from(challenges[0]), Array.from(expected));
@@ -270,6 +273,7 @@ test("clamps the EVM chain deadline to the payment deadline minus the safety mar
       deadline: 1_000_000_070,
       feePolicyVersion: 2,
       maxTotalFee: 150_000_000_000_000n,
+      feeRecipient: FEE_RECIPIENT,
     });
     assert.deepEqual(Array.from(challenges[0]), Array.from(expected));
     assert.equal(cap.calls[2].body.deadline, 1_000_000_070);

@@ -124,7 +124,7 @@ contract PeridotPermissionTest is Test {
         account = PeridotAccount(
             payable(
                 factory.deployAndInitV4(
-                    PID_HASH, GX, GY, POLICY_V1, 0.003 ether, DEADLINE, 0.002 ether, actAuth, actClient, actR, actS
+                    PID_HASH, GX, GY, POLICY_V1, 0.003 ether, DEADLINE, 0.002 ether, address(this), actAuth, actClient, actR, actS
                 )
             )
         );
@@ -176,7 +176,7 @@ contract PeridotPermissionTest is Test {
 
     function _actPayloadV4() internal view returns (bytes32) {
         return keccak256(
-            abi.encodePacked(DOMAIN_V4, uint8(0x05), _salt(), GX, GY, POLICY_V1, uint256(0.003 ether), DEADLINE, block.chainid, address(factory))
+            abi.encodePacked(DOMAIN_V4, uint8(0x05), _salt(), GX, GY, POLICY_V1, uint256(0.003 ether), DEADLINE, block.chainid, address(factory), address(this))
         );
     }
 
@@ -729,11 +729,11 @@ contract PeridotPermissionTest is Test {
         bytes32 payload = keccak256(
             abi.encodePacked(
                 DOMAIN_V4, uint8(0x01), block.chainid, address(account), n, target, uint256(0), keccak256(data),
-                DEADLINE, policy, maxTotalFee
+                DEADLINE, policy, maxTotalFee, address(this)
             )
         );
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigOwner(payload);
-        account.executeV4(target, 0, data, DEADLINE, policy, maxTotalFee, netFee, auth, client, r, s);
+        account.executeV4(target, 0, data, DEADLINE, policy, maxTotalFee, netFee, address(this), auth, client, r, s);
     }
 
     /// @dev ANT-747: v2 settles pure 50% — network 0.000021 ETH → 0.0000105 protocol.
@@ -804,12 +804,12 @@ contract PeridotPermissionTest is Test {
         bytes32 payload = keccak256(
             abi.encodePacked(
                 DOMAIN_V4, uint8(0x01), block.chainid, address(account), n, address(evil), uint256(0),
-                keccak256(data), DEADLINE, POLICY_V1, netFee + protocol - 1
+                keccak256(data), DEADLINE, POLICY_V1, netFee + protocol - 1, address(this)
             )
         );
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigOwner(payload);
         vm.expectRevert(PeridotAccount.FeeExceedsMax.selector);
-        account.executeV4(address(evil), 0, data, DEADLINE, POLICY_V1, netFee + protocol - 1, netFee, auth, client, r, s);
+        account.executeV4(address(evil), 0, data, DEADLINE, POLICY_V1, netFee + protocol - 1, netFee, address(this), auth, client, r, s);
         assertEq(account.nonce(), n, "reverted exec must not consume nonce");
     }
 
@@ -832,22 +832,22 @@ contract PeridotPermissionTest is Test {
         bytes32 execPayload = keccak256(
             abi.encodePacked(
                 DOMAIN_V4, uint8(0x01), block.chainid, address(account), n + 1, address(0x1234), uint256(0),
-                keccak256(""), DEADLINE, POLICY_V1, uint256(0)
+                keccak256(""), DEADLINE, POLICY_V1, uint256(0), address(this)
             )
         );
         (bytes memory a2, bytes memory c2, bytes32 r2, bytes32 s2) = _sigSession(execPayload);
-        account.executeV4(address(0x1234), 0, "", DEADLINE, POLICY_V1, 0, 0, a2, c2, r2, s2);
+        account.executeV4(address(0x1234), 0, "", DEADLINE, POLICY_V1, 0, 0, address(this), a2, c2, r2, s2);
         // Old-key replay over FRESH bytes (current nonce) fails on the key, not
         // the nonce: the old key no longer verifies.
         bytes32 execPayload2 = keccak256(
             abi.encodePacked(
                 DOMAIN_V4, uint8(0x01), block.chainid, address(account), n + 2, address(0x1234), uint256(0),
-                keccak256(""), DEADLINE, POLICY_V1, uint256(0)
+                keccak256(""), DEADLINE, POLICY_V1, uint256(0), address(this)
             )
         );
         (bytes memory a3, bytes memory c3, bytes32 r3, bytes32 s3) = _sigOwner(execPayload2);
         vm.expectRevert(PeridotAccount.Unauthorized.selector);
-        account.executeV4(address(0x1234), 0, "", DEADLINE, POLICY_V1, 0, 0, a3, c3, r3, s3);
+        account.executeV4(address(0x1234), 0, "", DEADLINE, POLICY_V1, 0, 0, address(this), a3, c3, r3, s3);
     }
 
     // ---- ANT-868 B3: rotation revokes sessions (EVM parity of the SVM u8 epoch) ----
@@ -1000,14 +1000,14 @@ contract PeridotPermissionTest is Test {
         bytes32 payload = keccak256(
             abi.encodePacked(
                 DOMAIN_V4, uint8(0x05), salt9, GX, GY, POLICY_V1, maxTotalFee, DEADLINE, block.chainid,
-                address(factory)
+                address(factory), address(this)
             )
         );
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigOwner(payload);
         uint256 factoryBefore = address(factory).balance;
         PeridotAccount fresh = PeridotAccount(
             payable(
-                factory.deployAndInitV4(pid9, GX, GY, POLICY_V1, maxTotalFee, DEADLINE, netFee, auth, client, r, s)
+                factory.deployAndInitV4(pid9, GX, GY, POLICY_V1, maxTotalFee, DEADLINE, netFee, address(this), auth, client, r, s)
             )
         );
         assertTrue(fresh.initialized());
@@ -1024,12 +1024,13 @@ contract PeridotPermissionTest is Test {
         uint256 netFee = 0.002 ether;
         bytes32 payload = keccak256(
             abi.encodePacked(
-                DOMAIN_V4, uint8(0x05), salt10, GX, GY, POLICY_V1, netFee, DEADLINE, block.chainid, address(factory)
+                DOMAIN_V4, uint8(0x05), salt10, GX, GY, POLICY_V1, netFee, DEADLINE, block.chainid, address(factory),
+                address(this)
             )
         );
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigOwner(payload);
         vm.expectRevert(PeridotFactory.InitFailed.selector);
-        factory.deployAndInitV4(pid10, GX, GY, POLICY_V1, netFee, DEADLINE, netFee, auth, client, r, s);
+        factory.deployAndInitV4(pid10, GX, GY, POLICY_V1, netFee, DEADLINE, netFee, address(this), auth, client, r, s);
     }
 
     // ---- executor + 7579 paths ----
@@ -1141,13 +1142,13 @@ contract PeridotPermissionTest is Test {
         bytes32 payload = keccak256(
             abi.encodePacked(
                 DOMAIN_PERM_V2, uint8(0x15), block.chainid, address(account), n, address(evil), uint256(0),
-                keccak256(data), DEADLINE, POLICY_V1, netFee + protocol
+                keccak256(data), DEADLINE, POLICY_V1, netFee + protocol, address(this)
             )
         );
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigOwner(payload);
         account.executeV4(
             bytes32(0),
-            abi.encode(address(evil), uint256(0), data, DEADLINE, POLICY_V1, netFee + protocol, netFee, auth, client, r, s)
+            abi.encode(address(evil), uint256(0), data, DEADLINE, POLICY_V1, netFee + protocol, netFee, address(this), auth, client, r, s)
         );
         assertEq(evil.number(), 11);
         assertEq(account.nonce(), n + 1);
@@ -1155,14 +1156,14 @@ contract PeridotPermissionTest is Test {
         bytes32 payload2 = keccak256(
             abi.encodePacked(
                 DOMAIN_PERM_V2, uint8(0x15), block.chainid, address(account), n + 1, address(evil), uint256(0),
-                keccak256(data), DEADLINE, POLICY_V1, netFee + protocol - 1
+                keccak256(data), DEADLINE, POLICY_V1, netFee + protocol - 1, address(this)
             )
         );
         (bytes memory a2, bytes memory c2, bytes32 r2, bytes32 s2) = _sigOwner(payload2);
         vm.expectRevert(PeridotAccount.FeeExceedsMax.selector);
         account.executeV4(
             bytes32(0),
-            abi.encode(address(evil), uint256(0), data, DEADLINE, POLICY_V1, netFee + protocol - 1, netFee, a2, c2, r2, s2)
+            abi.encode(address(evil), uint256(0), data, DEADLINE, POLICY_V1, netFee + protocol - 1, netFee, address(this), a2, c2, r2, s2)
         );
         assertEq(account.nonce(), n + 1);
     }
@@ -1436,12 +1437,12 @@ contract PeridotPermissionTest is Test {
         bytes32 payload = keccak256(
             abi.encodePacked(
                 DOMAIN_V4, uint8(0x01), block.chainid, address(account), account.nonce(), to, uint256(0),
-                keccak256(""), DEADLINE, POLICY_V1, uint256(0)
+                keccak256(""), DEADLINE, POLICY_V1, uint256(0), address(this)
             )
         );
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigSession(payload);
         vm.expectRevert(PeridotAccount.Unauthorized.selector);
-        account.executeV4(to, 0, "", DEADLINE, POLICY_V1, 0, 0, auth, client, r, s);
+        account.executeV4(to, 0, "", DEADLINE, POLICY_V1, 0, 0, address(this), auth, client, r, s);
     }
 
     function test_AdvGrantNeedsOwnerSig() public {

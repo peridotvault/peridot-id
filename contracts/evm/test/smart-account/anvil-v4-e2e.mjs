@@ -36,6 +36,8 @@ const RELAYER = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266";
 // Independent submitter (anvil account #1): proves AC-E1 — anyone with a valid
 // user authorization can deploy, not just the factory admin.
 const SUBMITTER = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8";
+// Signed fee recipient (bound in activation/execute payloads; paid networkFee).
+const FEE_RECIPIENT = "0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC";
 const GAS_PRICE = 10_000_000_000n; // 10 gwei — explicit price for the sanity bound
 const GAS_PRICE_HEX = "0x" + GAS_PRICE.toString(16);
 // Even-length hex: anvil rejects odd-length `value` quantities.
@@ -95,12 +97,12 @@ const deadline = Math.floor(Date.now() / 1000) + 300;
 const MAX_TOTAL_FEE = 100_000_000_000_000_000n; // 0.1 ether cap — covers any honest attestation
 const actPayload = actPayloadV4({
   salt, x, y, feePolicyVersion: 1, maxTotalFee: MAX_TOTAL_FEE,
-  deadline, chainId: CHAINID, factory,
+  deadline, chainId: CHAINID, factory, feeRecipient: FEE_RECIPIENT,
 });
 const act = assertion(keyJson, actPayload);
 const draftData = deployAndInitV4Data({
   pidHash, x, y, feePolicyVersion: 1, maxTotalFee: MAX_TOTAL_FEE, deadline, networkFee: 0n,
-  authData: act.authData, clientDataJSON: act.clientDataJSON, r: act.r, s: act.s,
+  feeRecipient: FEE_RECIPIENT, authData: act.authData, clientDataJSON: act.clientDataJSON, r: act.r, s: act.s,
 });
 const estGas = BigInt(await rpc("eth_estimateGas", [{ from: SUBMITTER, to: factory, data: draftData }]));
 const NETWORK_FEE = estGas * GAS_PRICE; // backend-style attestation: estimate × price
@@ -110,16 +112,18 @@ await rpc("eth_sendTransaction", [{ from: RELAYER, to: account, value: weiHex(NE
 // AC-E1: the deploy is submitted by the independent SUBMITTER, not the admin.
 const data = deployAndInitV4Data({
   pidHash, x, y, feePolicyVersion: 1, maxTotalFee: MAX_TOTAL_FEE, deadline, networkFee: NETWORK_FEE,
-  authData: act.authData, clientDataJSON: act.clientDataJSON, r: act.r, s: act.s,
+  feeRecipient: FEE_RECIPIENT, authData: act.authData, clientDataJSON: act.clientDataJSON, r: act.r, s: act.s,
 });
 const submitterBefore = BigInt(await rpc("eth_getBalance", [SUBMITTER, "latest"]));
+const feeBefore = BigInt(await rpc("eth_getBalance", [FEE_RECIPIENT, "latest"]));
 const receipt = await sendTx({ from: SUBMITTER, to: factory, data });
 assert.equal(receipt.status, "0x1", "deployAndInitV4 succeeded: " + JSON.stringify(receipt).slice(0, 200));
-// Fee split follows the submitter: networkFee → SUBMITTER minus its own gas,
-// protocolFee → factory vault.
+// Fee split follows the SIGNED recipient (frontrunner-proof): networkFee →
+// FEE_RECIPIENT, protocolFee → factory vault; the submitter only pays gas.
 const submitterAfter = BigInt(await rpc("eth_getBalance", [SUBMITTER, "latest"]));
 const gasCost = BigInt(receipt.gasUsed) * GAS_PRICE;
-assert.equal(submitterAfter - submitterBefore, NETWORK_FEE - gasCost, "networkFee reimbursed to the actual submitter");
+assert.equal(submitterAfter - submitterBefore, -gasCost, "submitter paid only its own gas");
+assert.equal(BigInt(await rpc("eth_getBalance", [FEE_RECIPIENT, "latest"])) - feeBefore, NETWORK_FEE, "networkFee paid to signed feeRecipient");
 assert.equal(BigInt(await rpc("eth_getBalance", [factory, "latest"])), PROTOCOL_FEE, "protocolFee landed in the factory vault");
 const get = async (s) => rpc("eth_call", [{ to: account, data: viewSel(s) }, "latest"]);
 assert.equal(BigInt(await get("initialized()")), 1n, "initialized");
@@ -138,6 +142,7 @@ const EXE_MAX = 50_000_000_000_000_000n; // 0.05 ether cap — covers any honest
 const exePayload = exePayloadV4({
   chainId: CHAINID, account, nonce, to: dest, value,
   dataHash: keccak(new Uint8Array(0)), deadline, feePolicyVersion: 1, maxTotalFee: EXE_MAX,
+  feeRecipient: FEE_RECIPIENT,
 });
 const exe = assertion(keyJson, exePayload);
 // Post-ANT-206 the on-chain GasAnomaly bound measures the full execute
@@ -147,8 +152,8 @@ const exe = assertion(keyJson, exePayload);
 // binds the cap only, so no re-signing is needed).
 const draftExe = executeV4Data({
   to: dest, value, data: new Uint8Array(0), deadline, feePolicyVersion: 1,
-  maxTotalFee: EXE_MAX, networkFee: 0n, authData: exe.authData, clientDataJSON: exe.clientDataJSON,
-  r: exe.r, s: exe.s,
+  maxTotalFee: EXE_MAX, networkFee: 0n, feeRecipient: FEE_RECIPIENT,
+  authData: exe.authData, clientDataJSON: exe.clientDataJSON, r: exe.r, s: exe.s,
 });
 const exeEst = BigInt(await rpc("eth_estimateGas", [{ from: RELAYER, to: account, data: draftExe }]));
 const EXE_FEE = exeEst * GAS_PRICE;
@@ -156,12 +161,18 @@ const EXE_PROTO = PROTOCOL_FEE_OF(EXE_FEE);
 assert.ok(EXE_FEE + EXE_PROTO <= EXE_MAX, "attested total within the signed cap");
 const exeData = executeV4Data({
   to: dest, value, data: new Uint8Array(0), deadline, feePolicyVersion: 1,
-  maxTotalFee: EXE_MAX, networkFee: EXE_FEE, authData: exe.authData, clientDataJSON: exe.clientDataJSON,
-  r: exe.r, s: exe.s,
+  maxTotalFee: EXE_MAX, networkFee: EXE_FEE, feeRecipient: FEE_RECIPIENT,
+  authData: exe.authData, clientDataJSON: exe.clientDataJSON, r: exe.r, s: exe.s,
 });
 const factoryBalBefore = BigInt(await rpc("eth_getBalance", [factory, "latest"]));
+const feeRecipientBefore = BigInt(await rpc("eth_getBalance", [FEE_RECIPIENT, "latest"]));
 const exeReceipt = await sendTx({ from: RELAYER, to: account, data: exeData });
 assert.equal(exeReceipt.status, "0x1", "executeV4 succeeded");
+assert.equal(
+  BigInt(await rpc("eth_getBalance", [FEE_RECIPIENT, "latest"])) - feeRecipientBefore,
+  EXE_FEE,
+  "networkFee paid to signed feeRecipient (not relayer/submitter)",
+);
 assert.equal(BigInt(await rpc("eth_getBalance", [dest, "latest"])), value, "dest received value");
 assert.equal(
   BigInt(await rpc("eth_getBalance", [account, "latest"])),
@@ -179,14 +190,15 @@ console.log("execute OK", exeReceipt.transactionHash);
 const tinyExe = exePayloadV4({
   chainId: CHAINID, account, nonce: 1, to: dest, value: 0n,
   dataHash: keccak(new Uint8Array(0)), deadline, feePolicyVersion: 1, maxTotalFee: 1n,
+  feeRecipient: FEE_RECIPIENT,
 });
 const te = assertion(keyJson, tinyExe);
 const tinyRcpt = await sendTx({
   from: RELAYER, to: account,
   data: executeV4Data({
     to: dest, value: 0n, data: new Uint8Array(0), deadline, feePolicyVersion: 1,
-    maxTotalFee: 1n, networkFee: EXE_FEE, authData: te.authData, clientDataJSON: te.clientDataJSON,
-    r: te.r, s: te.s,
+    maxTotalFee: 1n, networkFee: EXE_FEE, feeRecipient: FEE_RECIPIENT,
+    authData: te.authData, clientDataJSON: te.clientDataJSON, r: te.r, s: te.s,
   }),
 });
 assert.equal(tinyRcpt.status, "0x0", "under-cap executeV4 reverts");

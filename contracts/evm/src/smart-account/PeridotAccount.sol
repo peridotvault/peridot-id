@@ -91,6 +91,13 @@ contract PeridotAccount {
     uint8 internal constant OP_UNINSTALL = 0x14;
     uint8 internal constant OP_EXEC7579 = 0x15;
     uint8 internal constant OP_1271 = 0x16;
+    /// @dev Owner-signed guardian recovery ops (DOMAIN_V3, same shape as rotation).
+    uint8 internal constant OP_SET_GUARDIAN = 0x17;
+    uint8 internal constant OP_CANCEL_RECOVERY = 0x18;
+
+    /// @dev Guardian recovery time-lock: guardian initiates, anyone finalizes
+    /// after this delay; old owner keys can cancel throughout the window.
+    uint64 public constant RECOVERY_DELAY = 3 days;
 
     /// @dev Permission kinds. 0 = empty slot (no permission).
     /// ANT-556 Option A: sessions are NONFINANCIAL-only. Financial kinds 2–5
@@ -191,6 +198,11 @@ contract PeridotAccount {
     /// Only the fee-capped V2/V3 paths (plus `executeV4` / `executeFromExecutorV2`)
     /// remain live. Additive-only: existing selectors/errors are untouched.
     error LegacyDeprecated();
+    // ---- guardian recovery errors ----
+    error NotGuardian();
+    error RecoveryNotFound();
+    error RecoveryPending();
+    error RecoveryNotReady();
 
     event Initialized(bytes32 x, bytes32 y, uint256 networkFee, uint256 protocolFee);
     event Executed(address indexed to, uint256 value, uint256 networkFee, uint256 protocolFee, uint64 nonce);
@@ -201,6 +213,10 @@ contract PeridotAccount {
     event PermissionExecuted(bytes32 indexed permissionId, uint64 seq, address indexed target, uint256 value);
     event ModuleInstalled(uint256 moduleTypeId, address module);
     event ModuleUninstalled(uint256 moduleTypeId, address module);
+    event GuardianUpdated(address indexed guardian, uint64 nonce);
+    event RecoveryInitiated(bytes32 newX, bytes32 newY, uint64 executeAfter);
+    event RecoveryCancelled();
+    event RecoveryFinalized(bytes32 newX, bytes32 newY);
 
     /// @dev Scoped capability granted by the owner to a P-256 session key.
     /// A permission is NEVER a second wallet: every execution is checked against
@@ -292,6 +308,7 @@ contract PeridotAccount {
         uint16 feePolicyVersion;
         uint256 maxTotalFee;
         uint256 networkFee;
+        address feeRecipient;
         bytes authenticatorData;
         bytes clientDataJSON;
         bytes32 r;
@@ -313,8 +330,8 @@ contract PeridotAccount {
 
     /// @notice One-time setup, called atomically by the factory's passkey-bound
     /// `deployAndInit`. Verifies the user's activation authorization (which binds
-    /// salt, authority, policy, deadline, chainid, factory — no domain bytes,
-    /// ANT-197) before writing any state. The account is pre-funded at its
+    /// salt, authority, policy, deadline, chainid, factory, feeRecipient — no
+    /// domain bytes, ANT-197) before writing any state. The account is pre-funded at its
     /// address (first-top-up, like SVM `activate`); the attested `networkFee`
     /// is split relayerFee → `payer` (the relayer EOA that floated the
     /// deploy; `msg.sender` here is the factory itself),
@@ -341,7 +358,7 @@ contract PeridotAccount {
         uint64 deadline,
         uint256 networkFee,
         address _factory,
-        address payer,
+        address feeRecipient,
         bytes calldata authenticatorData,
         bytes calldata clientDataJSON,
         bytes32 r,
@@ -353,6 +370,7 @@ contract PeridotAccount {
         if (block.timestamp > deadline) revert Expired();
         if (deadline - block.timestamp > MAX_TTL) revert Expired();
         if (salt != keccak256(abi.encodePacked(pidHash, x, y))) revert SaltNotBound();
+        if (feeRecipient == address(0)) revert ZeroAuthority();
         // Version gate before signature verification: unknown policies revert
         // identically for every caller and reveal nothing about the key.
         uint256 bps = _policyProtocolBps(feePolicyVersion);
@@ -371,7 +389,8 @@ contract PeridotAccount {
                 feePolicyVersion,
                 deadline,
                 block.chainid,
-                _factory
+                _factory,
+                feeRecipient
             )
         );
         _verifyWithKey(x, y, expected, authenticatorData, clientDataJSON, r, s);
@@ -382,7 +401,7 @@ contract PeridotAccount {
         initialized = true;
         if (address(this).balance < networkFee + protocolFee) revert InsufficientFunds();
         if (networkFee > 0) {
-            (bool ok, ) = payer.call{value: networkFee}("");
+            (bool ok, ) = feeRecipient.call{value: networkFee}("");
             if (!ok) revert CallFailed();
         }
         if (protocolFee > 0) {
@@ -395,7 +414,8 @@ contract PeridotAccount {
     /// @notice Fee-capped one-time setup (v2, ANT-556), called atomically by the
     /// factory's passkey-bound `deployAndInitV4`. V4 sibling of `initialize`
     /// (which stays frozen): the activation authorization binds `maxTotalFee`
-    /// under DOMAIN_V4, and the contract enforces `networkFee + protocolFee ≤
+    /// and `feeRecipient` (appended after factory) under DOMAIN_V4, and the
+    /// contract enforces `networkFee + protocolFee ≤
     /// maxTotalFee` (FeeExceedsMax) with the pure-percentage fee formula
     /// (ANT-747: floor leg removed) before any payout.
     /// @dev B1 binding (ANT-866): same `SaltNotBound` gate as `initialize`.
@@ -413,7 +433,7 @@ contract PeridotAccount {
         uint64 deadline,
         uint256 networkFee,
         address _factory,
-        address payer,
+        address feeRecipient,
         bytes calldata authenticatorData,
         bytes calldata clientDataJSON,
         bytes32 r,
@@ -425,6 +445,7 @@ contract PeridotAccount {
         if (block.timestamp > deadline) revert Expired();
         if (deadline - block.timestamp > MAX_TTL) revert Expired();
         if (salt != keccak256(abi.encodePacked(pidHash, x, y))) revert SaltNotBound();
+        if (feeRecipient == address(0)) revert ZeroAuthority();
         uint256 bps = _policyProtocolBpsV4(feePolicyVersion);
         bytes32 expected = keccak256(
             abi.encodePacked(
@@ -437,7 +458,8 @@ contract PeridotAccount {
                 maxTotalFee,
                 deadline,
                 block.chainid,
-                _factory
+                _factory,
+                feeRecipient
             )
         );
         _verifyWithKey(x, y, expected, authenticatorData, clientDataJSON, r, s);
@@ -450,7 +472,7 @@ contract PeridotAccount {
         initialized = true;
         if (address(this).balance < totalFee_) revert InsufficientFunds();
         if (networkFee > 0) {
-            (bool ok, ) = payer.call{value: networkFee}("");
+            (bool ok, ) = feeRecipient.call{value: networkFee}("");
             if (!ok) revert CallFailed();
         }
         if (protocolFee > 0) {
@@ -519,7 +541,8 @@ contract PeridotAccount {
 
     /// @notice Execute a call authorized by the passkey (v2, ANT-556).
     /// @dev V4 authorization family (`DOMAIN_V4`, frozen-V3 sibling): the owner
-    /// signs `maxTotalFee` (user-approved bound on `networkFee + protocolFee`);
+    /// signs `maxTotalFee` (user-approved bound on `networkFee + protocolFee`)
+    /// and `feeRecipient` (signed; pays only the bound recipient):
     /// the contract recomputes `protocolFee` with the pure-percentage formula
     /// (ANT-747: floor leg removed) and enforces `totalFee ≤ maxTotalFee`
     /// (FeeExceedsMax) before any value moves.
@@ -532,6 +555,7 @@ contract PeridotAccount {
         uint16 feePolicyVersion,
         uint256 maxTotalFee,
         uint256 networkFee,
+        address feeRecipient,
         bytes calldata authenticatorData,
         bytes calldata clientDataJSON,
         bytes32 r,
@@ -542,6 +566,7 @@ contract PeridotAccount {
         if (to == address(this)) revert InvalidTarget();
         if (block.timestamp > deadline) revert Expired();
         if (deadline - block.timestamp > MAX_TTL) revert Expired();
+        if (feeRecipient == address(0)) revert ZeroAuthority();
         bytes32 expected = keccak256(
             abi.encodePacked(
                 DOMAIN_V4,
@@ -554,7 +579,8 @@ contract PeridotAccount {
                 keccak256(data),
                 deadline,
                 feePolicyVersion,
-                maxTotalFee
+                maxTotalFee,
+                feeRecipient
             )
         );
         _verify(expected, authenticatorData, clientDataJSON, r, s);
@@ -566,7 +592,7 @@ contract PeridotAccount {
         (bool ok, ) = to.call{value: value}(data);
         if (!ok) revert CallFailed();
         if (networkFee > 0) {
-            (ok, ) = msg.sender.call{value: networkFee}("");
+            (ok, ) = feeRecipient.call{value: networkFee}("");
             if (!ok) revert CallFailed();
         }
         if (protocolFee > 0) {
@@ -629,8 +655,87 @@ contract PeridotAccount {
         // would revive long-dead generation-0 permissions; every permission
         // still carries its own ≤30d `validUntil`).
         if (sessionGeneration < 255) sessionGeneration++;
+        // A stale recovery must never override a newly rotated owner.
+        delete recoveryRequest;
         uint64 n = nonce++;
         emit AuthorityUpdated(newX, newY, n);
+    }
+
+    // ---- guardian time-lock recovery ----
+
+    /// @notice Set or clear the guardian (owner-signed, DOMAIN_V3). Zero
+    /// disables recovery. Changing the guardian clears any pending request.
+    function setGuardian(
+        address newGuardian,
+        uint64 deadline,
+        bytes calldata authenticatorData,
+        bytes calldata clientDataJSON,
+        bytes32 r,
+        bytes32 s
+    ) external {
+        if (!initialized) revert NotInitialized();
+        if (block.timestamp > deadline) revert Expired();
+        if (deadline - block.timestamp > MAX_TTL) revert Expired();
+        bytes32 expected = keccak256(
+            abi.encodePacked(
+                DOMAIN_V3, OP_SET_GUARDIAN, block.chainid, address(this), nonce, newGuardian, deadline
+            )
+        );
+        _verify(expected, authenticatorData, clientDataJSON, r, s);
+        guardian = newGuardian;
+        delete recoveryRequest;
+        uint64 n = nonce++;
+        emit GuardianUpdated(newGuardian, n);
+    }
+
+    /// @notice Guardian initiates recovery to a new passkey. Only one request
+    /// may be pending at a time (reject while pending).
+    function initiateRecovery(bytes32 newX, bytes32 newY) external {
+        if (!initialized) revert NotInitialized();
+        if (msg.sender != guardian || guardian == address(0)) revert NotGuardian();
+        if (newX == 0 && newY == 0) revert ZeroAuthority();
+        if (recoveryRequest.executeAfter != 0) revert RecoveryPending();
+        uint64 executeAfter = uint64(block.timestamp) + RECOVERY_DELAY;
+        recoveryRequest = RecoveryRequest({newX: newX, newY: newY, executeAfter: executeAfter});
+        emit RecoveryInitiated(newX, newY, executeAfter);
+    }
+
+    /// @notice Owner cancels a pending recovery (old key stays able to cancel).
+    function cancelRecovery(
+        uint64 deadline,
+        bytes calldata authenticatorData,
+        bytes calldata clientDataJSON,
+        bytes32 r,
+        bytes32 s
+    ) external {
+        if (!initialized) revert NotInitialized();
+        if (block.timestamp > deadline) revert Expired();
+        if (deadline - block.timestamp > MAX_TTL) revert Expired();
+        if (recoveryRequest.executeAfter == 0) revert RecoveryNotFound();
+        bytes32 expected = keccak256(
+            abi.encodePacked(DOMAIN_V3, OP_CANCEL_RECOVERY, block.chainid, address(this), nonce, deadline)
+        );
+        _verify(expected, authenticatorData, clientDataJSON, r, s);
+        delete recoveryRequest;
+        nonce++;
+        emit RecoveryCancelled();
+    }
+
+    /// @notice Finalize a matured recovery. Permissionless: the time-lock and
+    /// guardian-initiated request are the authorization.
+    function finalizeRecovery() external {
+        if (!initialized) revert NotInitialized();
+        RecoveryRequest memory req = recoveryRequest;
+        if (req.executeAfter == 0) revert RecoveryNotFound();
+        if (block.timestamp < req.executeAfter) revert RecoveryNotReady();
+        if (req.newX == 0 && req.newY == 0) revert ZeroAuthority();
+        authorityX = req.newX;
+        authorityY = req.newY;
+        if (sessionGeneration < 255) sessionGeneration++;
+        uint64 n = nonce++;
+        delete recoveryRequest;
+        emit AuthorityUpdated(req.newX, req.newY, n);
+        emit RecoveryFinalized(req.newX, req.newY);
     }
 
     /// @dev Resolve the protocol-fee bps for a signed policy version, enforcing
@@ -1075,6 +1180,18 @@ contract PeridotAccount {
     /// normally until the first post-upgrade rotation.
     uint8 public sessionGeneration;
 
+    /// @dev Guardian recovery state (appended after existing storage, never
+    /// reordered). `guardian` is owner-set and may be zero (disabled);
+    /// `recoveryRequest` is created by the guardian and finalized after
+    /// `RECOVERY_DELAY` (executeAfter == 0 means no pending request).
+    address public guardian;
+    struct RecoveryRequest {
+        bytes32 newX;
+        bytes32 newY;
+        uint64 executeAfter;
+    }
+    RecoveryRequest public recoveryRequest;
+
     /// @dev First 4 bytes of `data` as a selector (reverts on short input via length checks at call sites).
     function _sel(bytes memory data) internal pure returns (bytes4 sel) {
         assembly ("memory-safe") {
@@ -1197,10 +1314,11 @@ contract PeridotAccount {
 
     /// @notice ERC-7579 owner execution (v2, ANT-556).
     /// `abi.encode(target, value, data, deadline, feePolicyVersion, maxTotalFee,
-    /// networkFee, authenticatorData, clientDataJSON, r, s)`. The owner signs
-    /// `maxTotalFee`; the contract enforces `networkFee + protocolFee ≤
+    /// networkFee, feeRecipient, authenticatorData, clientDataJSON, r, s)`. The
+    /// owner signs `maxTotalFee` and `feeRecipient` (bound after `maxTotalFee`);
+    /// the contract enforces `networkFee + protocolFee ≤
     /// maxTotalFee` (FeeExceedsMax) with the pure-percentage fee formula
-    /// (ANT-747: floor leg removed). Single-call only.
+    /// (ANT-747: floor leg removed) and pays `networkFee` only to the signed recipient. Single-call only.
     function executeV4(bytes32 mode, bytes calldata executionCalldata) external payable nonReentrant {
         if (mode != MODE_SINGLE_DEFAULT) revert UnsupportedExecutionMode();
         Exec7579Args memory a;
@@ -1213,17 +1331,18 @@ contract PeridotAccount {
                 uint16 feePolicyVersion,
                 uint256 maxTotalFee,
                 uint256 networkFee,
+                address feeRecipient,
                 bytes memory authenticatorData,
                 bytes memory clientDataJSON,
                 bytes32 r,
                 bytes32 s
             ) = abi.decode(
                 executionCalldata,
-                (address, uint256, bytes, uint64, uint16, uint256, uint256, bytes, bytes, bytes32, bytes32)
+                (address, uint256, bytes, uint64, uint16, uint256, uint256, address, bytes, bytes, bytes32, bytes32)
             );
             a = Exec7579Args(
-                target, value, data, deadline, feePolicyVersion, maxTotalFee, networkFee, authenticatorData,
-                clientDataJSON, r, s
+                target, value, data, deadline, feePolicyVersion, maxTotalFee, networkFee, feeRecipient,
+                authenticatorData, clientDataJSON, r, s
             );
         }
         uint256 startGas = gasleft();
@@ -1231,11 +1350,12 @@ contract PeridotAccount {
         if (a.target == address(this)) revert InvalidTarget();
         if (block.timestamp > a.deadline) revert Expired();
         if (a.deadline - block.timestamp > MAX_TTL) revert Expired();
+        if (a.feeRecipient == address(0)) revert ZeroAuthority();
         uint256 bps = _policyProtocolBpsV4(a.feePolicyVersion);
         bytes32 expected = keccak256(
             abi.encodePacked(
                 DOMAIN_PERM_V2, OP_EXEC7579, block.chainid, address(this), nonce, a.target, a.value,
-                keccak256(a.data), a.deadline, a.feePolicyVersion, a.maxTotalFee
+                keccak256(a.data), a.deadline, a.feePolicyVersion, a.maxTotalFee, a.feeRecipient
             )
         );
         _verify(expected, a.authenticatorData, a.clientDataJSON, a.r, a.s);
@@ -1247,7 +1367,7 @@ contract PeridotAccount {
         (bool ok, ) = a.target.call{value: a.value}(a.data);
         if (!ok) revert CallFailed();
         if (a.networkFee > 0) {
-            (ok, ) = msg.sender.call{value: a.networkFee}("");
+            (ok, ) = a.feeRecipient.call{value: a.networkFee}("");
             if (!ok) revert CallFailed();
         }
         if (protocolFee > 0) {

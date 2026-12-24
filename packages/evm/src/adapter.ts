@@ -580,13 +580,14 @@ export class EvmAdapter {
     maxTotalFee: bigint | number;
     deadline: bigint | number;
     networkFee: bigint | number;
+    feeRecipient: string;
     authenticatorData: Bytes;
     clientDataJSON: Bytes;
     r: Bytes;
     s: Bytes;
   }): string {
     const pidHashHex = typeof args.pidHash === "string" ? args.pidHash : "0x" + toHex(args.pidHash);
-    const sel = "0x" + toHex(selector("deployAndInitV4(bytes32,bytes32,bytes32,uint16,uint256,uint64,uint256,bytes,bytes,bytes32,bytes32)"));
+    const sel = "0x" + toHex(selector("deployAndInitV4(bytes32,bytes32,bytes32,uint16,uint256,uint64,uint256,address,bytes,bytes,bytes32,bytes32)"));
     const head = [
       pad32(pidHashHex),
       pad32("0x" + toHex(args.x)),
@@ -595,8 +596,9 @@ export class EvmAdapter {
       pad32("0x" + toHex(ube(args.maxTotalFee, 32))),
       pad32("0x" + toHex(ube(args.deadline, 8))),
       pad32("0x" + toHex(ube(args.networkFee, 32))),
+      encodeAddress(args.feeRecipient),
     ];
-    const staticSize = 11 * 32;
+    const staticSize = 12 * 32;
     const authData = args.authenticatorData;
     const clientData = args.clientDataJSON;
     constCoderCheck(authData, clientData, args.r, args.s);
@@ -624,6 +626,7 @@ export class EvmAdapter {
     deadline: bigint | number;
     feePolicyVersion: number;
     maxTotalFee: bigint | number;
+    feeRecipient: string;
   }): Uint8Array {
     return buildEvmAuthorizationPayloadV4(OP_EVM.execute, [
       ube(args.chainId, 32),
@@ -635,6 +638,7 @@ export class EvmAdapter {
       ube(args.deadline, 8),
       ube(args.feePolicyVersion, 2),
       ube(args.maxTotalFee, 32),
+      hexBytes(args.feeRecipient, 20),
     ]);
   }
 
@@ -647,14 +651,15 @@ export class EvmAdapter {
     feePolicyVersion: number;
     maxTotalFee: bigint | number;
     networkFee: bigint | number;
+    feeRecipient: string;
     authenticatorData: Bytes;
     clientDataJSON: Bytes;
     r: Bytes;
     s: Bytes;
   }): string {
-    const sel = "0x" + toHex(selector("executeV4(address,uint256,bytes,uint64,uint16,uint256,uint256,bytes,bytes,bytes32,bytes32)"));
+    const sel = "0x" + toHex(selector("executeV4(address,uint256,bytes,uint64,uint16,uint256,uint256,address,bytes,bytes,bytes32,bytes32)"));
     const head = [encodeAddress(args.to), pad32("0x" + toHex(ube(args.value, 32)))];
-    const staticSize = 11 * 32;
+    const staticSize = 12 * 32;
     const callData = args.data;
     const authData = args.authenticatorData;
     const clientData = args.clientDataJSON;
@@ -668,6 +673,7 @@ export class EvmAdapter {
       pad32("0x" + toHex(ube(args.feePolicyVersion, 2))),
       pad32("0x" + toHex(ube(args.maxTotalFee, 32))),
       pad32("0x" + toHex(ube(args.networkFee, 32))),
+      encodeAddress(args.feeRecipient),
       pad32("0x" + toHex(ube(offAuth, 32))),
       pad32("0x" + toHex(ube(offClient, 32))),
       encBytes32(args.r),
@@ -727,6 +733,7 @@ export class EvmAdapter {
     deadline: bigint | number;
     feePolicyVersion: number;
     maxTotalFee: bigint | number;
+    feeRecipient: string;
   }): Uint8Array {
     mustBytes(args.opsHash, 32, "opsHash");
     return buildEvmPermissionPayload(OP_PERM.exec7579, [
@@ -738,6 +745,7 @@ export class EvmAdapter {
       ube(args.deadline, 8),
       ube(args.feePolicyVersion, 2),
       ube(args.maxTotalFee, 32),
+      hexBytes(args.feeRecipient, 20),
     ]);
   }
 
@@ -753,6 +761,7 @@ export class EvmAdapter {
     feePolicyVersion: number;
     maxTotalFee: bigint | number;
     networkFee: bigint | number;
+    feeRecipient: string;
     authenticatorData: Bytes;
     clientDataJSON: Bytes;
     r: Bytes;
@@ -768,6 +777,7 @@ export class EvmAdapter {
       { t: "uint", bytes: 2, value: args.feePolicyVersion },
       { t: "uint", bytes: 32, value: args.maxTotalFee },
       { t: "uint", bytes: 32, value: args.networkFee },
+      { t: "address", value: args.feeRecipient },
       { t: "bytes", value: args.authenticatorData },
       { t: "bytes", value: args.clientDataJSON },
       { t: "bytes32", value: args.r },
@@ -898,6 +908,62 @@ export class EvmAdapter {
       { t: "bytes32", value: args.r },
       { t: "bytes32", value: args.s },
     ]);
+  }
+
+  /** Guardian recovery `setGuardian(address,uint64,bytes,bytes,bytes32,bytes32)` calldata. */
+  buildSetGuardianData(args: {
+    newGuardian: string;
+    deadline: bigint | number;
+    authenticatorData: Bytes;
+    clientDataJSON: Bytes;
+    r: Bytes;
+    s: Bytes;
+  }): string {
+    const sel = "0x" + toHex(selector("setGuardian(address,uint64,bytes,bytes,bytes32,bytes32)"));
+    constCoderCheck(args.authenticatorData, args.clientDataJSON, args.r, args.s);
+    return sel + abiEncodeCall([
+      { t: "address", value: args.newGuardian },
+      { t: "uint", bytes: 8, value: args.deadline },
+      { t: "bytes", value: args.authenticatorData },
+      { t: "bytes", value: args.clientDataJSON },
+      { t: "bytes32", value: args.r },
+      { t: "bytes32", value: args.s },
+    ]);
+  }
+
+  /** Guardian recovery `initiateRecovery(bytes32,bytes32)` calldata. */
+  buildInitiateRecoveryData(args: { newX: Bytes; newY: Bytes }): string {
+    mustBytes(args.newX, 32, "newX");
+    mustBytes(args.newY, 32, "newY");
+    const sel = "0x" + toHex(selector("initiateRecovery(bytes32,bytes32)"));
+    return sel + abiEncodeCall([
+      { t: "bytes32", value: args.newX },
+      { t: "bytes32", value: args.newY },
+    ]);
+  }
+
+  /** Guardian recovery `cancelRecovery(uint64,bytes,bytes,bytes32,bytes32)` calldata. */
+  buildCancelRecoveryData(args: {
+    deadline: bigint | number;
+    authenticatorData: Bytes;
+    clientDataJSON: Bytes;
+    r: Bytes;
+    s: Bytes;
+  }): string {
+    const sel = "0x" + toHex(selector("cancelRecovery(uint64,bytes,bytes,bytes32,bytes32)"));
+    constCoderCheck(args.authenticatorData, args.clientDataJSON, args.r, args.s);
+    return sel + abiEncodeCall([
+      { t: "uint", bytes: 8, value: args.deadline },
+      { t: "bytes", value: args.authenticatorData },
+      { t: "bytes", value: args.clientDataJSON },
+      { t: "bytes32", value: args.r },
+      { t: "bytes32", value: args.s },
+    ]);
+  }
+
+  /** Guardian recovery `finalizeRecovery()` calldata (permissionless after delay). */
+  buildFinalizeRecoveryData(): string {
+    return "0x" + toHex(selector("finalizeRecovery()"));
   }
 
   /** ERC-1271 `isValidSignature` calldata (`signature` = abi.encode(authData, clientData, r, s)). */
@@ -1125,6 +1191,7 @@ export interface PermExecTupleV2 extends PermExecTuple {
 /** V4 owner-7579 tuple (adds the owner-signed `maxTotalFee`). */
 export interface Exec7579TupleV4 extends Exec7579Tuple {
   maxTotalFee: bigint | number;
+  feeRecipient: string;
 }
 
 function exec7579Fields(e: Exec7579Tuple): AbiValue[] {
@@ -1151,6 +1218,7 @@ function exec7579FieldsV4(e: Exec7579TupleV4): AbiValue[] {
     { t: "uint", bytes: 2, value: e.feePolicyVersion },
     { t: "uint", bytes: 32, value: e.maxTotalFee },
     { t: "uint", bytes: 32, value: e.networkFee },
+    { t: "address", value: e.feeRecipient },
     { t: "bytes", value: e.authenticatorData },
     { t: "bytes", value: e.clientDataJSON },
     { t: "bytes32", value: e.r },

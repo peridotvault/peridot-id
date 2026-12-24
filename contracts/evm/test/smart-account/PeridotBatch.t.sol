@@ -87,12 +87,13 @@ contract PeridotBatchTest is Test {
         uint256 maxTotalFee = 0.003 ether;
         bytes32 payload = keccak256(
             abi.encodePacked(
-                DOMAIN_V4, uint8(0x05), salt, GX, GY, POLICY_V1, maxTotalFee, DEADLINE, block.chainid, address(factory)
+                DOMAIN_V4, uint8(0x05), salt, GX, GY, POLICY_V1, maxTotalFee, DEADLINE, block.chainid, address(factory),
+                address(this)
             )
         );
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigOwner(payload);
         account = PeridotAccountBatch(
-            payable(factory.deployAndInitV4(PID_HASH, GX, GY, POLICY_V1, maxTotalFee, DEADLINE, netFee, auth, client, r, s))
+            payable(factory.deployAndInitV4(PID_HASH, GX, GY, POLICY_V1, maxTotalFee, DEADLINE, netFee, address(this), auth, client, r, s))
         );
         assertEq(address(account), predicted, "counterfactual address");
         vm.deal(address(account), 10 ether);
@@ -136,11 +137,14 @@ contract PeridotBatchTest is Test {
 
     // ---- batch payload builders (mirror the contract field-for-field) ----
 
-    function _ownerBatchPayload(bytes32 opsHash, uint64 nonce_, uint64 deadline, uint16 policy, uint256 maxTotalFee)
-        internal
-        view
-        returns (bytes32)
-    {
+    function _ownerBatchPayload(
+        bytes32 opsHash,
+        uint64 nonce_,
+        uint64 deadline,
+        uint16 policy,
+        uint256 maxTotalFee,
+        address feeRecipient
+    ) internal view returns (bytes32) {
         return keccak256(
             abi.encodePacked(
                 DOMAIN_PERM_V2,
@@ -152,7 +156,8 @@ contract PeridotBatchTest is Test {
                 opsHash,
                 deadline,
                 policy,
-                maxTotalFee
+                maxTotalFee,
+                feeRecipient
             )
         );
     }
@@ -243,10 +248,10 @@ contract PeridotBatchTest is Test {
         uint256 maxTotalFee
     ) internal {
         bytes32 opsHash = keccak256(abi.encode(targets, values, datas));
-        bytes32 payload = _ownerBatchPayload(opsHash, account.nonce(), DEADLINE, POLICY_V1, maxTotalFee);
+        bytes32 payload = _ownerBatchPayload(opsHash, account.nonce(), DEADLINE, POLICY_V1, maxTotalFee, address(this));
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigOwner(payload);
         bytes memory execCalldata =
-            abi.encode(targets, values, datas, DEADLINE, POLICY_V1, maxTotalFee, netFee, auth, client, r, s);
+            abi.encode(targets, values, datas, DEADLINE, POLICY_V1, maxTotalFee, netFee, address(this), auth, client, r, s);
         account.executeV4(account.MODE_BATCH(), execCalldata);
     }
 
@@ -369,10 +374,10 @@ contract PeridotBatchTest is Test {
         datas[1] = abi.encodeCall(MockGame.boom, ());
         uint256 netFee = 0.002 ether;
         bytes32 opsHash = keccak256(abi.encode(targets, values, datas));
-        bytes32 payload = _ownerBatchPayload(opsHash, account.nonce(), DEADLINE, POLICY_V1, netFee + netFee / 2);
+        bytes32 payload = _ownerBatchPayload(opsHash, account.nonce(), DEADLINE, POLICY_V1, netFee + netFee / 2, address(this));
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigOwner(payload);
         bytes memory execCalldata =
-            abi.encode(targets, values, datas, DEADLINE, POLICY_V1, netFee + netFee / 2, netFee, auth, client, r, s);
+            abi.encode(targets, values, datas, DEADLINE, POLICY_V1, netFee + netFee / 2, netFee, address(this), auth, client, r, s);
         bytes32 batchMode = account.MODE_BATCH();
         vm.expectRevert(PeridotAccountBatch.CallFailed.selector);
         account.executeV4(batchMode, execCalldata);
@@ -389,10 +394,10 @@ contract PeridotBatchTest is Test {
         uint256 netFee = 0.002 ether;
         uint256 maxTotalFee = netFee; // protocol pushes the total over the cap
         bytes32 opsHash = keccak256(abi.encode(targets, values, datas));
-        bytes32 payload = _ownerBatchPayload(opsHash, account.nonce(), DEADLINE, POLICY_V1, maxTotalFee);
+        bytes32 payload = _ownerBatchPayload(opsHash, account.nonce(), DEADLINE, POLICY_V1, maxTotalFee, address(this));
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigOwner(payload);
         bytes memory execCalldata =
-            abi.encode(targets, values, datas, DEADLINE, POLICY_V1, maxTotalFee, netFee, auth, client, r, s);
+            abi.encode(targets, values, datas, DEADLINE, POLICY_V1, maxTotalFee, netFee, address(this), auth, client, r, s);
         bytes32 batchMode = account.MODE_BATCH();
         vm.expectRevert(PeridotAccountBatch.FeeExceedsMax.selector);
         account.executeV4(batchMode, execCalldata);
@@ -410,21 +415,21 @@ contract PeridotBatchTest is Test {
         bytes32 singlePayload = keccak256(
             abi.encodePacked(
                 DOMAIN_PERM_V2, uint8(0x15), block.chainid, address(account), account.nonce(), targets[0], uint256(0),
-                keccak256(datas[0]), DEADLINE, POLICY_V1, maxTotalFee
+                keccak256(datas[0]), DEADLINE, POLICY_V1, maxTotalFee, address(this)
             )
         );
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigOwner(singlePayload);
         bytes memory batchCalldata =
-            abi.encode(targets, values, datas, DEADLINE, POLICY_V1, maxTotalFee, netFee, auth, client, r, s);
+            abi.encode(targets, values, datas, DEADLINE, POLICY_V1, maxTotalFee, netFee, address(this), auth, client, r, s);
         bytes32 batchMode = account.MODE_BATCH();
         vm.expectRevert(PeridotAccountBatch.InvalidChallenge.selector);
         account.executeV4(batchMode, batchCalldata);
         // (b) batch-shaped signature is useless on the single path.
         bytes32 opsHash = keccak256(abi.encode(targets, values, datas));
-        bytes32 batchPayload = _ownerBatchPayload(opsHash, account.nonce(), DEADLINE, POLICY_V1, maxTotalFee);
+        bytes32 batchPayload = _ownerBatchPayload(opsHash, account.nonce(), DEADLINE, POLICY_V1, maxTotalFee, address(this));
         (bytes memory a2, bytes memory c2, bytes32 r2, bytes32 s2) = _sigOwner(batchPayload);
         bytes memory singleCalldata = abi.encode(
-            targets[0], uint256(0), datas[0], DEADLINE, POLICY_V1, maxTotalFee, netFee, a2, c2, r2, s2
+            targets[0], uint256(0), datas[0], DEADLINE, POLICY_V1, maxTotalFee, netFee, address(this), a2, c2, r2, s2
         );
         bytes32 singleMode = account.MODE_SINGLE_DEFAULT();
         vm.expectRevert(PeridotAccountBatch.InvalidChallenge.selector);
@@ -444,6 +449,7 @@ contract PeridotBatchTest is Test {
                 POLICY_V1,
                 netFee,
                 netFee,
+                address(this),
                 bytes(""),
                 bytes(""),
                 bytes32(0),
@@ -462,7 +468,7 @@ contract PeridotBatchTest is Test {
                 datas[i] = abi.encodeCall(MockGame.recordScore, (1));
             }
             bytes memory batchCalldata = abi.encode(
-                targets, values, datas, DEADLINE, POLICY_V1, netFee, netFee, bytes(""), bytes(""), bytes32(0),
+                targets, values, datas, DEADLINE, POLICY_V1, netFee, netFee, address(this), bytes(""), bytes(""), bytes32(0),
                 bytes32(0)
             );
             vm.expectRevert(PeridotAccountBatch.BatchTooLarge.selector);
@@ -474,7 +480,7 @@ contract PeridotBatchTest is Test {
             targets[0] = address(game);
             targets[1] = address(game);
             bytes memory batchCalldata = abi.encode(
-                targets, new uint256[](1), new bytes[](2), DEADLINE, POLICY_V1, netFee, netFee, bytes(""), bytes(""),
+                targets, new uint256[](1), new bytes[](2), DEADLINE, POLICY_V1, netFee, netFee, address(this), bytes(""), bytes(""),
                 bytes32(0), bytes32(0)
             );
             vm.expectRevert(PeridotAccountBatch.ScopeMismatch.selector);
@@ -864,16 +870,295 @@ contract PeridotBatchTest is Test {
                 keccak256(""),
                 DEADLINE,
                 policy,
-                maxFee
+                maxFee,
+                address(this)
             )
         );
         (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigOwner(payload);
         uint256 factoryBefore = address(factory).balance;
         uint256 relayerBefore = address(this).balance;
-        account.executeV4(address(0x1234), 0, "", DEADLINE, policy, maxFee, netFee, auth, client, r, s);
+        account.executeV4(address(0x1234), 0, "", DEADLINE, policy, maxFee, netFee, address(this), auth, client, r, s);
         assertEq(address(factory).balance, factoryBefore + protocolFee, "10% protocol fee");
         assertEq(address(this).balance, relayerBefore + netFee, "exact relayer reimbursement");
         assertEq(account.nonce(), 1);
+    }
+
+    // --- feeRecipient binding (owner batch / 7579 / activation) ---
+
+    address constant FEE = address(0xFEE);
+
+    function test_BatchOwnerPaysBoundFeeRecipient() public {
+        address[] memory targets = new address[](1);
+        targets[0] = address(game);
+        uint256[] memory values = new uint256[](1);
+        bytes[] memory datas = new bytes[](1);
+        datas[0] = abi.encodeCall(MockGame.recordScore, (1));
+        uint256 netFee = 0.002 ether;
+        uint256 protocol = netFee / 2;
+        bytes32 opsHash = keccak256(abi.encode(targets, values, datas));
+        bytes32 payload = _ownerBatchPayload(opsHash, account.nonce(), DEADLINE, POLICY_V1, netFee + protocol, FEE);
+        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigOwner(payload);
+        bytes memory execCalldata = abi.encode(
+            targets, values, datas, DEADLINE, POLICY_V1, netFee + protocol, netFee, FEE, auth, client, r, s
+        );
+        uint256 feeBefore = FEE.balance;
+        uint256 selfBefore = address(this).balance;
+        account.executeV4(account.MODE_BATCH(), execCalldata);
+        assertEq(FEE.balance, feeBefore + netFee, "signed feeRecipient paid");
+        assertEq(address(this).balance, selfBefore, "submitter not paid");
+        assertEq(game.scores(address(account)), 1);
+        // Substituted recipient → InvalidChallenge.
+        bytes32 payload2 = _ownerBatchPayload(opsHash, account.nonce(), DEADLINE, POLICY_V1, netFee + protocol, FEE);
+        (auth, client, r, s) = _sigOwner(payload2);
+        bytes memory swapped = abi.encode(
+            targets, values, datas, DEADLINE, POLICY_V1, netFee + protocol, netFee, address(0xCAFE), auth, client, r, s
+        );
+        bytes32 batchMode = account.MODE_BATCH();
+        vm.expectRevert(PeridotAccountBatch.InvalidChallenge.selector);
+        account.executeV4(batchMode, swapped);
+        // Zero recipient rejected pre-verify.
+        vm.expectRevert(PeridotAccountBatch.ZeroAuthority.selector);
+        account.executeV4(
+            batchMode,
+            abi.encode(targets, values, datas, DEADLINE, POLICY_V1, netFee + protocol, netFee, address(0), auth, client, r, s)
+        );
+    }
+
+    function test_Single7579PaysBoundFeeRecipient() public {
+        address to = address(0x1234);
+        uint256 netFee = 0.002 ether;
+        uint256 protocol = netFee / 2;
+        vm.deal(address(account), 1 ether);
+        bytes32 payload = keccak256(
+            abi.encodePacked(
+                DOMAIN_PERM_V2, uint8(0x15), block.chainid, address(account), account.nonce(), to, uint256(0),
+                keccak256(""), DEADLINE, POLICY_V1, netFee + protocol, FEE
+            )
+        );
+        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigOwner(payload);
+        uint256 feeBefore = FEE.balance;
+        account.executeV4(
+            account.MODE_SINGLE_DEFAULT(),
+            abi.encode(to, uint256(0), "", DEADLINE, POLICY_V1, netFee + protocol, netFee, FEE, auth, client, r, s)
+        );
+        assertEq(FEE.balance, feeBefore + netFee);
+        assertEq(account.nonce(), 1);
+        // Swapped recipient → InvalidChallenge.
+        bytes32 payload2 = keccak256(
+            abi.encodePacked(
+                DOMAIN_PERM_V2, uint8(0x15), block.chainid, address(account), account.nonce(), to, uint256(0),
+                keccak256(""), DEADLINE, POLICY_V1, uint256(0), FEE
+            )
+        );
+        (auth, client, r, s) = _sigOwner(payload2);
+        bytes32 singleMode = account.MODE_SINGLE_DEFAULT();
+        vm.expectRevert(PeridotAccountBatch.InvalidChallenge.selector);
+        account.executeV4(
+            singleMode,
+            abi.encode(to, uint256(0), "", DEADLINE, POLICY_V1, 0, 0, address(0xCAFE), auth, client, r, s)
+        );
+    }
+
+    function test_BatchActivationPaysBoundFeeRecipient() public {
+        bytes32 pidNew = keccak256("batch-pid-fee");
+        address predicted = factory.predictBound(pidNew, GX, GY);
+        uint256 netFee = 0.002 ether;
+        uint256 protocol = netFee / 2;
+        vm.deal(predicted, netFee + protocol);
+        bytes32 payload = keccak256(
+            abi.encodePacked(
+                DOMAIN_V4, uint8(0x05), keccak256(abi.encodePacked(pidNew, GX, GY)), GX, GY, POLICY_V1,
+                netFee + protocol, DEADLINE, block.chainid, address(factory), FEE
+            )
+        );
+        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigOwner(payload);
+        uint256 feeBefore = FEE.balance;
+        vm.prank(address(0xbEEF));
+        address a = factory.deployAndInitV4(
+            pidNew, GX, GY, POLICY_V1, netFee + protocol, DEADLINE, netFee, FEE, auth, client, r, s
+        );
+        assertEq(a, predicted);
+        assertEq(FEE.balance, feeBefore + netFee);
+        assertEq(address(0xbEEF).balance, 0);
+        // Substituted recipient → InitFailed (fresh pid; the first is deployed).
+        bytes32 pidNew2 = keccak256("batch-pid-fee-2");
+        address predicted2 = factory.predictBound(pidNew2, GX, GY);
+        vm.deal(predicted2, netFee + protocol);
+        bytes32 payload2 = keccak256(
+            abi.encodePacked(
+                DOMAIN_V4, uint8(0x05), keccak256(abi.encodePacked(pidNew2, GX, GY)), GX, GY, POLICY_V1,
+                netFee + protocol, DEADLINE, block.chainid, address(factory), FEE
+            )
+        );
+        (auth, client, r, s) = _sigOwner(payload2);
+        vm.expectRevert(PeridotFactory.InitFailed.selector);
+        factory.deployAndInitV4(
+            pidNew2, GX, GY, POLICY_V1, netFee + protocol, DEADLINE, netFee, address(0xCAFE), auth, client, r, s
+        );
+        assertEq(predicted2.code.length, 0);
+    }
+
+    // --- guardian time-lock recovery ---
+
+    function _setGuardianPayload(address account_, uint64 n_, address newGuardian, uint64 deadline)
+        internal
+        view
+        returns (bytes32)
+    {
+        return keccak256(
+            abi.encodePacked(DOMAIN_V3, uint8(0x17), block.chainid, account_, n_, newGuardian, deadline)
+        );
+    }
+
+    function _cancelRecoveryPayload(address account_, uint64 n_, uint64 deadline)
+        internal
+        view
+        returns (bytes32)
+    {
+        return keccak256(abi.encodePacked(DOMAIN_V3, uint8(0x18), block.chainid, account_, n_, deadline));
+    }
+
+    function _setGuardian(address g) internal {
+        bytes32 p = _setGuardianPayload(address(account), account.nonce(), g, DEADLINE);
+        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigOwner(p);
+        account.setGuardian(g, DEADLINE, auth, client, r, s);
+    }
+
+    function test_BatchRecoverySetGuardianOwnerOnly() public {
+        address g = address(0x9001);
+        bytes32 p = _setGuardianPayload(address(account), 0, g, DEADLINE);
+        (bytes memory a, bytes memory c, bytes32 r, bytes32 s) = _sigAs(2, p);
+        vm.expectRevert(PeridotAccountBatch.Unauthorized.selector);
+        account.setGuardian(g, DEADLINE, a, c, r, s);
+        bytes32 pExpired = _setGuardianPayload(address(account), 0, g, 999_999);
+        (a, c, r, s) = _sigAs(1, pExpired);
+        vm.expectRevert(PeridotAccountBatch.Expired.selector);
+        account.setGuardian(g, 999_999, a, c, r, s);
+        (bytes memory oa, bytes memory oc, bytes32 orr, bytes32 os) = _sigAs(1, p);
+        vm.expectEmit(false, false, false, true, address(account));
+        emit PeridotAccountBatch.GuardianUpdated(g, 0);
+        account.setGuardian(g, DEADLINE, oa, oc, orr, os);
+        assertEq(account.guardian(), g);
+        assertEq(account.nonce(), 1);
+        _setGuardian(address(0));
+        assertEq(account.guardian(), address(0));
+        vm.expectRevert(PeridotAccountBatch.NotGuardian.selector);
+        vm.prank(g);
+        account.initiateRecovery(SX, SY);
+    }
+
+    function test_BatchRecoveryInitiateGuardianOnlyAndPendingReject() public {
+        vm.expectRevert(PeridotAccountBatch.NotGuardian.selector);
+        account.initiateRecovery(SX, SY);
+        _setGuardian(address(0x9001));
+        vm.expectRevert(PeridotAccountBatch.NotGuardian.selector);
+        vm.prank(address(0xdead));
+        account.initiateRecovery(SX, SY);
+        vm.expectRevert(PeridotAccountBatch.ZeroAuthority.selector);
+        vm.prank(address(0x9001));
+        account.initiateRecovery(bytes32(0), bytes32(0));
+        uint64 expectedAfter = uint64(block.timestamp) + 3 days;
+        vm.prank(address(0x9001));
+        account.initiateRecovery(SX, SY);
+        (bytes32 rx, bytes32 ry, uint64 execAfter) = account.recoveryRequest();
+        assertEq(rx, SX);
+        assertEq(ry, SY);
+        assertEq(execAfter, expectedAfter);
+        assertEq(account.RECOVERY_DELAY(), 3 days);
+        vm.expectRevert(PeridotAccountBatch.RecoveryPending.selector);
+        vm.prank(address(0x9001));
+        account.initiateRecovery(SX, SY);
+    }
+
+    function test_BatchRecoveryCancelOwnerOnly() public {
+        bytes32 pNone = _cancelRecoveryPayload(address(account), account.nonce(), DEADLINE);
+        (bytes memory auth, bytes memory client, bytes32 r, bytes32 s) = _sigAs(1, pNone);
+        vm.expectRevert(PeridotAccountBatch.RecoveryNotFound.selector);
+        account.cancelRecovery(DEADLINE, auth, client, r, s);
+        _setGuardian(address(0x9001));
+        vm.prank(address(0x9001));
+        account.initiateRecovery(SX, SY);
+        bytes32 pc = _cancelRecoveryPayload(address(account), account.nonce(), DEADLINE);
+        (auth, client, r, s) = _sigAs(2, pc);
+        vm.expectRevert(PeridotAccountBatch.Unauthorized.selector);
+        account.cancelRecovery(DEADLINE, auth, client, r, s);
+        uint64 nBefore = account.nonce();
+        (auth, client, r, s) = _sigAs(1, pc);
+        account.cancelRecovery(DEADLINE, auth, client, r, s);
+        (bytes32 rx,, uint64 execAfter) = account.recoveryRequest();
+        assertEq(rx, bytes32(0));
+        assertEq(execAfter, 0);
+        assertEq(account.nonce(), nBefore + 1);
+    }
+
+    function test_BatchRecoveryFinalizeEarlyRejectAndMatureRotates() public {
+        _setGuardian(address(0x9001));
+        vm.expectRevert(PeridotAccountBatch.RecoveryNotFound.selector);
+        account.finalizeRecovery();
+        vm.prank(address(0x9001));
+        account.initiateRecovery(SX, SY);
+        vm.expectRevert(PeridotAccountBatch.RecoveryNotReady.selector);
+        account.finalizeRecovery();
+        vm.warp(uint64(block.timestamp) + 3 days);
+        uint64 nonceBefore = account.nonce();
+        uint8 genBefore = account.sessionGeneration();
+        vm.expectEmit(false, false, false, true, address(account));
+        emit PeridotAccountBatch.AuthorityUpdated(SX, SY, nonceBefore);
+        vm.expectEmit(false, false, false, true, address(account));
+        emit PeridotAccountBatch.RecoveryFinalized(SX, SY);
+        vm.prank(address(0xdead)); // permissionless
+        account.finalizeRecovery();
+        assertEq(account.authorityX(), SX);
+        assertEq(account.authorityY(), SY);
+        assertEq(account.sessionGeneration(), genBefore + 1);
+        assertEq(account.nonce(), nonceBefore + 1);
+        (bytes32 rx,, uint64 execAfter) = account.recoveryRequest();
+        assertEq(rx, bytes32(0));
+        assertEq(execAfter, 0);
+        // Old key is dead; new key (privkey 2 == SX/SY) works.
+        uint64 dl = uint64(block.timestamp) + 100;
+        bytes32 pOld = keccak256(
+            abi.encodePacked(
+                DOMAIN_V4, uint8(0x01), block.chainid, address(account), account.nonce(), address(0x1234),
+                uint256(0), keccak256(""), dl, POLICY_V1, uint256(0), address(this)
+            )
+        );
+        (bytes memory oa, bytes memory oc, bytes32 orr, bytes32 os) = _sigOwner(pOld);
+        vm.expectRevert(PeridotAccountBatch.Unauthorized.selector);
+        account.executeV4(address(0x1234), 0, "", dl, POLICY_V1, 0, 0, address(this), oa, oc, orr, os);
+        bytes32 pNew = keccak256(
+            abi.encodePacked(
+                DOMAIN_V4, uint8(0x01), block.chainid, address(account), account.nonce(), address(0x1234),
+                uint256(0), keccak256(""), dl, POLICY_V1, uint256(0), address(this)
+            )
+        );
+        (bytes memory na, bytes memory nc, bytes32 nr, bytes32 ns) = _sigAs(2, pNew);
+        account.executeV4(address(0x1234), 0, "", dl, POLICY_V1, 0, 0, address(this), na, nc, nr, ns);
+        assertEq(account.nonce(), nonceBefore + 2);
+    }
+
+    function test_BatchRecoveryUpdateAuthorityAndSetGuardianClearPending() public {
+        _setGuardian(address(0x9001));
+        vm.prank(address(0x9001));
+        account.initiateRecovery(SX, SY);
+        _setGuardian(address(0x9002));
+        (bytes32 rx,, uint64 execAfter) = account.recoveryRequest();
+        assertEq(rx, bytes32(0));
+        assertEq(execAfter, 0);
+        vm.prank(address(0x9002));
+        account.initiateRecovery(SX, SY);
+        _rotate(1, SX, SY);
+        (rx,, execAfter) = account.recoveryRequest();
+        assertEq(rx, bytes32(0));
+        assertEq(execAfter, 0);
+        vm.expectRevert(PeridotAccountBatch.RecoveryNotFound.selector);
+        account.finalizeRecovery();
+    }
+
+    function test_BatchRecoveryFinalizeRejectsZeroNewAuthority() public {
+        vm.store(address(account), bytes32(uint256(48)), bytes32(uint256(uint64(block.timestamp))));
+        vm.expectRevert(PeridotAccountBatch.ZeroAuthority.selector);
+        account.finalizeRecovery();
     }
 
     // --- base64url (mirrors the V3/V4 suites) ---

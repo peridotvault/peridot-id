@@ -83,12 +83,12 @@ const deadline = Math.floor(Date.now() / 1000) + 300;
 const MAX_ACT = 50_000_000_000_000_000n; // 0.05 ether cap
 const actPayload = actPayloadV4({
   salt, x: B(owner.x), y: B(owner.y),
-  feePolicyVersion: 1, maxTotalFee: MAX_ACT, deadline, chainId: CHAINID, factory,
+  feePolicyVersion: 1, maxTotalFee: MAX_ACT, deadline, chainId: CHAINID, factory, feeRecipient: RELAYER,
 });
 const act = assertion(owner, actPayload);
 const draftAct = deployAndInitV4Data({
   pidHash, x: B(owner.x), y: B(owner.y),
-  feePolicyVersion: 1, maxTotalFee: MAX_ACT, deadline, networkFee: 0n,
+  feePolicyVersion: 1, maxTotalFee: MAX_ACT, deadline, networkFee: 0n, feeRecipient: RELAYER,
   authData: act.authData, clientDataJSON: act.clientDataJSON, r: act.r, s: act.s,
 });
 const actFee = BigInt(await rpc("eth_estimateGas", [{ from: SUBMITTER, to: factory, data: draftAct }])) * GAS_PRICE;
@@ -98,7 +98,7 @@ const actRcpt = await sendTx({
   from: SUBMITTER, to: factory,
   data: deployAndInitV4Data({
     pidHash, x: B(owner.x), y: B(owner.y),
-    feePolicyVersion: 1, maxTotalFee: MAX_ACT, deadline, networkFee: actFee,
+    feePolicyVersion: 1, maxTotalFee: MAX_ACT, deadline, networkFee: actFee, feeRecipient: RELAYER,
     authData: act.authData, clientDataJSON: act.clientDataJSON, r: act.r, s: act.s,
   }),
 });

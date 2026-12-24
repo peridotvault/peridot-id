@@ -85,12 +85,12 @@ const deadline = Math.floor(Date.now() / 1000) + 300;
 const ACT_CAP = 50_000_000_000_000_000n; // 0.05 ETH activation cap (generous; payload-bound)
 const actPayload = actPayloadV4({
   salt, x: B(owner.x), y: B(owner.y),
-  feePolicyVersion: 1, maxTotalFee: ACT_CAP, deadline, chainId: CHAINID, factory,
+  feePolicyVersion: 1, maxTotalFee: ACT_CAP, deadline, chainId: CHAINID, factory, feeRecipient: RELAYER,
 });
 const act = assertion(owner, actPayload);
 const draftAct = deployAndInitV4Data({
   pidHash, x: B(owner.x), y: B(owner.y),
-  feePolicyVersion: 1, maxTotalFee: ACT_CAP, deadline, networkFee: 0n,
+  feePolicyVersion: 1, maxTotalFee: ACT_CAP, deadline, networkFee: 0n, feeRecipient: RELAYER,
   authData: act.authData, clientDataJSON: act.clientDataJSON, r: act.r, s: act.s,
 });
 const actFee = BigInt(await rpc("eth_estimateGas", [{ from: SUBMITTER, to: factory, data: draftAct }])) * GAS_PRICE;
@@ -99,7 +99,7 @@ const actRcpt = await sendTx({
   from: SUBMITTER, to: factory,
   data: deployAndInitV4Data({
     pidHash, x: B(owner.x), y: B(owner.y),
-    feePolicyVersion: 1, maxTotalFee: ACT_CAP, deadline, networkFee: actFee,
+    feePolicyVersion: 1, maxTotalFee: ACT_CAP, deadline, networkFee: actFee, feeRecipient: RELAYER,
     authData: act.authData, clientDataJSON: act.clientDataJSON, r: act.r, s: act.s,
   }),
 });
@@ -185,11 +185,12 @@ const oDatas = [B(scoreCall(3).slice(2)), B(claimCall().slice(2))];
 const oOps = opsHash({ targets: oTargets, values: oValues, datas: oDatas });
 const oPayload = batchOwnerPayload({
   chainId: CHAINID, account, nonce: 2, opsHash: oOps, deadline, feePolicyVersion: 1, maxTotalFee: BATCH_CAP,
+  feeRecipient: RELAYER,
 });
 const o = assertion(owner, oPayload);
 const draftOwner = executeBatchV4Data({
   targets: oTargets, values: oValues, datas: oDatas, deadline, feePolicyVersion: 1,
-  maxTotalFee: BATCH_CAP, networkFee: 0n,
+  maxTotalFee: BATCH_CAP, networkFee: 0n, feeRecipient: RELAYER,
   authData: o.authData, clientDataJSON: o.clientDataJSON, r: o.r, s: o.s,
 });
 const oFee = BigInt(await rpc("eth_estimateGas", [{ from: RELAYER, to: account, data: draftOwner }])) * GAS_PRICE;
@@ -198,7 +199,7 @@ const ownerBatchRcpt = await sendTx({
   from: RELAYER, to: account,
   data: executeBatchV4Data({
     targets: oTargets, values: oValues, datas: oDatas, deadline, feePolicyVersion: 1,
-    maxTotalFee: BATCH_CAP, networkFee: oFee,
+    maxTotalFee: BATCH_CAP, networkFee: oFee, feeRecipient: RELAYER,
     authData: o.authData, clientDataJSON: o.clientDataJSON, r: o.r, s: o.s,
   }),
 });
@@ -262,13 +263,14 @@ const aDatas = [B(scoreCall(1).slice(2)), B(boomCall().slice(2))];
 const aOps = opsHash({ targets: aTargets, values: aValues, datas: aDatas });
 const aPayload = batchOwnerPayload({
   chainId: CHAINID, account, nonce: 3, opsHash: aOps, deadline, feePolicyVersion: 1, maxTotalFee: BATCH_CAP,
+  feeRecipient: RELAYER,
 });
 const ab = assertion(owner, aPayload);
 const atomicRcpt = await sendTx({
   from: RELAYER, to: account,
   data: executeBatchV4Data({
     targets: aTargets, values: aValues, datas: aDatas, deadline, feePolicyVersion: 1,
-    maxTotalFee: BATCH_CAP, networkFee: oFee,
+    maxTotalFee: BATCH_CAP, networkFee: oFee, feeRecipient: RELAYER,
     authData: ab.authData, clientDataJSON: ab.clientDataJSON, r: ab.r, s: ab.s,
   }),
 });
@@ -280,13 +282,14 @@ console.log("atomicity OK");
 // --- fee cap: attested total above the signed cap reverts ---
 const tinyPayload = batchOwnerPayload({
   chainId: CHAINID, account, nonce: 3, opsHash: oOps, deadline, feePolicyVersion: 1, maxTotalFee: 1n,
+  feeRecipient: RELAYER,
 });
 const tc = assertion(owner, tinyPayload);
 const capRcpt = await sendTx({
   from: RELAYER, to: account,
   data: executeBatchV4Data({
     targets: oTargets, values: oValues, datas: oDatas, deadline, feePolicyVersion: 1,
-    maxTotalFee: 1n, networkFee: oFee,
+    maxTotalFee: 1n, networkFee: oFee, feeRecipient: RELAYER,
     authData: tc.authData, clientDataJSON: tc.clientDataJSON, r: tc.r, s: tc.s,
   }),
 });

@@ -117,6 +117,8 @@ export interface EvmActivationView {
   totalFee: string;
   /** Canonical alias of maxTotalFeeWei (base units, decimal string). */
   maxTotalFee: string;
+  /** Relayer fee recipient bound into the signed V4 activation payload (absent when no relayer key). */
+  feeRecipient?: string;
   /** Present on submit results when the signed version trails the active policy by one (NFR-6). */
   feePolicyWarning?: string;
   /**
@@ -183,6 +185,8 @@ export interface EvmExecuteQuoteView {
   smartAccountAddress: string;
   chainId: string;
   chain: { namespace: "eip155"; reference: string };
+  /** Relayer fee recipient to bind into the signed V4 execute payload. */
+  feeRecipient: string;
 }
 
 export interface EvmExecuteResult {
@@ -526,6 +530,11 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
     const totalFee = networkFee + protocolFee;
     const isActive = deployed && (await this.deploymentMatches(rpc, row.address, user.pid, chainReference).catch(() => false));
     const status = isActive ? "active" : this.classify(balance, totalFee, row.status);
+    const relayerSecret = await this.chains.relayerSecretFor(chainReference).catch(() => null);
+    const feeRecipient =
+      relayerSecret && /^0x[0-9a-fA-F]{64}$/.test(relayerSecret)
+        ? await this.relayerAddress(relayerSecret).catch(() => undefined)
+        : undefined;
     // V4 B5: the quote OFFERS the user-approved bound. Suggested max == attested
     // total (client MAY raise it; submit verifies total <= max, B6).
     return {
@@ -548,6 +557,7 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
       platformFee: protocolFee.toString(),
       totalFee: totalFee.toString(),
       maxTotalFee: totalFee.toString(),
+      ...(feeRecipient ? { feeRecipient } : {}),
       activation: isActive
         ? { required: false, includedInTotal: false, estimateWei: "0", estimateBasis: "account-active", mode: "none" as const }
         : {
@@ -735,6 +745,7 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
       const clientData = Buffer.from(dto.assertion.clientDataJSON, "base64url");
       const r = fromHexDto(dto.assertion.r);
       const s = fromHexDto(dto.assertion.s);
+      const feeRecipient = await this.relayerAddress(secret);
       const data = adapter.buildDeployAndInitDataV4({
         pidHash: adapter.getPidHash(user.pid),
         x: new Uint8Array(x),
@@ -743,6 +754,7 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
         maxTotalFee,
         deadline: dto.deadline,
         networkFee,
+        feeRecipient,
         authenticatorData: authData,
         clientDataJSON: clientData,
         r,
@@ -924,7 +936,8 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
     const row = await this.ownedRow(user.pid, chain);
     this.validateExecuteCall(dto);
     await this.requireActiveExecuteAccount(user.pid, chainReference, row.address);
-    await this.requireEvmRelayer(chainReference);
+    const relayerSecret = await this.requireEvmRelayer(chainReference);
+    const feeRecipient = await this.relayerAddress(relayerSecret);
     await this.assertAgentPaymentBinding(user.pid, chainReference, row.address, dto);
     await this.precheckAgentPayment(user.pid, chainReference, row.id, dto);
 
@@ -960,6 +973,7 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
       smartAccountAddress: row.address,
       chainId: chain.reference,
       chain: { namespace: "eip155", reference: chain.reference },
+      feeRecipient,
     };
   }
 
@@ -1087,6 +1101,12 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
           "Activate your PeridotID EVM smart account on this chain before funding — nothing was signed or sent.",
       });
     }
+  }
+
+  /** Relayer EOA address (the signed V4 feeRecipient for activation + execute). */
+  private async relayerAddress(secret: string): Promise<string> {
+    const { privateKeyToAccount } = (await import("viem/accounts")) as typeof import("viem/accounts");
+    return privateKeyToAccount(secret as `0x${string}`).address;
   }
 
   private async requireEvmRelayer(chainReference: string): Promise<string> {
@@ -1367,6 +1387,7 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
         "EVM auto-deploy is not configured — deploy with contracts/evm (script/Deploy.s.sol) then retry.",
       );
     }
+    const feeRecipient = await this.relayerAddress(secret);
 
     // V4 B6: the user-approved bound is required on every execute submit.
     if (dto.maxTotalFeeWei == null) {
@@ -1479,7 +1500,7 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
       // estimation; networkFee is not part of the signed payload.
       const draftData = adapter.buildExecuteDataV4({
         to: dto.to, value, data, deadline: dto.deadline, feePolicyVersion: version,
-        maxTotalFee, networkFee: 0n, authenticatorData: authData, clientDataJSON: clientData, r, s,
+        maxTotalFee, networkFee: 0n, feeRecipient, authenticatorData: authData, clientDataJSON: clientData, r, s,
       });
       const gasPrice = await rpc.gasPrice().catch(() => 1_000_000_000n);
       const estGas = await this.estimateTxGas(chainReference, accountAddress, draftData);
@@ -1518,6 +1539,7 @@ export class EvmActivationService implements OnModuleInit, OnModuleDestroy {
         feePolicyVersion: version,
         maxTotalFee,
         networkFee,
+        feeRecipient,
         authenticatorData: authData,
         clientDataJSON: clientData,
         r,
