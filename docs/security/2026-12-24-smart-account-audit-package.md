@@ -7,10 +7,10 @@ scope and evidence pack for an external auditor.
 ## Target
 
 - Repository: `peridot-id` (worktree `feat/contract`).
-- Candidate freeze: contract code at commit `deec6140` (includes `e23f34cd` SVM recovery,
+- Candidate contract-code freeze: commit `deec6140` (includes `e23f34cd` SVM recovery,
   `b79be3ad` EVM recovery + fee-recipient binding, and earlier fixes `81e0617f`, `6e35edcb`,
-  `705e470c`) plus the documentation commit adding this file; no contract changes after
-  `deec6140`.
+  `705e470c`); repository head at review `a1ceee89` plus this documentation commit; no contract
+  code changes after `deec6140`.
 - Scope paths:
   - `contracts/svm/smart-account/src/**`
   - `contracts/svm/smart-account/tests/**`
@@ -73,6 +73,26 @@ scope and evidence pack for an external auditor.
 - Accepted/last residual from the second pass (`owner/activation` relayer fee) is closed by the
   signed `feeRecipient` binding; `networkFee` stays attested and is bounded by `maxTotalFee` +
   gas sanity (same relayer model as SVM).
+
+## Post-audit local integration review (2026-12-25)
+
+Latest `local` integrated fast-forward (`d42579e7..a1ceee89`, commit "chore(agent): add ECC
+rules and sync Arctis skills"). No smart-account, SDK parity, or deploy-script code changed
+since `deec6140`; the candidate contract-code freeze is unchanged.
+
+Incoming changes reviewed with the latest installed Arctis/ECC rules and an independent
+`ecc:security-reviewer` pass (zero findings):
+
+- API SSO bearer allowlist (`apps/api/src/shared/jwt-auth.guard.ts`) widened only for exact
+  `GET`/`HEAD` routes under `/v1/identity/me`, `/v1/profile/*`, `/v1/auth/introspect`, and the
+  caller's own `/v1/fiat/{balance,ledger,deposits,fee-policy}`; credentials/account/admin/write
+  routes remain denied. Existing aud/scope, CSRF, ownership, and fail-closed checks preserved.
+- Wallet route-settle and chain-history hook adjustments: no auth, injection, or secret issue.
+- Arctis/ECC rule and plugin settings sync: configuration only; no secrets or runtime changes.
+
+Verification after the merge: affected API suites 14/281 passed, wallet 419 passed, full
+`pnpm typecheck` passed. All contract/SVM/EVM test evidence below remains valid because no
+contract code changed.
 
 ## Test evidence (reproducible)
 

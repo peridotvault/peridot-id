@@ -66,10 +66,12 @@ async function pidGet(path, bearer) {
 ```
 
 Reachable with this bearer (all GET, `scope: "read"`): `GET /v1/identity/me`,
-`/v1/identity/credentials`, `/v1/profile/me`, `/v1/fiat/balance`,
-`/v1/fiat/ledger`. Writes (transfer/withdraw/credential/profile) return
-403 — money moves go through the PeridotID popup or your machine token, never
-this bearer.
+`GET /v1/profile/*`, `GET /v1/auth/introspect`, and the caller's own fiat
+wallet reads `GET /v1/fiat/balance`, `/v1/fiat/ledger`, `/v1/fiat/deposits`,
+`/v1/fiat/fee-policy`. Credential/passkey lists, account summaries,
+agent-payments, grants, admin routes and every write (transfer/withdraw/
+credential/profile) return 403 — money moves go through the PeridotID popup
+or your machine token, never this bearer.
 
 ## 2b. Keeping the session alive (refresh)
 

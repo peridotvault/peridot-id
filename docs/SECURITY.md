@@ -18,7 +18,10 @@ credential approval for new passkeys, last-credential unlink/revoke guard.
 Relying-party backends get a read-only 24h bearer (`aud: pid-sso`) plus a
 server-held rotating refresh token (`aud: pid-rp-refresh`, 30d sliding) whose
 session rows are listed and revocable per app — the app's own cookie session is
-never in our trust boundary.
+never in our trust boundary. The SSO read bearer is allowlisted to
+identity/profile/introspect GETs plus the caller's own fiat reads
+(`/v1/fiat/{balance,ledger,deposits,fee-policy}`); credentials/passkeys,
+account summaries, agent-payments, grants, admin routes and all writes stay 403.
 
 ## Threat model dispositions (PRD_v4 §23)
 
