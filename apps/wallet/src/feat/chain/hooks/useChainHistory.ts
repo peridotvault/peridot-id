@@ -72,8 +72,15 @@ export function useChainHistory(peridot: PeridotClient) {
   // effect above re-runs against the new mode; its finally releases the
   // signing block. A selection switch does the same via the selection store.
 
+  // The store also emits on registry refreshes (TTL/focus); only a real
+  // selection change should clear the cache and restart the load — clearing
+  // mid-refetch aborts every other screen's read as "Cache scope changed".
+  const selectionSnap = useRef(JSON.stringify(getSelection()));
   useEffect(() => {
     return subscribeSelectedChains(() => {
+      const next = JSON.stringify(getSelection());
+      if (next === selectionSnap.current) return;
+      selectionSnap.current = next;
       clearApiCache();
       void load();
     });

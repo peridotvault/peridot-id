@@ -48,6 +48,7 @@ import {
 
 import { InfoPopover } from "../../shared/components/ui/InfoPopover";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/react/segmented-control";
+import { Radio, RadioGroup, RadioIndicator } from "@ui-sdk/react/radio";
 import {
   ASSET_STANDARDS,
   classifyStandard,
@@ -65,6 +66,12 @@ const BLUEPRINT_PREF_KEY = "pid:insight:blueprint";
 const DEFAULT_LEVEL = 6;
 
 type BlueprintMode = "auto" | "manual";
+type BlueprintAllocation = "equal" | "marketcap" | "custom";
+const BLUEPRINT_ALLOCATIONS: { value: BlueprintAllocation; label: string }[] = [
+  { value: "equal", label: "Equal" },
+  { value: "marketcap", label: "Market Cap" },
+  { value: "custom", label: "Custom" },
+];
 interface BlueprintItem {
   key: string;
   symbol: string;
@@ -72,6 +79,7 @@ interface BlueprintItem {
   image?: string;
   classKey: StandardKey | null;
   percent: number;
+  marketCapUsd?: number | null;
 }
 
 /** Stored blueprint rows are untrusted: keep only well-formed entries. */
@@ -94,6 +102,7 @@ function parseBlueprintItems(raw: unknown): BlueprintItem[] {
       image: typeof r.image === "string" ? r.image : undefined,
       classKey,
       percent,
+      marketCapUsd: typeof r.marketCapUsd === "number" && Number.isFinite(r.marketCapUsd) ? r.marketCapUsd : null,
     }];
   }).filter((item, index, list) => list.findIndex((other) => other.key === item.key) === index);
 }
@@ -686,25 +695,57 @@ export function Insight({
   // Manual lets the user pick tokens and percentages, and the risk profile
   // follows that selection instead.
   const [blueprintMode, setBlueprintModeState] = useState<BlueprintMode>("auto");
+  const [blueprintAllocation, setBlueprintAllocation] = useState<BlueprintAllocation>("equal");
   const [blueprintItems, setBlueprintItemsState] = useState<BlueprintItem[]>([]);
   const [showBlueprint, setShowBlueprint] = useState(false);
   const [showBlueprintPicker, setShowBlueprintPicker] = useState(false);
   const [blueprintEditBucket, setBlueprintEditBucket] = useState<Bucket | null>(null);
   const [blueprintQuery, setBlueprintQuery] = useState("");
   useEffect(() => {
-    readPref<{ mode?: unknown; items?: unknown }>(BLUEPRINT_PREF_KEY).then((stored) => {
+    readPref<{ mode?: unknown; items?: unknown; allocation?: unknown }>(BLUEPRINT_PREF_KEY).then((stored) => {
       if (stored?.mode === "manual" || stored?.mode === "auto") setBlueprintModeState(stored.mode);
+      if (stored?.allocation === "equal" || stored?.allocation === "marketcap" || stored?.allocation === "custom") {
+        setBlueprintAllocation(stored.allocation);
+      } else if (stored?.mode === "manual") {
+        // Pre-allocation preference: stored percents were user-entered.
+        setBlueprintAllocation("custom");
+      }
       if (stored && "items" in stored) setBlueprintItemsState(parseBlueprintItems(stored.items));
     });
   }, []);
-  const persistBlueprint = (mode: BlueprintMode, items: BlueprintItem[]) => {
+  const persistBlueprint = (
+    mode: BlueprintMode,
+    items: BlueprintItem[],
+    allocation: BlueprintAllocation = blueprintAllocation,
+  ) => {
     setBlueprintModeState(mode);
     setBlueprintItemsState(items);
-    void writePref(BLUEPRINT_PREF_KEY, { mode, items });
+    setBlueprintAllocation(allocation);
+    void writePref(BLUEPRINT_PREF_KEY, { mode, items, allocation });
   };
-  const blueprintTotal = blueprintItems.reduce((sum, item) => sum + item.percent, 0);
+  // Equal and Market Cap derive percents from the picked tokens; Custom keeps
+  // the stored percents.
+  const allocatedBlueprintItems = useMemo<BlueprintItem[]>(() => {
+    if (blueprintItems.length === 0 || blueprintAllocation === "custom") return blueprintItems;
+    if (blueprintAllocation === "equal") {
+      const share = 100 / blueprintItems.length;
+      return blueprintItems.map((item) => ({ ...item, percent: share }));
+    }
+    const catalogCaps = new Map(catalog.assets.map((asset) => [asset.key, asset.marketCapUsd ?? 0]));
+    const caps = blueprintItems.map((item) => {
+      const cap = catalogCaps.get(item.key) ?? item.marketCapUsd ?? 0;
+      return cap > 0 ? cap : 0;
+    });
+    const totalCap = caps.reduce((sum, cap) => sum + cap, 0);
+    if (totalCap <= 0) {
+      const share = 100 / blueprintItems.length;
+      return blueprintItems.map((item) => ({ ...item, percent: share }));
+    }
+    return blueprintItems.map((item, index) => ({ ...item, percent: (100 * caps[index]) / totalCap }));
+  }, [blueprintItems, blueprintAllocation, catalog.assets]);
+  const blueprintTotal = allocatedBlueprintItems.reduce((sum, item) => sum + item.percent, 0);
   const manualScore = profileScoreFromAssets(
-    blueprintItems.map((item) => ({
+    allocatedBlueprintItems.map((item) => ({
       risk: item.classKey ? ASSET_STANDARDS[item.classKey].risk : null,
       weight: item.percent,
     })),
@@ -713,20 +754,20 @@ export function Insight({
   const manualTargetShares = useMemo(() => {
     if (blueprintTotal <= 0) return null;
     const sums = Object.fromEntries(BUCKETS.map((bucket) => [bucket, 0])) as Record<Bucket, number>;
-    for (const item of blueprintItems) {
+    for (const item of allocatedBlueprintItems) {
       sums[blueprintBucket(item)] += item.percent;
     }
     return Object.fromEntries(
       BUCKETS.map((bucket) => [bucket, sums[bucket] / blueprintTotal]),
     ) as Record<Bucket, number>;
-  }, [blueprintItems, blueprintTotal]);
+  }, [allocatedBlueprintItems, blueprintTotal]);
   const manualKeysByBucket = useMemo(() => {
     const map: Partial<Record<Bucket, string[]>> = {};
-    for (const item of [...blueprintItems].sort((a, b) => b.percent - a.percent)) {
+    for (const item of [...allocatedBlueprintItems].sort((a, b) => b.percent - a.percent)) {
       (map[blueprintBucket(item)] ??= []).push(item.key);
     }
     return map;
-  }, [blueprintItems]);
+  }, [allocatedBlueprintItems]);
   const blueprintOptions = useMemo(() => {
     const have = new Set(blueprintItems.map((item) => item.key));
     const query = blueprintQuery.trim().toLowerCase();
@@ -744,6 +785,7 @@ export function Insight({
       image: asset.imageUrl ?? undefined,
       classKey: asset.classification,
       percent,
+      marketCapUsd: asset.marketCapUsd ?? null,
     }]);
     setShowBlueprintPicker(false);
     setBlueprintQuery("");
@@ -1137,6 +1179,58 @@ export function Insight({
     annualReturn: growthRate,
   });
 
+  // Watchlist rows: manual Blueprint uses the picked tokens; auto shows the
+  // profile's target tokens per bucket (evenly split across a bucket's picks).
+  // Hooks stay above the status early returns: status flips between
+  // loading/ready/error on revalidation, and changing the hook count there
+  // crashes React (#300).
+  const autoBlueprintRows = useMemo(() => {
+    const profile = profileOfLevel(effectiveLevel);
+    const rows: BlueprintRow[] = [];
+    for (const bucket of BUCKETS) {
+      const share = activeProfile.target[bucket];
+      if (share <= 0) continue;
+      const candidates = bucketCandidates({ bucket, coins, catalog: catalog.assets, profile });
+      const chosen = bucketTargets[bucket];
+      const picked = chosen && chosen.length > 0
+        ? chosen
+            .map((value) => candidates.find((candidate) => candidate.key === normalizeTargetKey(candidates, value)) ?? null)
+            .filter((token): token is (typeof candidates)[number] => token !== null)
+        : [];
+      const tokens = picked.length > 0 ? picked : candidates.slice(0, 1);
+      for (const token of tokens) {
+        rows.push({
+          key: token.key,
+          bucket,
+          symbol: token.symbol,
+          name: token.name,
+          image: token.imageUrl ?? undefined,
+          risk: token.classKey ? ASSET_STANDARDS[token.classKey].risk : null,
+          percent: share / tokens.length,
+        });
+      }
+    }
+    return rows;
+  }, [effectiveLevel, activeProfile, coins, catalog.assets, bucketTargets]);
+  const blueprintRows = blueprintMode === "manual"
+    ? allocatedBlueprintItems.map((item) => ({
+        key: item.key,
+        bucket: blueprintBucket(item),
+        symbol: item.symbol,
+        name: item.name,
+        image: item.image,
+        risk: item.classKey ? ASSET_STANDARDS[item.classKey].risk : null,
+        percent: item.percent,
+      }))
+    : autoBlueprintRows;
+  const blueprintGroups = useMemo(() => BUCKETS.flatMap((bucket) => {
+    const actual = buckets.find((b) => b.bucket === bucket)?.share ?? 0;
+    const goal = targetSlices.find((s) => s.bucket === bucket)?.share ?? 0;
+    const rows = blueprintRows.filter((row) => row.bucket === bucket);
+    if (actual <= 0 && goal <= 0 && rows.length === 0) return [];
+    return [{ bucket, actual, goal, rows }];
+  }), [buckets, targetSlices, blueprintRows]);
+
   // The shell loads the portfolio itself, so a zero total is only "empty"
   // once the read actually succeeded. Unfinished reads keep the skeleton;
   // failed/partial or unpriced reads offer a retry instead of telling a
@@ -1252,55 +1346,6 @@ export function Insight({
       })()
     : undefined;
 
-  // Watchlist rows: manual Blueprint uses the picked tokens; auto shows the
-  // profile's target tokens per bucket (evenly split across a bucket's picks).
-  const autoBlueprintRows = useMemo(() => {
-    const profile = profileOfLevel(effectiveLevel);
-    const rows: BlueprintRow[] = [];
-    for (const bucket of BUCKETS) {
-      const share = activeProfile.target[bucket];
-      if (share <= 0) continue;
-      const candidates = bucketCandidates({ bucket, coins, catalog: catalog.assets, profile });
-      const chosen = bucketTargets[bucket];
-      const picked = chosen && chosen.length > 0
-        ? chosen
-            .map((value) => candidates.find((candidate) => candidate.key === normalizeTargetKey(candidates, value)) ?? null)
-            .filter((token): token is (typeof candidates)[number] => token !== null)
-        : [];
-      const tokens = picked.length > 0 ? picked : candidates.slice(0, 1);
-      for (const token of tokens) {
-        rows.push({
-          key: token.key,
-          bucket,
-          symbol: token.symbol,
-          name: token.name,
-          image: token.imageUrl ?? undefined,
-          risk: token.classKey ? ASSET_STANDARDS[token.classKey].risk : null,
-          percent: share / tokens.length,
-        });
-      }
-    }
-    return rows;
-  }, [effectiveLevel, activeProfile, coins, catalog.assets, bucketTargets]);
-  const blueprintRows = blueprintMode === "manual"
-    ? blueprintItems.map((item) => ({
-        key: item.key,
-        bucket: blueprintBucket(item),
-        symbol: item.symbol,
-        name: item.name,
-        image: item.image,
-        risk: item.classKey ? ASSET_STANDARDS[item.classKey].risk : null,
-        percent: item.percent,
-      }))
-    : autoBlueprintRows;
-  const blueprintGroups = useMemo(() => BUCKETS.flatMap((bucket) => {
-    const actual = buckets.find((b) => b.bucket === bucket)?.share ?? 0;
-    const goal = targetSlices.find((s) => s.bucket === bucket)?.share ?? 0;
-    const rows = blueprintRows.filter((row) => row.bucket === bucket);
-    if (actual <= 0 && goal <= 0 && rows.length === 0) return [];
-    return [{ bucket, actual, goal, rows }];
-  }), [buckets, targetSlices, blueprintRows]);
-
   return (
     <div className="graph-fade flex flex-1 flex-col">
       {saveError && (
@@ -1398,7 +1443,7 @@ export function Insight({
                 <h3 className="font-sans text-sm font-semibold text-foreground">Blueprint</h3>
                 <span className="font-sans text-xs text-muted-foreground">
                   {blueprintMode === "manual"
-                    ? `Manual · ${formatFixed(blueprintTotal, 0)}% allocated`
+                    ? `Manual · ${BLUEPRINT_ALLOCATIONS.find((o) => o.value === blueprintAllocation)?.label ?? "Custom"} · ${formatFixed(blueprintTotal, 0)}% allocated`
                     : `Automatic · follows ${activeProfile.label} ${effectiveLevel.toFixed(1)}`}
                 </span>
               </span>
@@ -1850,6 +1895,37 @@ export function Insight({
             ) : (
               <>
                 <Card className="flex flex-col gap-3 p-4">
+                  <div className="flex flex-col gap-2">
+                    <span className="text-sm text-foreground">Allocation</span>
+                    <RadioGroup
+                      value={blueprintAllocation}
+                      onValueChange={(value) => {
+                        if (value !== "equal" && value !== "marketcap" && value !== "custom") return;
+                        persistBlueprint("manual", blueprintItems, value);
+                      }}
+                      aria-label="Allocation method"
+                      className="flex-row flex-wrap gap-x-5 gap-y-2"
+                    >
+                      {BLUEPRINT_ALLOCATIONS.map((option) => (
+                        <label key={option.value} className="flex items-center gap-2 font-sans text-sm text-foreground">
+                          <Radio
+                            value={option.value}
+                            className="border-border bg-transparent data-checked:border-accent"
+                          >
+                            <RadioIndicator className="bg-accent" />
+                          </Radio>
+                          {option.label}
+                        </label>
+                      ))}
+                    </RadioGroup>
+                    <p className="text-xs leading-5 text-muted-foreground">
+                      {blueprintAllocation === "equal"
+                        ? "Split evenly across your tokens."
+                        : blueprintAllocation === "marketcap"
+                          ? "Weighted by market cap — larger market cap gets a bigger share."
+                          : "Set each token's percentage yourself."}
+                    </p>
+                  </div>
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-sm text-foreground">Target mix</span>
                     <span
@@ -1860,7 +1936,7 @@ export function Insight({
                       {formatFixed(blueprintTotal, 0)}%
                     </span>
                   </div>
-                  {blueprintTotal > 0 && Math.abs(blueprintTotal - 100) > 0.01 && (
+                  {blueprintAllocation === "custom" && blueprintTotal > 0 && Math.abs(blueprintTotal - 100) > 0.01 && (
                     <p className="text-xs leading-5 text-muted-foreground">
                       Percentages are normalized to 100%.
                     </p>
@@ -1871,7 +1947,7 @@ export function Insight({
                     </p>
                   ) : (
                     BUCKETS.map((bucket) => {
-                      const items = blueprintItems.filter((item) => blueprintBucket(item) === bucket);
+                      const items = allocatedBlueprintItems.filter((item) => blueprintBucket(item) === bucket);
                       if (items.length === 0) return null;
                       return (
                         <div key={bucket} className="flex flex-col gap-2">
@@ -1883,14 +1959,22 @@ export function Insight({
                                 <span className="truncate font-sans text-sm font-medium text-foreground">{item.name}</span>
                                 <span className="truncate font-sans text-xs text-muted-foreground">{item.symbol}</span>
                               </span>
-                              <NumberField
-                                aria-label={`${item.symbol} target percentage`}
-                                decimals={0}
-                                className="w-16 px-2 py-2 text-right font-sans text-sm"
-                                value={String(item.percent)}
-                                onChangeText={(text) => updateBlueprintPercent(item.key, parseAmountInput(text))}
-                              />
-                              <span className="shrink-0 font-sans text-xs text-muted-foreground">%</span>
+                              {blueprintAllocation === "custom" ? (
+                                <>
+                                  <NumberField
+                                    aria-label={`${item.symbol} target percentage`}
+                                    decimals={0}
+                                    className="w-16 px-2 py-2 text-right font-sans text-sm"
+                                    value={String(item.percent)}
+                                    onChangeText={(text) => updateBlueprintPercent(item.key, parseAmountInput(text))}
+                                  />
+                                  <span className="shrink-0 font-sans text-xs text-muted-foreground">%</span>
+                                </>
+                              ) : (
+                                <span className="w-16 shrink-0 text-right font-sans text-sm tabular-nums text-foreground">
+                                  {formatFixed(item.percent, 1)}%
+                                </span>
+                              )}
                               <Pressable
                                 onPress={() => removeBlueprintItem(item.key)}
                                 accessibilityLabel={`Remove ${item.symbol}`}
