@@ -1918,13 +1918,6 @@ export function Insight({
                         </label>
                       ))}
                     </RadioGroup>
-                    <p className="text-xs leading-5 text-muted-foreground">
-                      {blueprintAllocation === "equal"
-                        ? "Split evenly across your tokens."
-                        : blueprintAllocation === "marketcap"
-                          ? "Weighted by market cap — larger market cap gets a bigger share."
-                          : "Set each token's percentage yourself."}
-                    </p>
                   </div>
                   <div className="flex items-center justify-between gap-3">
                     <span className="text-sm text-foreground">Target mix</span>
