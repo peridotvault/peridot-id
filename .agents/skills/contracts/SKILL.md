@@ -1,11 +1,20 @@
 ---
 name: contracts
 description: Apply Arctis Smart Contract Architecture when implementing, refactoring, or reviewing on-chain contracts on EVM, SVM/Solana, Stellar, or other chains. Enforce chain-first build roots, product-owned contract folders, generic shared code, mirrored tests, and chain-native toolchains.
+metadata:
+  origin: Arctis
 ---
 
 # Arctis Smart Contract Architecture
 
 **Chains own build roots. Products own contracts. Shared stays generic.** Apply this skill independently to each chain root; never mix toolchains in one root.
+
+## When to Activate
+
+- Implementing, refactoring, or reviewing on-chain contracts on EVM, SVM/Solana, Stellar/Soroban, or another chain.
+- Choosing a chain root, product folder, or `shared/` placement; adding chain build configuration or deployment scripts.
+- Deciding test placement or checking cross-chain boundaries, ABIs, domains, and generated clients.
+- Any task touching `contracts/` files or chain manifests (`foundry.toml`, `Cargo.toml`, Soroban crate config).
 
 ## Before coding
 
@@ -24,6 +33,19 @@ description: Apply Arctis Smart Contract Architecture when implementing, refacto
 - Name test-only contracts and crates explicitly (for example `mock-forwarder/`); they are not products and must not be imported by product source.
 - Do not create empty product or `shared/` folders in advance. Add them only when occupied.
 
+## Anti-Patterns
+
+- Product-first cross-chain trees (`contracts/<product>/<chain>`), mixed toolchains in one root, or per-product `foundry.toml`/`Cargo.toml`.
+- Generic `utils/`, `common/`, or `helpers/` folders inside a product; products importing each other; `shared/` holding single-consumer code or importing a product.
+- Cross-chain constants, domains, ABIs, or generated clients living in a `contracts/common/` folder instead of the repository shared package.
+- Committing build output (`out/`, `target/`, `cache/`, broadcast except intentional receipts) or creating empty folders ahead of need.
+- Putting deployment scripts or chain configuration inside a product, or placing tests away from their owning product/crate.
+- Letting test-only contracts/crates leak into product source.
+
 ## Before completion
 
 Run the affected chain's compile, format/lint, and test commands (Foundry/EVM, `cargo build-sbf`/`cargo test` for SVM, Soroban build/test for Stellar), plus any architecture checks the repository defines. Report commands run, unresolved violations, and checks that could not run. If a request conflicts with these boundaries, explain the conflict and follow the chain-first product/shared layout where possible.
+
+## Related Skills
+
+- [monorepo](../monorepo/SKILL.md) — coordinating contract roots with apps and shared packages.

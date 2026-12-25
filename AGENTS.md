@@ -242,7 +242,7 @@ contracts. Non-negotiables:
   `BottomSheet` (`apps/wallet/src/shared/components/ui/BottomSheet.tsx`) —
   never a second modal surface. Read the matching skill **before** coding —
   the architecture script at the end is a check, not a substitute.
-- Arctis `frontend` / `backend` / `contracts` / `monorepo` are vendored there too, so every
+- Arctis `frontend` / `backend` / `contracts` / `monorepo` / `game` are vendored there too, so every
   clone has them (no user-scope plugin needed). `.claude/skills/*` are symlinks
   into `.agents/skills/*` — add a skill once, link it once.
 - Both apps ship shadcn-style primitives in the brand skin. Wallet:

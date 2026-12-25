@@ -1,11 +1,20 @@
 ---
 name: backend
 description: Apply Arctis Backend Architecture when implementing, refactoring, or auditing TypeScript backend applications, especially Hono APIs. Enforce module ownership, api/schemas/services/repositories layering, dependency direction, validation at trust boundaries, and executable architecture checks.
+metadata:
+  origin: Arctis
 ---
 
 # Arctis Backend Architecture
 
 **Modules own features. Layers own responsibilities. Shared stays generic.** Apply this skill independently to each backend application, including apps in monorepos.
+
+## When to Activate
+
+- Implementing, refactoring, or auditing a TypeScript backend app, especially Hono APIs.
+- Adding or moving a module, route, Zod schema, service rule, or Prisma repository query.
+- Checking module isolation, layer direction, trust-boundary validation, error envelopes, migration safety, or test placement.
+- Running or interpreting the backend architecture validator.
 
 ## Before coding
 
@@ -21,6 +30,20 @@ description: Apply Arctis Backend Architecture when implementing, refactoring, o
 - Keep generated Prisma output out of source edits and Git. Use reviewed migrations, never `db push` on shared databases, and never reset a database containing data without explicit approval.
 - Do not create empty folders, duplicate root files inside a module, or generic wrappers without a current caller. Keep `*.test.*` and `*.spec.*` files out of `src/`; tests belong in the application's `tests/` tree.
 
+## Anti-Patterns
+
+- Importing another module, including type-only imports, re-exports, barrels, dynamic imports, or `require`.
+- `shared/` importing a module, or API/service layers importing `db/` and calling Prisma directly.
+- Business rules inside route handlers, Zod validation bypassed at an external boundary, or raw database errors/secrets leaked to clients.
+- Editing generated Prisma output, using `db push` on shared databases, or resetting a database with data without explicit approval.
+- Adding empty folders, duplicate module-root files, or generic abstractions with no current caller.
+- Putting `*.test.*` or `*.spec.*` files under `src/`.
+
 ## Before completion
 
 Run the [architecture validator](references/enforcement.md), the application's lint, type-check, build, and relevant tests. Review module ownership, layer direction, route thinness, validation at boundaries, and safe migration handling. Do not silently disable, suppress, or weaken checks. Report commands run, unresolved violations, and validation limits. If a request conflicts with these rules, explain the conflict and implement a compliant path where possible.
+
+## Related Skills
+
+- [frontend](../frontend/SKILL.md) — UI clients consuming the API.
+- [monorepo](../monorepo/SKILL.md) — coordinating backend and frontend changes across apps.

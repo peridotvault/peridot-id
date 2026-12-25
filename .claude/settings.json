@@ -1,0 +1,15 @@
+{
+  "enabledPlugins": {
+    "arctis@arctis-skills": true,
+    "pstack@arctis-skills": true,
+    "ecc@arctis-skills": true
+  },
+  "extraKnownMarketplaces": {
+    "arctis-skills": {
+      "source": {
+        "source": "github",
+        "repo": "ranaufalmuha/arctis-skills"
+      }
+    }
+  }
+}
