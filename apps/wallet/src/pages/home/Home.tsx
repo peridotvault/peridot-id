@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { Pressable } from "../../shared/components/ui/Pressable";
-import { Section, SectionHead, SectionTitle } from "../../shared/components/ui/Section";
+import { Section, SectionHead } from "../../shared/components/ui/Section";
 import { ArrowDownLeft, ArrowUpRight, ChartLine, Coins } from "../../shared/components/icons";
 import { useSelectedChains } from "../../shared/hooks/useSelectedChains";
 import { formatAmount, formatFixed, formatTotalParts, type Currency, type Rates } from "../../shared/data/currency";
@@ -13,7 +13,6 @@ import { TopBar } from "../../shared/components/shell/TopBar";
 import { ActionTile } from "../../shared/components/ui/ActionTile";
 import { Card } from "../../shared/components/ui/Card";
 import { SkeletonBlock } from "../../shared/components/ui/Skeleton";
-import { UIButton } from "../../shared/components/ui/UIButton";
 import type { PortfolioData } from "../../feat/chain/hooks/usePortfolioData";
 
 interface HomeProps {
@@ -29,8 +28,6 @@ interface HomeProps {
   /** "+ Add Provider" in the source picker (desktop mount; the phone header
    *  carries the same picker). */
   goAddProvider: () => void;
-  /** Opens Settings → AI assistants (MCP connect flow). */
-  goAiAssistants: () => void;
   /** Opens the coin detail (or full history) screen. */
   onOpenCoin: (coin: Coin, screen?: "coin-detail" | "coin-history") => void;
 }
@@ -44,7 +41,6 @@ export function Home({
   goTokens,
   goPasskeys,
   goAddProvider,
-  goAiAssistants,
   onOpenCoin,
 }: HomeProps) {
   const wide = useWideLayout();
@@ -79,27 +75,14 @@ export function Home({
         </SectionHead>
         {/* Balance + actions are one block: no rail between them. */}
         <QuickActions onSend={goSend} onReceive={goReceive} onSwap={goSwap} onInsight={goInsight} />
-      </Section>
-
-      <Section>
-        <SectionTitle>Announcement</SectionTitle>
-        <div className="px-6 pb-2">
-          <Card className="flex flex-wrap items-center gap-3 p-4">
-            <div className="flex min-w-0 flex-1 items-center gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-elevated text-foreground">
-                <OpenAiMark className="h-5 w-5" />
-              </div>
-              <span className="font-sans text-sm font-semibold text-foreground">
-                Ask ChatGPT about your portfolio
-              </span>
+        <div className="px-6 pb-6">
+          <Card className="flex items-center gap-3 p-4">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-elevated text-foreground">
+              <OpenAiMark className="h-5 w-5" />
             </div>
-            <UIButton
-              title="Connect now"
-              variant="primary"
-              icon={<ArrowUpRight size={16} />}
-              className="shrink-0"
-              onPress={goAiAssistants}
-            />
+            <span className="min-w-0 font-sans text-sm font-semibold text-foreground">
+              Ask ChatGPT about your portfolio
+            </span>
           </Card>
         </div>
       </Section>

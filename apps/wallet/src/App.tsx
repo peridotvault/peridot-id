@@ -808,7 +808,6 @@ export default function App() {
                         goTokens={() => push("tokens")}
                         goPasskeys={openPasskey}
                         goAddProvider={() => push("connected")}
-                        goAiAssistants={() => push("ai-assistants")}
                         onOpenCoin={openCoin}
                       />
                     )}
