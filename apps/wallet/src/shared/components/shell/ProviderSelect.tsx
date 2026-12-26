@@ -36,7 +36,7 @@ function buildRows(credentials: IdentityCredential[]): SourceRow[] {
       return [
         {
           key: `solana:${address}`,
-          label: walletBrandLabel(c.providerCode, "solana"),
+          label: walletBrandLabel(c.providerCode, "solana", c.providerName),
           provider: c.providerCode ?? c.provider,
           wallet: true,
           source: { kind: "wallet", namespace: "solana", address },
@@ -47,7 +47,7 @@ function buildRows(credentials: IdentityCredential[]): SourceRow[] {
       return [
         {
           key: `evm:${address}`,
-          label: walletBrandLabel(c.providerCode, "evm"),
+          label: walletBrandLabel(c.providerCode, "evm", c.providerName),
           provider: c.providerCode ?? c.provider,
           wallet: true,
           source: { kind: "wallet", namespace: "evm", address },

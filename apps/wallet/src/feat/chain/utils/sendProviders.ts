@@ -25,6 +25,7 @@ export interface LinkedWalletRef {
   namespace: "solana" | "evm";
   address: string;
   providerCode?: string | null;
+  providerName?: string | null;
 }
 
 const namespaceOf = (h: CoinHolding): "solana" | "evm" => (h.mint.startsWith("eip155:") ? "evm" : "solana");
@@ -49,7 +50,7 @@ export function buildSendProviders(coins: Coin[], wallets: LinkedWalletRef[]): S
     },
   ];
   for (const wallet of wallets) {
-    const label = walletBrandLabel(wallet.providerCode, wallet.namespace);
+    const label = walletBrandLabel(wallet.providerCode, wallet.namespace, wallet.providerName);
     providers.push({
       key: `${wallet.namespace}:${wallet.address}`,
       label,

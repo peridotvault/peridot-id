@@ -13,7 +13,7 @@ import { notifyWalletMutated } from "../../shared/data/walletRefresh";
 import { PushHeader } from "../../shared/components/ui/PushHeader";
 import { walletBrandIcon, walletBrandLabel } from "../../shared/data/walletBrand";
 import { useProviderCatalog } from "../../shared/hooks/useProviderCatalog";
-import { isMobileBrowser, metamaskMobileConnector, type MobileWalletKind } from "../../shared/app/mobileWallets";
+import { hasWalletConnect, isMobileBrowser, metamaskMobileConnector, type MobileWalletKind } from "../../shared/app/mobileWallets";
 import {
   clearPhantomFlow,
   consumePhantomReturn,
@@ -98,7 +98,9 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
   };
   const mobileWallets: MobileWalletKind[] =
     isMobileBrowser() && wallets.length === 0
-      ? (["phantom", "metamask"] as const).filter(allowsMobile)
+      ? hasWalletConnect()
+        ? (["walletconnect"] as const)
+        : (["phantom", "metamask"] as const).filter(allowsMobile)
       : [];
 
   const confirmMoveWallet = (label: string) =>
@@ -123,6 +125,7 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
       if (ret.kind === "connect") {
         const challenge = await peridot.auth.walletLinkChallenge({
           providerCode: "phantom",
+          providerName: "Phantom",
           namespace: "solana",
           reference: "mainnet-beta",
           address: ret.address,
@@ -185,17 +188,17 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phantomEpoch]);
 
-  const walletLabel = (c: Pick<IdentityCredential, "provider" | "providerCode">): string =>
+  const walletLabel = (c: Pick<IdentityCredential, "provider" | "providerCode" | "providerName">): string =>
     c.provider === "solana" || c.provider === "evm"
-      ? walletBrandLabel(c.providerCode, c.provider)
+      ? walletBrandLabel(c.providerCode, c.provider, c.providerName)
       : c.provider === "google"
         ? "Google"
         : c.provider;
 
   // Same brand can hold several accounts (e.g. two Phantom addresses): append
   // the masked address so the rows stay distinguishable.
-  const displayLabel = (c: Pick<IdentityCredential, "provider" | "providerCode" | "providerUserId">): string => {
-    const key = c.providerCode ?? c.provider;
+  const displayLabel = (c: Pick<IdentityCredential, "provider" | "providerCode" | "providerName" | "providerUserId">): string => {
+    const key = c.providerCode ?? c.providerName ?? c.provider;
     const dup = credentials.filter((x) => (x.providerCode ?? x.provider) === key).length > 1;
     const addr = c.providerUserId;
     return dup && addr ? `${walletLabel(c)} (${addr.length > 12 ? `${addr.slice(0, 4)}…${addr.slice(-4)}` : addr})` : walletLabel(c);
@@ -209,6 +212,7 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
       const address = await wallet.connect();
       const challenge = await peridot.auth.walletLinkChallenge({
         providerCode: wallet.kind,
+        providerName: wallet.label,
         namespace: wallet.namespace,
         reference: wallet.reference,
         address,
@@ -229,6 +233,7 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
       const message = e instanceof Error ? e.message : String(e);
       setError(/reject|denied|cancel|closed/i.test(message) ? "Signature cancelled — try again." : message);
     } finally {
+      void wallet.disconnect?.().catch(() => undefined);
       setBusy(false);
     }
   };
@@ -247,14 +252,18 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
     setBusy(true);
     setError(null);
     try {
-      await link(await metamaskMobileConnector());
+      await link(
+        kind === "walletconnect"
+          ? await (await import("../../shared/app/walletConnect")).walletConnectConnector()
+          : await metamaskMobileConnector(),
+      );
     } catch (e) {
       setBusy(false);
       setError(e instanceof Error ? e.message : String(e));
     }
   };
 
-  const unlink = async (id: string, credential: Pick<IdentityCredential, "provider" | "providerCode" | "providerUserId">) => {
+  const unlink = async (id: string, credential: Pick<IdentityCredential, "provider" | "providerCode" | "providerName" | "providerUserId">) => {
     if (
       !(await confirm({
         title: `Unlink ${displayLabel(credential)}?`,
@@ -323,7 +332,7 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
             {mobileWallets.map((kind) => (
               <UIButton
                 key={kind}
-                title={`Link ${catalog?.find((p) => p.code === kind)?.name ?? (kind === "phantom" ? "Phantom" : "MetaMask")}`}
+                title={`Link ${catalog?.find((p) => p.code === kind)?.name ?? (kind === "walletconnect" ? "a wallet" : kind === "phantom" ? "Phantom" : "MetaMask")}`}
                 icon={
                   <BrandIcon
                     providerCode={kind}

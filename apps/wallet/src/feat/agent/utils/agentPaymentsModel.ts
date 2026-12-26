@@ -757,7 +757,7 @@ export function classifySource(
     const providerCode = wallet?.providerCode ?? null;
     return {
       kind: namespace === "solana" ? "external_solana" : "external_evm",
-      label: walletBrandLabel(providerCode, namespace),
+      label: walletBrandLabel(providerCode, namespace, wallet?.providerName),
       address: wallet?.address ?? linked?.address ?? source.address,
       namespace,
       chainReference: chain?.reference ?? null,

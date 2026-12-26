@@ -106,8 +106,10 @@ export interface LinkedWallet {
   id: string;
   namespace: WalletNamespace;
   address: string;
-  /** Wallet brand ("phantom" | "metamask"); null when linked before it was stored. */
+  /** Wallet provider code; null when linked before it was stored or unknown to the catalogue. */
   providerCode?: string | null;
+  /** Wallet-reported display name (e.g. "Rabby Wallet"); null for legacy rows. */
+  providerName?: string | null;
   linkedAt: string;
   lastLoginAt: string | null;
 }

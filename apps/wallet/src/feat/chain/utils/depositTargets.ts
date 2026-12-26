@@ -84,7 +84,7 @@ export function buildDepositTargets(
     seen.add(w.address);
     const provider: DepositProvider = {
       key: `${w.namespace}:${w.address}`,
-      label: walletBrandLabel(w.providerCode, w.namespace),
+      label: walletBrandLabel(w.providerCode, w.namespace, w.providerName),
       image: walletBrandIcon(w.providerCode),
     };
     if (w.namespace === "solana") {

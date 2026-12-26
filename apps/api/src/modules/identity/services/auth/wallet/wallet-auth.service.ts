@@ -38,8 +38,10 @@ export interface LinkedWalletView {
   id: string;
   namespace: WalletNamespace;
   address: string;
-  /** Wallet brand ("phantom" | "metamask"); null when linked before it was stored. */
+  /** Catalogue provider code; null when unknown to the catalogue or linked before it was stored. */
   providerCode: string | null;
+  /** Wallet-reported display name; null on legacy rows. */
+  providerName: string | null;
   linkedAt: string;
   lastLoginAt: string | null;
 }
@@ -66,7 +68,8 @@ export class WalletAuthService {
    */
   async challenge(
     input: {
-      providerCode?: "phantom" | "metamask";
+      providerCode?: string;
+      providerName?: string;
       namespace: WalletNamespace;
       reference: string;
       address: string;
@@ -89,15 +92,24 @@ export class WalletAuthService {
       throw new BadRequestException("returnTo is not an allowed origin");
     }
 
-    if (input.providerCode === "metamask" && input.namespace !== "evm") {
-      throw new BadRequestException("This connector does not implement that namespace");
-    }
+    // A catalogue row keeps its global switch and namespace contract. A code
+    // the catalogue does not know still authenticates: the proof is the
+    // chain signature, and the client-reported code is only attribution.
+    let providerCode: string | null = null;
     if (input.providerCode) {
       const provider = await this.prisma.loginProvider.findUnique({ where: { code: input.providerCode } });
-      if (!provider?.isAvailable || provider.protocol !== "wallet_signature") throw new BadRequestException("Provider unavailable");
-    } else {
-      // Legacy clients omit the connector: attribution stays unknown, but the
-      // chain family still needs at least one globally enabled wallet adapter.
+      if (provider) {
+        if (!provider.isAvailable || provider.protocol !== "wallet_signature") throw new BadRequestException("Provider unavailable");
+        const adapter = adapterFor(provider.code);
+        if (adapter?.namespace && adapter.namespace !== input.namespace) {
+          throw new BadRequestException("This connector does not implement that namespace");
+        }
+        providerCode = provider.code;
+      }
+    }
+    if (!providerCode) {
+      // Unknown/legacy connector: the chain family still needs at least one
+      // globally enabled wallet adapter before a challenge is issued.
       const providers = await this.prisma.loginProvider.findMany({
         where: { protocol: "wallet_signature", isAvailable: true },
         select: { code: true },
@@ -106,6 +118,7 @@ export class WalletAuthService {
         throw new BadRequestException("No wallet provider is available for this chain");
       }
     }
+    const walletName = input.providerName?.trim().replace(/\s+/g, " ").slice(0, 80) || null;
     const address = normalizeWalletAddress(input.namespace, input.address);
     if (!address) {
       throw new BadRequestException(
@@ -129,7 +142,8 @@ export class WalletAuthService {
 
     const row = await this.prisma.walletAuthChallenge.create({
       data: {
-        providerCode: input.providerCode ?? null,
+        providerCode,
+        walletName,
         namespace: input.namespace,
         reference: input.reference,
         address,
@@ -174,7 +188,7 @@ export class WalletAuthService {
         { provider: challenge.namespace, providerUserId: challenge.address, email: null },
         undefined,
         challenge.redirectTo
-          ? { redirectTo: challenge.redirectTo, clientId: challenge.clientId ?? undefined, loginProviderCode: challenge.providerCode ?? undefined }
+          ? { redirectTo: challenge.redirectTo, clientId: challenge.clientId ?? undefined, loginProviderCode: challenge.providerCode ?? undefined, walletName: challenge.walletName ?? undefined }
           : undefined,
       );
       return { kind: "claim", ticketId };
@@ -226,6 +240,7 @@ export class WalletAuthService {
           data: {
             lastLoginAt: new Date(),
             ...(challenge.providerCode ? { providerCode: challenge.providerCode } : {}),
+            ...(challenge.walletName ? { walletName: challenge.walletName } : {}),
           },
         });
         return toLinkedView(row);
@@ -252,6 +267,7 @@ export class WalletAuthService {
             pid,
             lastLoginAt: new Date(),
             ...(challenge.providerCode ? { providerCode: challenge.providerCode } : {}),
+            ...(challenge.walletName ? { walletName: challenge.walletName } : {}),
           },
         });
       });
@@ -272,6 +288,7 @@ export class WalletAuthService {
           pid,
           provider: challenge.namespace,
           providerCode: challenge.providerCode ?? null,
+          walletName: challenge.walletName ?? null,
           providerUserId: challenge.address,
           email: null,
           lastLoginAt: new Date(),
@@ -445,6 +462,7 @@ function toLinkedView(row: {
   id: string;
   provider: string;
   providerCode: string | null;
+  walletName: string | null;
   providerUserId: string;
   linkedAt: Date;
   lastLoginAt: Date | null;
@@ -454,6 +472,7 @@ function toLinkedView(row: {
     namespace: row.provider as WalletNamespace,
     address: row.providerUserId,
     providerCode: row.providerCode ?? null,
+    providerName: row.walletName ?? null,
     linkedAt: row.linkedAt.toISOString(),
     lastLoginAt: row.lastLoginAt?.toISOString() ?? null,
   };
