@@ -2,8 +2,12 @@ import { useState, type ReactNode } from "react";
 import { ListRow } from "../../../shared/components/ui/ListRow";
 import { Pressable } from "../../../shared/components/ui/Pressable";
 import { Section, SectionTitle } from "../../../shared/components/ui/Section";
-import { SkeletonRow } from "../../../shared/components/ui/Skeleton";
-import { ChevronRight } from "../../../shared/components/icons";
+import { SkeletonBlock, SkeletonRow } from "../../../shared/components/ui/Skeleton";
+import { Card } from "../../../shared/components/ui/Card";
+import { UIButton } from "../../../shared/components/ui/UIButton";
+import { ArrowUpRight, ChevronRight } from "../../../shared/components/icons";
+import { openExternalUrl } from "../../../shared/app/openExternal";
+import { cn } from "../../../shared/styles/cn";
 import type { NftItem } from "@peridotvault/pid-solana";
 import type { Coin } from "../utils/coins";
 import { formatAmount, type Currency, type Rates } from "../../../shared/data/currency";
@@ -80,8 +84,9 @@ function nftSubtitle(nft: NftItem): string {
   return `${nft.mint.slice(0, 4)}…${nft.mint.slice(-4)}`;
 }
 
-function NftThumb({ name, image }: { name?: string; image?: string }) {
+function NftThumb({ name, image, className }: { name?: string; image?: string; className?: string }) {
   const [failed, setFailed] = useState(false);
+  const base = cn("bg-elevated", className);
   if (image && !failed) {
     return (
       <img
@@ -89,15 +94,48 @@ function NftThumb({ name, image }: { name?: string; image?: string }) {
         alt=""
         loading="lazy"
         onError={() => setFailed(true)}
-        className="h-10 w-10 shrink-0 rounded-md bg-elevated object-cover"
+        className={cn("object-cover", base)}
       />
     );
   }
   return (
-    <div aria-hidden className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-elevated">
-      <span className="font-sans text-sm font-semibold text-muted-foreground">
+    <div aria-hidden className={cn("flex items-center justify-center", base)}>
+      <span className="font-sans text-base font-semibold text-muted-foreground">
         {(name ?? "?").slice(0, 1).toUpperCase()}
       </span>
+    </div>
+  );
+}
+
+function NftCard({ nft }: { nft: NftItem }) {
+  return (
+    <Card className="flex w-40 shrink-0 snap-start flex-col overflow-hidden">
+      <NftThumb name={nft.name} image={nft.image} className="aspect-square w-full shrink-0" />
+      <div className="flex min-w-0 flex-col gap-0.5 p-3">
+        <span className="truncate font-sans text-sm font-semibold text-foreground">{nft.name ?? "Unnamed item"}</span>
+        <span className="truncate font-sans text-xs text-muted-foreground">{nftSubtitle(nft)}</span>
+      </div>
+    </Card>
+  );
+}
+
+function NftsEmpty() {
+  return (
+    <div className="px-6 pb-2">
+      <Card className="flex flex-col items-start gap-3 p-4">
+        <div className="flex flex-col gap-1">
+          <span className="font-sans text-base font-semibold text-foreground">No NFTs yet</span>
+          <span className="font-sans text-sm leading-5 text-muted-foreground">
+            Collectibles in your selected wallets appear here. Looking for one? Browse NFTs on OpenSea.
+          </span>
+        </div>
+        <UIButton
+          title="Browse NFTs on OpenSea"
+          variant="outline"
+          icon={<ArrowUpRight size={16} />}
+          onPress={() => { void openExternalUrl("https://opensea.io/").catch(() => undefined); }}
+        />
+      </Card>
     </div>
   );
 }
@@ -154,21 +192,28 @@ export function AssetSection({
             {busy && nfts.length === 0 && (
               <>
                 <span role="status" className="sr-only">Loading your NFTs</span>
-                <SkeletonRow />
+                <div className="flex gap-3 px-6 pb-1">
+                  {[0, 1, 2].map((i) => (
+                    <Card key={i} className="flex w-40 shrink-0 flex-col overflow-hidden">
+                      <SkeletonBlock className="aspect-square w-full" />
+                      <div className="flex flex-col gap-2 p-3">
+                        <SkeletonBlock className="h-4 w-4/5" />
+                        <SkeletonBlock className="h-3 w-1/2" />
+                      </div>
+                    </Card>
+                  ))}
+                </div>
               </>
             )}
-            {nfts.length === 0 && !busy && (
-              <p className="px-6 py-3 text-xs text-muted-foreground">No NFTs yet — SPL and EVM collectibles in your selected wallets appear here.</p>
-            )}
-            {nfts.map((nft) => (
-              <div key={nft.mint} className="flex items-center gap-3 px-6 py-3">
-                <NftThumb name={nft.name} image={nft.image} />
-                <div className="flex min-w-0 flex-1 flex-col">
-                  <span className="truncate font-sans text-base font-semibold text-foreground">{nft.name ?? "Unnamed item"}</span>
-                  <span className="truncate font-sans text-xs text-muted-foreground">{nftSubtitle(nft)}</span>
-                </div>
+            {nfts.length === 0 && !busy && <NftsEmpty />}
+            {nfts.length > 0 && (
+              <div
+                aria-label="NFTs"
+                className="-mx-6 flex snap-x gap-3 overflow-x-auto overflow-y-hidden px-6 pb-2"
+              >
+                {nfts.map((nft) => <NftCard key={nft.mint} nft={nft} />)}
               </div>
-            ))}
+            )}
             {nfts.length > 0 && (
               <p className="px-6 py-3 text-xs text-muted-foreground">EVM collectibles list ERC-721 and ERC-1155; compressed Solana NFTs need a DAS RPC.</p>
             )}
