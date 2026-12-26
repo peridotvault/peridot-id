@@ -77,6 +77,14 @@ git local-ship          # = git push local HEAD:local
   model, reset policy, and consequences: `docs/NETWORK_MODES.md`.
 - **Postgres DB:** `peridot_id` at `localhost:5432` (NOT `peridot`). `DATABASE_URL` in
   Infisical `/apps/api` (env `dev`), legacy fallback `apps/api/.env`.
+- **MCP OAuth:** `MCP_OAUTH_CLIENTS` (JSON array of `{ clientId, name, redirectUris }`;
+  empty = built-in ChatGPT/Claude public clients, `[]` disables all clients) and
+  `MCP_RESOURCE_URL` (empty = `<API_URL>/mcp`) live in Infisical `/apps/api` envs
+  dev/test/main (and `deploy/.env.{main,test}.example`). Token/code/consent TTLs are
+  hardcoded in `apps/api/src/shared/app-config.ts`. MCP routes are mainnet-only
+  (testnet answers 404). Agent payments have no feature flag: `PID_PAYMENT_PROVIDER`
+  defaults to `mock`; simulated mock execution requires explicit
+  `PID_AGENT_PAYMENTS_MOCK_EXECUTION=true` (default off; wallet refuses simulated plans).
 - **Solana toolchain:** 2.3.13 at
   `~/.local/share/solana/install/releases/2.3.13/solana-release/bin` (platform-tools v1.48,
   rustc 1.84). The `active_release` symlink may point at a newer agave — use the 2.3.13

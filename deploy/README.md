@@ -40,6 +40,24 @@ There is no `/deploy` folder — it only duplicated the above. Delete it in the
 Infisical UI for every env if it still exists. Deploy meta (`NAMESPACE`,
 `NEW_API_HOST`, `LEGACY_API_HOST`) is hardcoded in `up.sh`, not stored as secrets.
 
+### MCP OAuth config
+
+Documented in `apps/docs/insight.mdx`; set in Infisical `/apps/api` (dev/test/main)
+or the matching `deploy/.env.{main,test}.example`:
+
+- `MCP_OAUTH_CLIENTS` — JSON array of predefined public clients
+  (`{ clientId, name, redirectUris }`); empty = built-in ChatGPT/Claude clients,
+  `[]` disables all clients (live kill switch for existing access/refresh tokens).
+- `MCP_RESOURCE_URL` — public `/mcp` URL access tokens are addressed to; empty =
+  `<API_URL>/mcp` (`https://api.peridot.id/mcp` on main).
+- MCP access/refresh/consent/code TTLs are code constants in
+  `apps/api/src/shared/app-config.ts`, not env vars.
+- The MCP surface is mainnet-only: the testnet stack answers `404` for `/mcp`,
+  `/oauth/*`, `/.well-known/oauth-*` and `/v1/agent/*`.
+- Agent payments have no feature-toggle env flag. `PID_PAYMENT_PROVIDER` defaults
+  to `mock`; simulated mock execution requires an explicit
+  `PID_AGENT_PAYMENTS_MOCK_EXECUTION=true` (default off; never enable on prod).
+
 ```sh
 ssh root@VPS
 mkdir -p /opt/apps && cd /opt/apps
