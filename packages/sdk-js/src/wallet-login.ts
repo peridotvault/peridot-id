@@ -182,7 +182,10 @@ function metaMaskProvider(ethereum: EvmProvider | undefined): EvmProvider | unde
 export function detectWallets(injected?: InjectedWallets): WalletConnector[] {
   const source = injected ?? (typeof window === "undefined" ? {} : (window as unknown as InjectedWallets));
   const wallets: WalletConnector[] = [];
-  const solana = source.phantom?.solana ?? source.solana;
+  // Bare `window.solana` belongs to whichever wallet claimed it (Plug etc.) —
+  // only Phantom's own provider (or one that says it is Phantom) is labelled
+  // Phantom; every other wallet is discovered through Wallet Standard.
+  const solana = source.phantom?.solana ?? (source.solana?.isPhantom ? source.solana : undefined);
   if (solana) wallets.push(phantom(solana));
   // `window.ethereum` is contested — Phantom's proxy and Brave Wallet both claim
   // `isMetaMask`, so trusting that flag alone opens the wrong wallet (Brave

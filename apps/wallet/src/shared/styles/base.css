@@ -521,4 +521,17 @@ textarea::placeholder {
     background: none;
     font: inherit;
   }
+
+  /* Hero balance: size follows the card's width (cqw) and the formatted
+     string length (--balance-units), so long totals shrink, never overflow. */
+  .balance-card {
+    container-type: inline-size;
+  }
+  .balance-mega {
+    font-size: min(7rem, calc(130cqw / var(--balance-units, 8)));
+    line-height: 1;
+  }
+  .balance-mega-tail {
+    font-size: 0.5em;
+  }
 }

@@ -218,3 +218,8 @@ test("a Solana Wallet Standard wallet is discovered with its own name and signs"
     delete globalThis.window;
   }
 });
+
+test("a non-Phantom bare window.solana is not mislabelled Phantom", () => {
+  const wallets = detectWallets({ solana: solana("So1") });
+  assert.deepEqual(wallets, []);
+});
