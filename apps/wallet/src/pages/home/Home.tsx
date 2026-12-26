@@ -98,10 +98,11 @@ export function Home({
                 containerOpacity={0.6}
                 veil={false}
               />
-              <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-background/50 text-foreground">
+              <div aria-hidden className="pointer-events-none absolute inset-0 z-0 bg-black/35" />
+              <div className="relative z-10 flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-background/50 text-foreground">
                 <OpenAiMark className="h-5 w-5" />
               </div>
-              <div className="relative flex min-w-0 flex-1 flex-col gap-0.5">
+              <div className="relative z-10 flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="font-sans text-sm font-semibold text-foreground">
                   Ask ChatGPT about your portfolio
                 </span>
@@ -109,7 +110,7 @@ export function Home({
                   Connect PeridotID&apos;s MCP to your AI agent for everything you need.
                 </span>
               </div>
-              <ChevronRight size={18} className="relative shrink-0 text-foreground/80" />
+              <ChevronRight size={18} className="relative z-10 shrink-0 text-foreground/80" />
             </Card>
           </Pressable>
         </div>
