@@ -15,7 +15,10 @@ edit needs two steps: commit the `apps/docs` change, re-run `sync-docs`, then
 commit the regenerated Rust. Editing the Mintlify tree alone fails `--check`.
 `apps/docs/openapi.yaml` is a copy of `packages/openapi/src/openapi.yaml`: this
 script writes it, so the spec the SDK ships and the spec agents read cannot
-drift apart.
+drift apart. Because the copy lives under `apps/docs`, a changed OpenAPI spec
+needs two commits too: the script refuses to run on a dirty `apps/docs`, writes
+only the copy, and asks for a commit + re-run (it never emits a half-stale
+generated index).
 """
 from __future__ import annotations
 
@@ -40,9 +43,13 @@ OUT_META = MCP_DIR / "src" / "generated_docs.meta.json"
 
 SITE = "https://docs.peridot.id"
 MAX_EXCERPT_CHARS = 300
-MAX_GUIDE_BODY_CHARS = 1500
+# Guides keep headings + fenced code blocks and the full page body: the largest
+# page (`sdk.mdx`) is ~13.3 KiB, so 14 KiB fits every guide whole while his
+# JSON-escaped payload still stays under the 32 KiB MCP response cap.
+MAX_GUIDE_BODY_CHARS = 14 * 1024
 MAX_EXAMPLE_CODE_CHARS = 8 * 1024
-ARTIFACT_BUDGET_BYTES = 160 * 1024
+# Search corpus + full guides (incl. the two aliases) lands around 222 KiB.
+ARTIFACT_BUDGET_BYTES = 256 * 1024
 
 # Spec AC-4 probes: every probe must return >= 1 search_docs hit, or the
 # script fails naming the probe. Keeps CI coverage honest when docs evolve.
@@ -84,20 +91,14 @@ def read_text(path: Path) -> str:
     raise AssertionError("unreachable")
 
 
-def git_tree_sha() -> str:
+def require_clean_docs() -> None:
     # The rev is the COMMITTED tree, so uncommitted docs would bake the previous
     # rev next to the new content — CI then checks out the commit and regenerates
-    # a different artifact. Fail instead of producing a poisoned index.
+    # a different artifact. Checked at the very start, before anything is
+    # written, so a failed run leaves the working tree untouched.
     try:
         dirty = subprocess.run(
             ["git", "status", "--porcelain", "--", "apps/docs"],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        out = subprocess.run(
-            ["git", "rev-parse", "HEAD:apps/docs"],
             cwd=REPO_ROOT,
             capture_output=True,
             text=True,
@@ -109,6 +110,19 @@ def git_tree_sha() -> str:
         fail(f"cannot check working tree of apps/docs: {dirty.stderr.strip()}")
     if dirty.stdout.strip():
         fail("apps/docs has uncommitted changes: commit them, then re-run sync-docs")
+
+
+def git_tree_sha() -> str:
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "HEAD:apps/docs"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        fail(f"cannot run git for source revision: {exc}")
     if out.returncode != 0:
         fail(f"cannot resolve git tree SHA of apps/docs: {out.stderr.strip()}")
     return out.stdout.strip()
@@ -130,6 +144,12 @@ def truncate(text: str, limit: int) -> str:
         return text
     cut = text[:limit].rsplit(" ", 1)[0] or text[:limit]
     return cut.rstrip() + ELLIPSIS
+
+
+def truncate_with_flag(text: str, limit: int) -> tuple[str, bool]:
+    if len(text) <= limit:
+        return text, False
+    return truncate(text, limit), True
 
 
 FRONTMATTER_RE = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
@@ -168,6 +188,11 @@ def page_prose(body: str) -> str:
     text = strip_fences(body)
     lines = [ln for ln in text.splitlines() if not ln.lstrip().startswith("#")]
     return collapse_ws("\n".join(lines))
+
+
+def page_guide(body: str) -> str:
+    """Full guide source: headings and fenced code blocks preserved verbatim."""
+    return re.sub(r"\n{3,}", "\n\n", body.strip())
 
 
 def split_sections(body: str) -> list[tuple[str, int, str]]:
@@ -251,7 +276,7 @@ def parse_openapi_ops(text: str) -> list[tuple[str, str, str, str]]:
     """Minimal regex parse of openapi.yaml paths: (method, path, summary, tags).
 
     The spec pins no `operationId`s today, so summaries + paths feed
-    search_docs only (sdk_reference stays sdk.mdx-grounded; see PR notes).
+    search_docs only (sdk_reference is grounded in the package exports).
     """
     ops: list[tuple[str, str, str, str]] = []
     current_path = ""
@@ -299,13 +324,24 @@ EXAMPLE_SPECS = [
     ("register-app", "Register your app", "sign-in-with-peridot-id", "1. Register your app", 0),
 ]
 
-# (module, version, summary-span-source, [(symbol, kind, signature, doc)])
-# Signatures/docs are verbatim spans of sdk.mdx (asserted at build).
+PACKAGE_DIRS = {
+    "@peridotvault/pid-sdk-js": REPO_ROOT / "packages" / "sdk-js",
+    "@peridotvault/pid-solana": REPO_ROOT / "packages" / "solana",
+    "@peridotvault/pid-evm": REPO_ROOT / "packages" / "evm",
+}
+
+# (module, summary, grounding, symbols)
+#   grounding == "docs":  signature/doc are verbatim spans of sdk.mdx; the
+#       module's method tokens must exist in packages/sdk-js/src.
+#   grounding == "package": every symbol must be a real export of the package
+#       (parsed from packages/<pkg>/src/index.ts); signature/doc come from the
+#       actual declaration in the package (or pid-core for re-exports).
+# Versions always come from packages/<pkg>/package.json — never a literal.
 SDK_SPECS = [
     (
         "@peridotvault/pid-sdk-js",
-        "1.x",
         "The official PeridotID SDK for the browser",
+        "docs",
         [
             ("Peridot", "function", "Peridot({", "That's the whole config."),
             ("auth.login", "function", "peridot.auth.login()", "resolves the Google OAuth URL"),
@@ -326,30 +362,173 @@ SDK_SPECS = [
     ),
     (
         "@peridotvault/pid-solana",
-        "1.x",
-        "Solana (devnet + testnet rows, `program` contract)",
+        "PeridotID Solana adapter — passkey-based smart-account authority, built on `@peridotvault/pid-core` primitives.",
+        "package",
         [
-            ("getBalance", "function", "peridot.wallet.getBalance()", "SOL, on-chain RPC read"),
-            ("tokens", "function", "peridot.wallet.tokens()", "SPL balances + ATA addresses"),
-            ("nfts", "function", "peridot.wallet.nfts()", "heuristic SPL 0-decimal x1 inventory"),
-            ("history", "function", "peridot.wallet.history(30)", "on-chain signatures parsed + merged into the local cache"),
-            ("activation", "function", "`activation`", "stable"),
-            ("rotate", "function", "`rotate`", "relayer-sponsored"),
+            ("SolanaAdapter", "class"),
+            ("SolanaRpc", "class"),
+            ("rpcFetch", "function"),
+            ("getNftsOf", "function"),
+            ("resolveTokenDepositTarget", "function"),
+            ("buildExternalTransfer", "function"),
+            ("buildExternalTransferWithConnection", "function"),
+            ("buildExternalSwap", "function"),
+            ("simulateTransaction", "function"),
+            ("deriveSmartAccountAddress", "function"),
+            ("smartAccountAta", "function"),
+            ("buildSecp256r1Instruction", "function"),
+            ("buildDepositSolInstruction", "function"),
+            ("sha256", "function"),
+            ("b64url", "function"),
         ],
     ),
     (
         "@peridotvault/pid-evm",
-        "1.x",
-        "EVM counterfactuals",
+        "EVM adapter for PeridotID counterfactual smart accounts (CREATE2).",
+        "package",
         [
-            ("evmSmartAccountAddress", "function", "evmSmartAccountAddress(chainReference)", "experimental (testnet-only)"),
-            ("evmActivation", "function", "evmActivation(chainReference)", "experimental (testnet-only)"),
-            ("estimateBatch", "function", "estimateBatch(api,", "EVM batch path"),
-            ("submitBatch", "function", "submitBatch(api,", "relayer-executed sequential"),
-            ("getBatchStatus", "function", "getBatchStatus(api,", "relayer-executed sequential"),
+            ("EvmAdapter", "class"),
+            ("EvmRpc", "class"),
+            ("buildViewCalldata", "function"),
+            ("deriveEvmSmartAccountAddress", "function"),
+            ("getCreate2Address", "function"),
+            ("keccak256", "function"),
+            ("buildPermissionId", "function"),
+            ("buildGrantPayload", "function"),
+            ("buildRevokePayload", "function"),
+            ("buildPermExecPayload", "function"),
+            ("buildExec7579Payload", "function"),
+            ("build1271Challenge", "function"),
+            ("EVM_CHAINS", "const"),
+            ("toChecksumAddress", "function"),
         ],
     ),
 ]
+
+DECL_RE_TMPL = r"export\s+(?:async\s+)?(?:function|class|const)\s+{name}\b"
+
+
+def package_version(module: str) -> str:
+    pkg = PACKAGE_DIRS[module]
+    try:
+        data = json.loads(read_text(pkg / "package.json"))
+    except json.JSONDecodeError as exc:
+        fail(f"unparseable {pkg / 'package.json'}: {exc}")
+    if data.get("name") != module:
+        fail(f"package name mismatch in {pkg / 'package.json'}: {data.get('name')!r}")
+    version = data.get("version")
+    if not isinstance(version, str) or not version:
+        fail(f"missing version in {pkg / 'package.json'}")
+    return version
+
+
+def package_exported_names(module: str) -> set[str]:
+    """Names exported through packages/<pkg>/src/index.ts (real package surface)."""
+    index_text = read_text(PACKAGE_DIRS[module] / "src" / "index.ts")
+    names: set[str] = set()
+    for block in re.findall(r"export\s+(?:type\s+)?\{([^}]*)\}", index_text, re.DOTALL):
+        for part in block.split(","):
+            part = part.strip()
+            if not part:
+                continue
+            if part.startswith("type "):
+                part = part[5:].strip()
+            if " as " in part:
+                part = part.split(" as ")[-1].strip()
+            names.add(part)
+    for m in re.finditer(
+        r"export\s+(?:async\s+)?(?:function|class|const|interface|type)\s+(\w+)",
+        index_text,
+    ):
+        names.add(m.group(1))
+    if not names:
+        fail(f"no exports parsed from packages index for {module}")
+    return names
+
+
+def package_src_files(module: str) -> list[Path]:
+    pkg = PACKAGE_DIRS[module]
+    files = sorted((pkg / "src").rglob("*.ts"))
+    # Solana/EVM re-export pid-core primitives; resolve those declarations too.
+    if module != "@peridotvault/pid-sdk-js":
+        files += sorted((REPO_ROOT / "packages" / "core" / "src").rglob("*.ts"))
+    return files
+
+
+def _decl_doc(text: str, start: int) -> str | None:
+    prefix = text[:start]
+    j = prefix.rfind("/**")
+    if j != -1:
+        end = prefix.find("*/", j)
+        if end != -1 and not prefix[end + 2 :].strip():
+            lines = []
+            for ln in prefix[j + 2 : end].splitlines():
+                ln = ln.strip().lstrip("*").strip()
+                if ln and not ln.startswith("@"):
+                    lines.append(ln)
+            if lines:
+                return collapse_ws(" ".join(lines))
+    collected: list[str] = []
+    for ln in reversed(prefix.splitlines()):
+        s = ln.strip()
+        if s.startswith("//"):
+            collected.append(s[2:].strip())
+        elif s == "":
+            if collected:
+                break
+        else:
+            break
+    if collected:
+        return collapse_ws(" ".join(reversed(collected)))
+    return None
+
+
+def extract_package_symbol(module: str, name: str) -> tuple[str, str]:
+    """Return (signature, doc) for a real package export, from its declaration."""
+    pattern = re.compile(DECL_RE_TMPL.format(name=re.escape(name)))
+    for path in package_src_files(module):
+        text = read_text(path)
+        m = pattern.search(text)
+        if not m:
+            continue
+        head = m.group(0)
+        tail = text[m.end() :]
+        if "function" in head:
+            i = tail.find("(")
+            if i < 0:
+                continue
+            depth = 0
+            j = i
+            while j < len(tail):
+                ch = tail[j]
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            if j >= len(tail):
+                continue
+            k = j + 1
+            while k < len(tail) and tail[k] not in "{;":
+                k += 1
+            seg = text[m.start() : m.end() + k]
+        else:
+            line_end = tail.find("\n")
+            if line_end < 0:
+                line_end = len(tail)
+            seg = text[m.start() : m.end() + line_end]
+            seg = re.split(r"\s*[={]\s*", seg, maxsplit=1)[0]
+        sig = collapse_ws(seg)
+        doc = _decl_doc(text, m.start()) or f"Exported by {module}."
+        return sig, doc
+    fail(f"declaration not found for package export {module}::{name}")
+
+
+def sdk_js_source_corpus() -> str:
+    pkg = PACKAGE_DIRS["@peridotvault/pid-sdk-js"]
+    return "\n".join(read_text(f) for f in sorted((pkg / "src").rglob("*.ts")))
 
 # Frozen-alias topics keep Phase 1 contracts resolving with real content.
 GUIDE_ALIASES = {
@@ -374,7 +553,6 @@ def find_fences(slug: str, body: str, heading: str, fence_no: int) -> tuple[str,
     nxt = re.search(r"^#{2,3}\s+", body[start:], re.MULTILINE)
     end = start + nxt.start() if nxt else len(body)
     seg = body[start:end]
-    seg = body[start:end]
     fences = [
         (lang or "text", code)
         for lang, code in FENCE_RE.findall(seg)
@@ -386,6 +564,10 @@ def find_fences(slug: str, body: str, heading: str, fence_no: int) -> tuple[str,
 
 
 def main(check: bool) -> None:
+    # Validate the committed-docs precondition before writing anything: a dirty
+    # apps/docs fails fast and leaves the working tree exactly as it was.
+    require_clean_docs()
+    source_sha = git_tree_sha()
     nav_slugs = load_nav_slugs()
     if "api/overview" not in nav_slugs:
         nav_slugs.append("api/overview")
@@ -419,7 +601,14 @@ def main(check: bool) -> None:
                 "apps/docs/openapi.yaml drifted from packages/openapi/src/openapi.yaml: "
                 "run ./scripts/sync-docs"
             )
+        # The copy lives in apps/docs, so updating it dirties the tree the
+        # sourceSha pins. Write the copy and stop before emitting a half-stale
+        # index; commit it and re-run (documented 2-step flow).
         OPENAPI_DOCS.write_text(openapi_text, encoding="utf-8")
+        fail(
+            "updated apps/docs/openapi.yaml from packages/openapi/src/openapi.yaml; "
+            "commit apps/docs/openapi.yaml, then re-run ./scripts/sync-docs"
+        )
 
     norm_sources: dict[str, str] = {
         slug: collapse_ws(strip_fences(p["body"])) for slug, p in pages.items()
@@ -474,19 +663,38 @@ def main(check: bool) -> None:
         if not any(probe.lower() in t for t in lowered):
             fail(f"probe has zero hits in generated corpus: {probe!r}")
 
-    # ---- guides: 12 nav slugs + frozen aliases ----
+    # ---- guides: every nav page + frozen aliases, headings/fences preserved ----
     guides: list[dict] = []
     for slug in sorted(pages):
         p = pages[slug]
-        body = truncate(page_prose(p["body"]), MAX_GUIDE_BODY_CHARS)
+        body, truncated = truncate_with_flag(
+            page_guide(p["body"]), MAX_GUIDE_BODY_CHARS
+        )
+        if collapse_ws(body.rstrip(ELLIPSIS)) not in norm_full[slug]:
+            fail(f"guide body not verbatim in {slug}")
         guides.append(
-            {"topic": slug, "title": p["title"], "url": p["url"], "body": body}
+            {
+                "topic": slug,
+                "title": p["title"],
+                "url": p["url"],
+                "body": body,
+                "truncated": truncated,
+            }
         )
     for alias in sorted(GUIDE_ALIASES):
-        target = pages[GUIDE_ALIASES[alias]]
-        body = truncate(page_prose(target["body"]), MAX_GUIDE_BODY_CHARS)
+        target_slug = GUIDE_ALIASES[alias]
+        target = pages[target_slug]
+        body, truncated = truncate_with_flag(
+            page_guide(target["body"]), MAX_GUIDE_BODY_CHARS
+        )
         guides.append(
-            {"topic": alias, "title": target["title"], "url": target["url"], "body": body}
+            {
+                "topic": alias,
+                "title": target["title"],
+                "url": target["url"],
+                "body": body,
+                "truncated": truncated,
+            }
         )
     guides.sort(key=lambda g: g["topic"])
     topics = [g["topic"] for g in guides]
@@ -518,17 +726,47 @@ def main(check: bool) -> None:
         )
     examples.sort(key=lambda e: e["name"])
 
-    # ---- sdk reference ----
+    # ---- sdk reference: real package versions + package-grounded exports ----
     sdk_modules: list[dict] = []
-    for module, version, summary, symbols in SDK_SPECS:
-        assert_span(summary, "sdk", f"sdk summary {module}")
-        sym_rows = []
-        for sym, kind, sig, doc in symbols:
-            assert_span(sig, "sdk", f"sdk signature {module}::{sym}")
-            assert_span(doc, "sdk", f"sdk doc {module}::{sym}")
-            sym_rows.append(
-                {"name": sym, "kind": kind, "signature": sig, "doc": doc}
+    sdk_js_src = sdk_js_source_corpus()
+    for module, summary, grounding, symbols in SDK_SPECS:
+        version = package_version(module)
+        exported = package_exported_names(module)
+        if grounding == "docs":
+            assert_span(summary, "sdk", f"sdk summary {module}")
+            if "Peridot" not in exported:
+                fail(f"{module} no longer exports Peridot")
+            sym_rows = []
+            for sym, kind, sig, doc in symbols:
+                assert_span(sig, "sdk", f"sdk signature {module}::{sym}")
+                assert_span(doc, "sdk", f"sdk doc {module}::{sym}")
+                token = sym.split(".")[-1]
+                if token not in sdk_js_src:
+                    fail(f"{module}::{sym} method token not found in package source")
+                sym_rows.append(
+                    {"name": sym, "kind": kind, "signature": sig, "doc": doc}
+                )
+        else:
+            corpus = collapse_ws(
+                "\n".join(
+                    read_text(f)
+                    for f in [
+                        PACKAGE_DIRS[module] / "package.json",
+                        PACKAGE_DIRS[module] / "README.md",
+                        *sorted((PACKAGE_DIRS[module] / "src").rglob("*.ts")),
+                    ]
+                )
             )
+            if collapse_ws(summary) not in corpus:
+                fail(f"untraceable sdk summary for {module}: {summary[:80]!r}")
+            sym_rows = []
+            for sym, kind in symbols:
+                if sym not in exported:
+                    fail(f"{module}::{sym} is not exported by package index.ts")
+                sig, doc = extract_package_symbol(module, sym)
+                sym_rows.append(
+                    {"name": sym, "kind": kind, "signature": sig, "doc": doc}
+                )
         sym_rows.sort(key=lambda s: s["name"].lower())
         sdk_modules.append(
             {
@@ -550,7 +788,14 @@ def main(check: bool) -> None:
     for d in docs:
         h.update(("\0".join([d["title"], d["url"], d["excerpt"]]) + "\n").encode())
     for g in guides:
-        h.update(("\0".join([g["topic"], g["title"], g["url"], g["body"]]) + "\n").encode())
+        h.update(
+            (
+                "\0".join(
+                    [g["topic"], g["title"], g["url"], g["body"], str(g["truncated"])]
+                )
+                + "\n"
+            ).encode()
+        )
     for e in examples:
         h.update(
             ("\0".join([e["name"], e["title"], e["language"], e["code"], e["description"]]) + "\n").encode()
@@ -560,7 +805,6 @@ def main(check: bool) -> None:
         for s in m["symbols"]:
             h.update(("\0".join([s["name"], s["kind"], s["signature"], s["doc"]]) + "\n").encode())
     content_hash = h.hexdigest()
-    source_sha = git_tree_sha()
 
     # ---- emit Rust module ----
     lines = [
@@ -587,7 +831,10 @@ def main(check: bool) -> None:
         lines.append("    },")
     lines.append("];")
     lines.append("")
-    lines.append(f"/// Integration guides: {len(guides)} topics (12 nav slugs + frozen aliases).")
+    lines.append(
+        f"/// Integration guides: {len(guides)} topics "
+        f"({len(pages)} pages + {len(GUIDE_ALIASES)} frozen aliases)."
+    )
     lines.append(f"pub const GUIDES: [GuideEntry; {len(guides)}] = [")
     for g in guides:
         lines.append("    GuideEntry {")
@@ -595,6 +842,7 @@ def main(check: bool) -> None:
         lines.append(f"        title: {rs_str(g['title'])},")
         lines.append(f"        url: {rs_str(g['url'])},")
         lines.append(f"        body: {rs_str(g['body'])},")
+        lines.append(f"        truncated: {str(g['truncated']).lower()},")
         lines.append("    },")
     lines.append("];")
     lines.append("")
@@ -624,7 +872,10 @@ def main(check: bool) -> None:
         lines.append(f"    {rs_str(n)},")
     lines.append("];")
     lines.append("")
-    lines.append(f"/// SDK reference: {len(sdk_modules)} modules, grounded in sdk.mdx.")
+    lines.append(
+        f"/// SDK reference: {len(sdk_modules)} modules (versions from package.json; "
+        "exports grounded in packages/*/src)."
+    )
     lines.append(f"pub const SDK_DOCS: [SdkModule; {len(sdk_modules)}] = [")
     for m in sdk_modules:
         lines.append("    SdkModule {")

@@ -1,12 +1,12 @@
 {
-  "builtAt": "2026-12-24T11:32:00Z",
-  "contentHash": "b331ca1340115b06d375c1175466d88b73e8d87723c5d819464707854fd52ae6",
+  "builtAt": "2026-12-26T04:53:19Z",
+  "contentHash": "3cb3c8cb77bb703e0b767e245173bc1515e2f596c7c85651d06189d03e926b37",
   "entryCounts": {
     "docs": 258,
     "examples": 8,
     "guides": 16,
     "sdkModules": 3,
-    "sdkSymbols": 26
+    "sdkSymbols": 44
   },
   "generator": "apps/mcp/scripts/sync-docs",
   "llmsEntryCount": null,

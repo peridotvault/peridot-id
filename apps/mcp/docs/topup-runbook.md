@@ -155,6 +155,14 @@ dfx canister --network ic status peridot_id_mcp   # cycles balance, freezing thr
   Done on direct instruction from the operator (`ifal@pid` /
   `s627w-…-lhp-iae`), **not** through a board request — file the approval ID
   here if one is raised retrospectively.
+- **Top-up record — 2026-12-26:** **10T** deposited on direct user
+  instruction from cycles wallet `53dvv-wqaaa-aaaap-ab6qq-cai`; canister
+  balance `12,275,707,302,477` → `22,275,705,358,477` cycles; wallet
+  `10.796T` → `~0.796T`.
+- **Rate limiting (deferred):** Cloudflare rate-limit/WAF for
+  `mcp.peridot.id/mcp` remains deferred per the owner for now and is **not
+  implemented**; no canister-level rate limit exists either (see the
+  denial-of-wallet note at the end of §8).
 - At alert thresholds, file the measured burn + requested amount as a new
   board request; on approval:
 
