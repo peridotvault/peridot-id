@@ -1,18 +1,18 @@
 import { confirm } from "@ui-sdk/react/alert-dialog";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Pressable } from "../../shared/components/ui/Pressable";
 import { ListRow, RowTile } from "../../shared/components/ui/ListRow";
-import { Section, SectionHead } from "../../shared/components/ui/Section";
-import { Link2, Wallet } from "../../shared/components/icons";
+import { Section, SectionHead, SectionTitle } from "../../shared/components/ui/Section";
+import { Card } from "../../shared/components/ui/Card";
+import { ChevronRight, Link2, Wallet } from "../../shared/components/icons";
 import type { IdentityCredential } from "@peridotvault/pid-types";
 import { detectWallets, discoverWallets, type WalletConnector } from "@peridotvault/pid-sdk-js";
-import { UIButton } from "../../shared/components/ui/UIButton";
 import { usePeridot } from "../../shared/app/AppContext";
 import { cachedRead, invalidate, peekCached } from "../../shared/data/apiCache";
 import { notifyWalletMutated } from "../../shared/data/walletRefresh";
 import { PushHeader } from "../../shared/components/ui/PushHeader";
 import { walletBrandIcon, walletBrandLabel } from "../../shared/data/walletBrand";
-import { useProviderCatalog } from "../../shared/hooks/useProviderCatalog";
+import { type CatalogProvider, useProviderCatalog } from "../../shared/hooks/useProviderCatalog";
 import { hasWalletConnect, isMobileBrowser, metamaskMobileConnector, type MobileWalletKind } from "../../shared/app/mobileWallets";
 import {
   clearPhantomFlow,
@@ -23,40 +23,59 @@ import {
   type PhantomReturn,
 } from "../../feat/auth/utils/phantomDeeplink";
 
-// Brand mark: Google/MetaMask/Phantom ship in the API icon catalogue. Unknown
-// or failed icons fall back to the caller's glyph.
-function BrandIcon({
-  providerCode,
+// Brand mark: provider catalogue image first, then the wallet's own announced
+// icon, then the bundled catalogue glyph; the generic Wallet icon is last.
+function ProviderLogo({
+  sources,
   size = 20,
   fallback,
 }: {
-  providerCode: string | null | undefined;
+  sources: Array<string | null | undefined>;
   size?: number;
   fallback: ReactNode;
 }) {
-  const [failed, setFailed] = useState(false);
-  const icon = walletBrandIcon(providerCode);
-  if (!icon || failed) return <>{fallback}</>;
+  const urls = [...new Set(sources.filter((s): s is string => typeof s === "string" && s.length > 0))];
+  const [failed, setFailed] = useState<string[]>([]);
+  const src = urls.find((url) => !failed.includes(url));
+  if (!src) return <>{fallback}</>;
   return (
     <img
-      src={icon}
+      src={src}
       alt=""
       width={size}
       height={size}
       loading="lazy"
-      onError={() => setFailed(true)}
-      className="shrink-0 rounded-md object-contain"
+      referrerPolicy="no-referrer"
+      onError={() => setFailed((prev) => (prev.includes(src) ? prev : [...prev, src]))}
+      className="shrink-0 object-contain"
       style={{ width: size, height: size }}
     />
   );
 }
 
-function CredentialTile({ providerCode }: { providerCode: string | null | undefined }) {
+function CredentialTile({
+  credential,
+  provider,
+  walletIcon,
+}: {
+  credential: IdentityCredential;
+  provider?: CatalogProvider | null;
+  walletIcon?: string;
+}) {
+  const isWallet = credential.provider === "solana" || credential.provider === "evm";
   return (
     <RowTile>
-      <BrandIcon providerCode={providerCode} fallback={<Link2 size={16} className="text-foreground" />} />
+      <ProviderLogo
+        sources={[provider?.imageUrl, walletIcon, walletBrandIcon(credential.providerCode)]}
+        size={20}
+        fallback={isWallet ? <Wallet size={16} className="text-foreground" /> : <Link2 size={16} className="text-foreground" />}
+      />
     </RowTile>
   );
+}
+
+function fmtWhen(iso: string): string {
+  return new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
 export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
@@ -102,6 +121,27 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
         ? (["walletconnect"] as const)
         : (["phantom", "metamask"] as const).filter(allowsMobile)
       : [];
+  const catalogByCode = useMemo(() => new Map((catalog ?? []).map((p) => [p.code, p])), [catalog]);
+  const walletByKind = useMemo(() => new Map(wallets.map((w) => [w.kind, w])), [wallets]);
+  // One row per wallet brand: Phantom injects both a Solana and an EVM
+  // connector (same brand, same kind), and two entries read as two links.
+  const walletOptions = useMemo(() => {
+    const seenKind = new Set<string>();
+    const seenBrand = new Set<string>();
+    return wallets.filter((w) => {
+      const kind = w.kind.toLowerCase();
+      const brand = w.label.trim().toLowerCase().replace(/\s*\([^)]*\)\s*$/, "");
+      if (seenKind.has(kind) || seenBrand.has(brand)) return false;
+      seenKind.add(kind);
+      seenBrand.add(brand);
+      return true;
+    });
+  }, [wallets]);
+  const mobileMeta = (kind: MobileWalletKind): { name: string; hint: string } => {
+    if (kind === "walletconnect") return { name: "WalletConnect", hint: "Any compatible wallet" };
+    if (kind === "phantom") return { name: "Phantom", hint: "Solana · mobile wallet" };
+    return { name: "MetaMask", hint: "EVM · mobile wallet" };
+  };
 
   const confirmMoveWallet = (label: string) =>
     confirm({
@@ -264,10 +304,15 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
   };
 
   const unlink = async (id: string, credential: Pick<IdentityCredential, "provider" | "providerCode" | "providerName" | "providerUserId">) => {
+    const isWallet = credential.provider === "solana" || credential.provider === "evm";
     if (
       !(await confirm({
         title: `Unlink ${displayLabel(credential)}?`,
-        description: "Google works as a recovery login. Unlinking it means you rely on your passkeys to sign in.",
+        description: isWallet
+          ? "This wallet stops signing in here. Your wallet itself is untouched — relink it any time."
+          : credential.provider === "google"
+            ? "Google works as a recovery login. Unlinking it means you rely on your passkeys to sign in."
+            : "This sign-in method stops working here. You can add it again later.",
         confirmLabel: "Unlink",
       }))
     )
@@ -288,14 +333,23 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
     }
   };
 
+  const mobileLabel = (kind: MobileWalletKind) => {
+    const meta = mobileMeta(kind);
+    const provider = catalogByCode.get(kind) ?? catalog?.find((p) => p.code === kind);
+    return provider?.name ?? meta.name;
+  };
+
   return (
     <div className="flex flex-col">
       <Section className="border-t-0">
         <SectionHead className="pt-0 pb-0">
           <PushHeader
             onBack={onDone}
-            title="Connected Accounts"
+            title="Connected accounts"
           />
+          <p className="mt-2 max-w-md font-sans text-sm leading-5 text-muted-foreground">
+            Sign-in methods and wallets attached to your PeridotID. Everyone here can sign in to this identity.
+          </p>
         </SectionHead>
       </Section>
 
@@ -307,77 +361,137 @@ export function ConnectedAccounts({ onDone }: { onDone: () => void }) {
         </Section>
       )}
 
-      {(wallets.length > 0 || mobileWallets.length > 0) && (
-        <Section>
-          <SectionHead className="flex flex-col gap-2 py-3">
-            <span className="font-sans text-xs text-muted-foreground">
-              Link a wallet as another way to sign in. The wallet keeps its keys — signing only proves you own the address.
-            </span>
-            {wallets.map((wallet) => (
-              <UIButton
-                key={`${wallet.kind}:${wallet.namespace}`}
-                title={`Link ${wallet.label}`}
-                icon={
-                  <BrandIcon
-                    providerCode={wallet.kind}
-                    size={18}
-                    fallback={<Wallet size={16} className="text-muted-foreground" aria-hidden="true" />}
-                  />
-                }
-                onPress={() => link(wallet)}
-                disabled={busy}
-                align="left"
-              />
-            ))}
-            {mobileWallets.map((kind) => (
-              <UIButton
-                key={kind}
-                title={`Link ${catalog?.find((p) => p.code === kind)?.name ?? (kind === "walletconnect" ? "a wallet" : kind === "phantom" ? "Phantom" : "MetaMask")}`}
-                icon={
-                  <BrandIcon
-                    providerCode={kind}
-                    size={18}
-                    fallback={<Wallet size={16} className="text-muted-foreground" aria-hidden="true" />}
-                  />
-                }
-                onPress={() => void linkMobile(kind)}
-                disabled={busy}
-                align="left"
-              />
-            ))}
-          </SectionHead>
-        </Section>
-      )}
-
       <Section>
-        {justUnlinked && <span className="block px-6 py-3 font-sans text-sm text-success">Account unlinked.</span>}
-
-        <div className="flex flex-col">
-          {credentials.map((c) => (
-            <div key={c.id} className="flex flex-col">
-              <ListRow>
-                <CredentialTile providerCode={c.providerCode} />
-                <div className="flex flex-1 flex-col gap-0.5">
-                  <span className="font-sans text-base font-semibold text-foreground">{displayLabel(c)}</span>
-                  <span className="font-sans text-xs text-muted-foreground">
-                    {c.email ??
-                      (c.providerUserId && c.providerUserId.length > 20
-                        ? `${c.providerUserId.slice(0, 6)}…${c.providerUserId.slice(-6)}`
-                        : (c.providerUserId ?? "No email"))}
-                  </span>
-                  {c.lastLoginAt && <span className="font-sans text-xs text-muted-foreground">Last login {new Date(c.lastLoginAt).toLocaleString()}</span>}
-                </div>
-                {credentials.length > 1 && (
-                  <Pressable onPress={() => unlink(c.id, c)} disabled={busy} accessibilityLabel={`Unlink ${c.provider}`}>
-                    <span className="p-2 font-sans text-sm text-danger">Unlink</span>
-                  </Pressable>
-                )}
-              </ListRow>
-              {credentials.length <= 1 && <span className="px-6 pb-3 font-sans text-xs text-muted-foreground">Keep at least one login method.</span>}
-            </div>
-          ))}
+        <SectionTitle>Your accounts</SectionTitle>
+        <div className="px-6 pb-5">
+          {justUnlinked && (
+            <p role="status" className="mb-3 font-sans text-sm text-success">Account unlinked.</p>
+          )}
+          {credentials.length > 0 ? (
+            <Card className="overflow-hidden">
+              {credentials.map((c) => {
+                const provider = c.providerCode ? catalogByCode.get(c.providerCode) : undefined;
+                const walletIcon = c.providerCode ? walletByKind.get(c.providerCode)?.icon : undefined;
+                const detail = c.email ??
+                  (c.providerUserId && c.providerUserId.length > 20
+                    ? `${c.providerUserId.slice(0, 6)}…${c.providerUserId.slice(-6)}`
+                    : (c.providerUserId ?? "No email"));
+                const isWallet = c.provider === "solana" || c.provider === "evm";
+                return (
+                  <ListRow key={c.id} className="px-4">
+                    <CredentialTile credential={c} provider={provider} walletIcon={walletIcon} />
+                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="truncate font-sans text-base font-semibold text-foreground">{displayLabel(c)}</span>
+                        {isWallet && (
+                          <span className="shrink-0 rounded-md border border-border bg-elevated px-1.5 py-0.5 font-sans text-xs text-muted-foreground">
+                            {c.provider === "solana" ? "Solana" : "EVM"}
+                          </span>
+                        )}
+                      </div>
+                      <span className="truncate font-sans text-xs text-muted-foreground">{detail}</span>
+                      {c.lastLoginAt && (
+                        <span className="truncate font-sans text-xs text-muted-foreground">
+                          Last used {fmtWhen(c.lastLoginAt)}
+                        </span>
+                      )}
+                    </div>
+                    {credentials.length > 1 && (
+                      <Pressable
+                        onPress={() => unlink(c.id, c)}
+                        disabled={busy}
+                        accessibilityLabel={`Unlink ${displayLabel(c)}`}
+                        className="shrink-0"
+                      >
+                        <span className="rounded-md px-2.5 py-1.5 font-sans text-sm font-medium text-danger transition-colors hover:bg-danger/10">
+                          Unlink
+                        </span>
+                      </Pressable>
+                    )}
+                  </ListRow>
+                );
+              })}
+            </Card>
+          ) : (
+            <p className="font-sans text-sm text-muted-foreground">No connected accounts loaded yet.</p>
+          )}
+          {credentials.length <= 1 && (
+            <p className="mt-2 font-sans text-xs text-muted-foreground">
+              Keep at least one sign-in method so you can always get back in.
+            </p>
+          )}
         </div>
       </Section>
+
+      {(walletOptions.length > 0 || mobileWallets.length > 0) && (
+        <Section>
+          <SectionTitle>Link a wallet</SectionTitle>
+          <div className="px-6 pb-5">
+            <p className="font-sans text-xs leading-5 text-muted-foreground">
+              Link a wallet as another way to sign in. The wallet keeps its keys — signing only proves you own the address.
+            </p>
+            <Card className="mt-3 overflow-hidden">
+              {walletOptions.map((wallet) => {
+                const provider = catalogByCode.get(wallet.kind);
+                return (
+                  <ListRow
+                    key={`${wallet.kind}:${wallet.namespace}`}
+                    onPress={() => link(wallet)}
+                    disabled={busy}
+                    accessibilityLabel={`Link ${provider?.name ?? wallet.label}`}
+                    className={busy ? "px-4 opacity-50" : "px-4"}
+                  >
+                    <RowTile>
+                      <ProviderLogo
+                        sources={[provider?.imageUrl, wallet.icon, walletBrandIcon(wallet.kind)]}
+                        size={22}
+                        fallback={<Wallet size={18} className="text-muted-foreground" />}
+                      />
+                    </RowTile>
+                    <div className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate font-sans text-sm font-semibold text-foreground">
+                        {provider?.name ?? wallet.label}
+                      </span>
+                      <span className="font-sans text-xs text-muted-foreground">
+                        {wallet.namespace === "solana" ? "Solana" : "EVM"}
+                      </span>
+                    </div>
+                    <span className="flex shrink-0 items-center gap-0.5 font-sans text-sm font-medium text-muted-foreground">
+                      Link
+                      <ChevronRight size={16} className="text-muted-foreground" />
+                    </span>
+                  </ListRow>
+                );
+              })}
+              {mobileWallets.map((kind) => (
+                <ListRow
+                  key={kind}
+                  onPress={() => void linkMobile(kind)}
+                  disabled={busy}
+                  accessibilityLabel={`Link ${mobileLabel(kind)}`}
+                  className={busy ? "px-4 opacity-50" : "px-4"}
+                >
+                  <RowTile>
+                    <ProviderLogo
+                      sources={[catalogByCode.get(kind)?.imageUrl, walletBrandIcon(kind)]}
+                      size={22}
+                      fallback={<Wallet size={18} className="text-muted-foreground" />}
+                    />
+                  </RowTile>
+                  <div className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate font-sans text-sm font-semibold text-foreground">{mobileLabel(kind)}</span>
+                    <span className="font-sans text-xs text-muted-foreground">{mobileMeta(kind).hint}</span>
+                  </div>
+                  <span className="flex shrink-0 items-center gap-0.5 font-sans text-sm font-medium text-muted-foreground">
+                    Link
+                    <ChevronRight size={16} className="text-muted-foreground" />
+                  </span>
+                </ListRow>
+              ))}
+            </Card>
+          </div>
+        </Section>
+      )}
     </div>
   );
 }
