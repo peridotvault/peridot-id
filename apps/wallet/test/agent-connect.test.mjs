@@ -3,6 +3,7 @@
 // Run: node --test "test/*.test.mjs" from apps/wallet.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   ASSISTANT_CONNECT_COPY,
   ASSISTANT_CONNECT_URLS,
@@ -15,7 +16,6 @@ import {
   copyText,
   defaultMcpResourceUrl,
   fetchMcpResourceUrl,
-  isLoopbackUrl,
   needsPublicMcpUrlHint,
   resetMcpResourceCache,
   resolveAssistantConnectUrls,
@@ -166,11 +166,6 @@ describe("MCP resource URL", () => {
 
 describe("local URL hint", () => {
   it("flags loopback and non-https resource URLs as unreachable from cloud connectors", () => {
-    assert.equal(isLoopbackUrl("http://localhost:3300/mcp"), true);
-    assert.equal(isLoopbackUrl("http://127.0.0.1:3300/mcp"), true);
-    assert.equal(isLoopbackUrl("http://[::1]:3300/mcp"), true);
-    assert.equal(isLoopbackUrl("https://api.peridot.id/mcp"), false);
-
     assert.equal(needsPublicMcpUrlHint("https://api.peridot.id/mcp"), false);
     assert.equal(needsPublicMcpUrlHint("http://localhost:3300/mcp"), true);
     assert.equal(needsPublicMcpUrlHint("http://192.168.1.5:3300/mcp"), true);
@@ -203,5 +198,66 @@ describe("copyText", () => {
     const missing = await copyText("x", undefined);
     assert.equal(missing.ok, false);
     assert.equal(typeof missing.error, "string");
+  });
+});
+
+describe("agent revoke contract", () => {
+  it("returns true on success and the ApiError body on a non-2xx response", async () => {
+    const { Peridot } = await import("@peridotvault/pid-sdk-js");
+    const saved = globalThis.fetch;
+    const respond = (status, body) => async () =>
+      new Response(JSON.stringify(body ?? {}), {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+    try {
+      globalThis.fetch = respond(200, {});
+      const peridot = Peridot({ baseUrl: "http://localhost:3301", cache: false });
+      assert.equal(await peridot.agent.revokeConnection("grant-1"), true);
+      globalThis.fetch = respond(500, { statusCode: 500, message: "boom" });
+      const res = await peridot.agent.revokeConnection("grant-1");
+      assert.equal(res.statusCode, 500);
+      assert.equal(res.message, "boom");
+    } finally {
+      globalThis.fetch = saved;
+    }
+  });
+});
+
+describe("MCP UI audit regressions", () => {
+  const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+
+  it("AiAssistants surfaces load/revoke failures, loading and testnet notice", () => {
+    const src = read("../src/pages/identity/AiAssistants.tsx");
+    assert.match(src, /statusCode/);
+    assert.match(src, /Couldn't load connected assistants/);
+    assert.match(src, /<Retry/);
+    assert.match(src, /Loading connected assistants/);
+    assert.match(src, /mainnet-only/i);
+    assert.match(src, /res !== true/);
+    assert.match(src, /m\.scopes/);
+    assert.match(src, /m\.accountIds\.length/);
+    assert.match(src, /lastUsedLabel\(m\.lastUsedAt\)/);
+    assert.match(src, /urlResolving/);
+    assert.doesNotMatch(src, /Ask ChatGPT about your portfolio/);
+  });
+
+  it("Consent shows exact client identity, Solana accounts and rebalance wording", () => {
+    const src = read("../src/pages/auth/Consent.tsx");
+    assert.match(src, /view\.clientId/);
+    assert.match(src, /view\.clientName/);
+    assert.match(src, /view\.redirectUri/);
+    assert.match(src, /view\.resource/);
+    assert.match(src, /view\.expiresAt/);
+    assert.match(src, /Update saved rebalance target tokens — never moves funds/);
+    assert.match(src, /namespace === "solana"/);
+    assert.match(src, /accountMenu/);
+    assert.match(src, /Solana \(/);
+  });
+
+  it("Home card copy matches the actual MCP tools (no portfolio claim)", () => {
+    const src = read("../src/pages/home/Home.tsx");
+    assert.doesNotMatch(src, /Ask ChatGPT about your portfolio/);
+    assert.match(src, /risk profile and asset classes/);
   });
 });

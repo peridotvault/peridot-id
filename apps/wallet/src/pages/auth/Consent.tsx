@@ -4,9 +4,12 @@
 // client name, the signed-in PID, the stack environment, the requested scopes
 // and which accounts are handed over.
 import { useCallback, useEffect, useState } from "react";
-import type { McpConsentView } from "@peridotvault/pid-types";
+import type { McpConsentAccount, McpConsentView } from "@peridotvault/pid-types";
 import { usePeridot } from "../../shared/app/AppContext";
 import { clearConsentLink, consentRequestOf } from "../../shared/app/consentResume";
+import { fmtDate } from "../../shared/data/format";
+import { useAccountMenu } from "../../shared/hooks/useAccountMenu";
+import { useHeaderProfile } from "../../shared/hooks/useHeaderProfile";
 import { UIButton } from "../../shared/components/ui/UIButton";
 import { Checkbox, CheckboxIndicator } from "@ui-sdk/react/checkbox";
 import { Check } from "../../shared/components/icons";
@@ -17,9 +20,16 @@ const SCOPE_LABEL: Record<string, string> = {
   "wallet:read": "Read your PID, display name, linked provider names and Asset Classification research",
   "payments:read": "Read the payment requests and receipts it created for you",
   "payments:request": "Request payments for your review in PeridotID",
-  "rebalance:write": "Update your saved rebalance plan preferences",
+  "rebalance:write": "Update saved rebalance target tokens — never moves funds",
   "risk:write": "Update your saved risk profile level",
 };
+
+function accountLabel(account: McpConsentAccount): string {
+  const short = `${account.address.slice(0, 6)}…${account.address.slice(-6)}`;
+  if (account.namespace === "solana") return `${short} · Solana (${account.chainRef})`;
+  const chain = account.chainId !== null ? String(account.chainId) : account.chainRef;
+  return `${short} · chain ${chain}`;
+}
 
 function statusOf(value: unknown): number | null {
   if (!value || typeof value !== "object") return null;
@@ -29,7 +39,7 @@ function statusOf(value: unknown): number | null {
 
 function failureMessage(status: number | null): string {
   if (status === 409) {
-    return "This consent screen was opened under a different account. Sign in as the account it belongs to and review the request again.";
+    return "This consent screen was opened under a different account. Switch to the account it belongs to (Accounts menu, top right) and review the request again.";
   }
   if (status === 403 || status === 404) {
     return "This authorization request is no longer valid for the signed-in account. Start again from the app.";
@@ -43,6 +53,7 @@ export function Consent() {
   const [selected, setSelected] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const header = useHeaderProfile(view?.pid ?? "");
 
   const loadView = useCallback(async () => {
     const id = consentRequestOf(window.location.pathname, window.location.search);
@@ -131,13 +142,23 @@ export function Consent() {
     [peridot, selected],
   );
 
+  // Switching identity from the topbar reloads the request under the newly
+  // active PID so a 409 (opened under another account) is recoverable in place.
+  const accountMenu = useAccountMenu(() => void loadView(), undefined, true);
+
   const toggle = (id: string) =>
     setSelected((current) => (current.includes(id) ? current.filter((x) => x !== id) : [...current, id]));
 
   const hasRequest = consentRequestOf(window.location.pathname, window.location.search) !== null;
 
   return (
-    <ConsentShell pid={view?.pid ?? null}>
+    <ConsentShell
+      pid={view?.pid ?? null}
+      sessionLabel={header.displayName}
+      avatarUrl={header.avatarUrl}
+      level={header.level}
+      accountMenu={accountMenu}
+    >
       <h1 className="self-start text-left text-xl font-semibold text-foreground">
         {view ? `Connect ${view.clientName}` : "Authorize app"}
       </h1>
@@ -153,6 +174,21 @@ export function Consent() {
               <span className="font-medium text-foreground">
                 {view.environment === "testnet" ? "Testnet (test money)" : "Mainnet (real money)"}
               </span>
+            </span>
+            <span>
+              Client: <span className="font-medium text-foreground">{view.clientName}</span>
+            </span>
+            <span className="break-all">
+              Client ID: <span className="select-all font-medium text-foreground">{view.clientId}</span>
+            </span>
+            <span className="break-all">
+              Redirect URI: <span className="select-all font-medium text-foreground">{view.redirectUri}</span>
+            </span>
+            <span className="break-all">
+              Resource: <span className="select-all font-medium text-foreground">{view.resource}</span>
+            </span>
+            <span>
+              Request expires: <span className="font-medium text-foreground">{fmtDate(view.expiresAt)}</span>
             </span>
           </div>
           <p className="text-sm text-muted-foreground">
@@ -175,16 +211,14 @@ export function Consent() {
                     checked={selected.includes(a.id)}
                     onCheckedChange={() => toggle(a.id)}
                     disabled={busy}
-                    aria-label={`Account ${a.address.slice(0, 6)}…${a.address.slice(-6)} on chain ${a.chainId}`}
+                    aria-label={`Account ${accountLabel(a)}`}
                     className="flex h-4 w-4 shrink-0 items-center justify-center rounded-sm border border-border bg-elevated data-checked:border-accent data-checked:bg-accent"
                   >
                     <CheckboxIndicator aria-hidden="true" className="flex items-center justify-center text-accent-foreground">
                       <Check size={12} aria-hidden="true" />
                     </CheckboxIndicator>
                   </Checkbox>
-                  <span className="font-sans text-xs">
-                    {a.address.slice(0, 6)}…{a.address.slice(-6)} · chain {a.chainId}
-                  </span>
+                  <span className="font-sans text-xs">{accountLabel(a)}</span>
                 </label>
               ))}
             </div>

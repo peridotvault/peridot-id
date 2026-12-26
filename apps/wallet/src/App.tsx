@@ -588,6 +588,7 @@ export default function App() {
             goConnected={() => push("connected")}
             goAppConnections={() => push("app-connections")}
             goAiAssistants={() => push("ai-assistants")}
+            goAgentPayments={() => push("agent-payments")}
             onDone={pop}
             onLogout={logout}
           />

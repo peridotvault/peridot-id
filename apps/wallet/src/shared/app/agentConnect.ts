@@ -131,15 +131,6 @@ export function allowedMcpResourceUrl(raw: unknown, apiBase: string = MAINNET_AP
   return null;
 }
 
-/** True when the URL is loopback (local dev) rather than a public host. */
-export function isLoopbackUrl(raw: string): boolean {
-  try {
-    return isLoopbackHost(new URL(raw).hostname);
-  } catch {
-    return false;
-  }
-}
-
 /** True when ChatGPT/Claude cloud connectors cannot reach this URL. */
 export function needsPublicMcpUrlHint(raw: string): boolean {
   try {

@@ -35,9 +35,13 @@ export class PeridotAgent {
     return res.data;
   }
 
-  /** Revoking ends the grant and every refresh token under it. */
-  async revokeConnection(id: string): Promise<boolean> {
+  /**
+   * Revoking ends the grant and every refresh token under it. Returns `true`
+   * on success, or the ApiError body on a non-2xx response (same contract as
+   * the sibling reads: failures are returned, never silently treated as ok).
+   */
+  async revokeConnection(id: string): Promise<true | ApiError> {
     const res = await this.client.delete(`/v1/agent/oauth/grants/${id}`);
-    return res.ok;
+    return res.ok ? true : (res.data as ApiError);
   }
 }

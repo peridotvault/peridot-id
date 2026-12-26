@@ -92,10 +92,10 @@ export function Home({
             </div>
             <div className="relative flex min-w-0 flex-col gap-0.5">
               <span className="font-sans text-sm font-semibold text-foreground">
-                Ask ChatGPT about your portfolio
+                Ask ChatGPT about your risk profile and asset classes
               </span>
               <span className="font-sans text-xs leading-5 text-muted-foreground">
-                Connect PeridotID&apos;s MCP to your AI agent for everything you need.
+                Connect PeridotID&apos;s MCP to your AI agent to review your risk profile, asset classes and payment requests.
               </span>
             </div>
           </Card>
