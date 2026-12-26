@@ -161,6 +161,7 @@ describe("MCP HTTP authorization hardening", () => {
           const res = await request(app.getHttpServer())
             .post("/mcp")
             .set("Authorization", `Bearer ${accessToken()}`)
+            .set("Accept", "application/json")
             .send(rpc(tool.name, TOOL_ARGS[tool.name]));
           expect(res.status).toBe(401);
           expect(res.body.error).toBe("invalid_token");
@@ -182,6 +183,7 @@ describe("MCP HTTP authorization hardening", () => {
         const res = await request(app.getHttpServer())
           .post("/mcp")
           .set("Authorization", `Bearer ${accessToken()}`)
+          .set("Accept", "application/json")
           .send(rpc(tool.name, TOOL_ARGS[tool.name]));
         expect(res.status).toBe(200);
         expect(res.body.result?.isError).not.toBe(true);
@@ -199,6 +201,7 @@ describe("MCP HTTP authorization hardening", () => {
       const ok = await request(app.getHttpServer())
         .post("/mcp")
         .set("Authorization", `Bearer ${accessToken()}`)
+        .set("Accept", "application/json")
         .send(rpc("peridot.get_identity", {}));
       expect(ok.status).toBe(200);
 
@@ -207,6 +210,7 @@ describe("MCP HTTP authorization hardening", () => {
       const denied = await request(app.getHttpServer())
         .post("/mcp")
         .set("Authorization", `Bearer ${accessToken()}`)
+        .set("Accept", "application/json")
         .send(rpc("peridot.get_identity", {}));
       expect(denied.status).toBe(401);
       expect(denied.body.error).toBe("invalid_token");
@@ -216,6 +220,7 @@ describe("MCP HTTP authorization hardening", () => {
       const restored = await request(app.getHttpServer())
         .post("/mcp")
         .set("Authorization", `Bearer ${accessToken()}`)
+        .set("Accept", "application/json")
         .send(rpc("peridot.get_identity", {}));
       expect(restored.status).toBe(200);
     } finally {
@@ -229,6 +234,7 @@ describe("MCP HTTP authorization hardening", () => {
       const withToken = await request(app.getHttpServer())
         .post("/mcp")
         .set("Authorization", `Bearer ${accessToken()}`)
+        .set("Accept", "application/json")
         .send(rpc("peridot.get_identity", {}));
       expect(withToken.status).toBe(404);
       expect(withToken.body.message).toBe("Not found");
@@ -237,6 +243,144 @@ describe("MCP HTTP authorization hardening", () => {
       const withoutToken = await request(app.getHttpServer()).post("/mcp").send(rpc("peridot.get_identity", {}));
       expect(withoutToken.status).toBe(404);
       expect(withoutToken.headers["www-authenticate"]).toBeUndefined();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("answers GET and DELETE with 405 and Allow: POST", async () => {
+    const { app } = await createApp({});
+    try {
+      for (const method of ["get", "delete"] as const) {
+        const res = await request(app.getHttpServer())[method]("/mcp");
+        expect(res.status).toBe(405);
+        expect(res.headers.allow).toBe("POST");
+        expect(res.body.error).toBe("method_not_allowed");
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("validates Content-Type, Accept and MCP-Protocol-Version on POST /mcp", async () => {
+    const { app } = await createApp({});
+    try {
+      const auth = `Bearer ${accessToken()}`;
+      const body = rpc("peridot.get_identity", {});
+
+      const wrongType = await request(app.getHttpServer())
+        .post("/mcp")
+        .set("Authorization", auth)
+        .set("Accept", "application/json")
+        .set("Content-Type", "text/plain")
+        .send("{}");
+      expect(wrongType.status).toBe(415);
+      expect(wrongType.body.error).toBe("unsupported_media_type");
+
+      const noAccept = await request(app.getHttpServer())
+        .post("/mcp")
+        .set("Authorization", auth)
+        .send(body);
+      expect(noAccept.status).toBe(406);
+      expect(noAccept.body.error).toBe("not_acceptable");
+
+      const badAccept = await request(app.getHttpServer())
+        .post("/mcp")
+        .set("Authorization", auth)
+        .set("Accept", "text/html")
+        .send(body);
+      expect(badAccept.status).toBe(406);
+
+      for (const accept of ["application/json", "application/*", "*/*", "text/html, application/json;q=0.9"]) {
+        const ok = await request(app.getHttpServer())
+          .post("/mcp")
+          .set("Authorization", auth)
+          .set("Accept", accept)
+          .send(body);
+        expect(ok.status).toBe(200);
+      }
+
+      const badVersion = await request(app.getHttpServer())
+        .post("/mcp")
+        .set("Authorization", auth)
+        .set("Accept", "application/json")
+        .set("MCP-Protocol-Version", "1999-01-01")
+        .send(body);
+      expect(badVersion.status).toBe(400);
+      expect(badVersion.body.error).toBe("unsupported_protocol_version");
+
+      // initialize against a future version negotiates down to the latest supported.
+      const future = await request(app.getHttpServer())
+        .post("/mcp")
+        .set("Authorization", auth)
+        .set("Accept", "application/json")
+        .send({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: { protocolVersion: "2026-01-01" },
+        });
+      expect(future.status).toBe(200);
+      expect(future.body.result.protocolVersion).toBe("2025-11-25");
+
+      // Malformed id-bearing request gets -32600, not HTTP 202.
+      const malformed = await request(app.getHttpServer())
+        .post("/mcp")
+        .set("Authorization", auth)
+        .set("Accept", "application/json")
+        .send({ jsonrpc: "2.0", id: 1 });
+      expect(malformed.status).toBe(200);
+      expect(malformed.body.error.code).toBe(-32600);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("emits resource_link only for protocol >= 2025-06-18; defaults to 2025-03-26", async () => {
+    const { app } = await createApp({});
+    try {
+      const auth = `Bearer ${accessToken()}`;
+      const requestPayment = async (version?: string) => {
+        const req = request(app.getHttpServer())
+          .post("/mcp")
+          .set("Authorization", auth)
+          .set("Accept", "application/json");
+        if (version) req.set("MCP-Protocol-Version", version);
+        return req.send(rpc("peridot.request_payment", REQUEST_ARGS));
+      };
+
+      for (const version of [undefined, "2025-03-26"]) {
+        const res = await requestPayment(version);
+        expect(res.status).toBe(200);
+        const content = res.body.result.content as Array<Record<string, unknown>>;
+        expect(content.some((c) => c.type === "text" && String(c.text).startsWith("[Approve now]("))).toBe(true);
+        expect(content.some((c) => c.type === "resource_link")).toBe(false);
+      }
+
+      for (const version of ["2025-06-18", "2025-11-25"]) {
+        const res = await requestPayment(version);
+        expect(res.status).toBe(200);
+        const content = res.body.result.content as Array<Record<string, unknown>>;
+        const link = content.find((c) => c.type === "resource_link");
+        expect(link).toMatchObject({
+          uri: `https://peridot.id/agent/payments/${PAYMENT_ID}?env=mainnet`,
+          name: "Approve now",
+        });
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("accepts lowercase bearer scheme over HTTP", async () => {
+    const { app } = await createApp({});
+    try {
+      const res = await request(app.getHttpServer())
+        .post("/mcp")
+        .set("Authorization", `bearer ${accessToken()}`)
+        .set("Accept", "application/json")
+        .send(rpc("peridot.get_identity", {}));
+      expect(res.status).toBe(200);
     } finally {
       await app.close();
     }

@@ -31,6 +31,15 @@ export class OAuthError extends HttpException {
   }
 }
 
+export interface ConsentAccount {
+  id: string;
+  namespace: "eip155" | "solana";
+  chainRef: string;
+  chainId: number | null;
+  address: string;
+  status: string;
+}
+
 export interface ConsentView {
   /** The authenticated identity that loaded this consent (shown on the screen). */
   pid: string;
@@ -42,8 +51,8 @@ export interface ConsentView {
   scopes: McpScope[];
   redirectUri: string;
   expiresAt: string;
-  /** EVM accounts this PID may hand the client (payment source in S4). */
-  accounts: Array<{ id: string; chainId: number; address: string; status: string }>;
+  /** Chain accounts (EVM and Solana) this PID may hand the client as a payment source. */
+  accounts: ConsentAccount[];
 }
 
 export interface McpTokenResponse {
@@ -217,7 +226,7 @@ export class OAuthService {
     if (bound.count === 0) throw new ForbiddenException("Authorization request is no longer pending");
     const client = this.client(request.clientId);
     const accounts = await this.prisma.chainAccount.findMany({
-      where: { pid, chain: { namespace: "eip155" } },
+      where: { pid, chain: { namespace: { in: ["eip155", "solana"] } } },
       include: { chain: true },
       orderBy: { createdAt: "asc" },
     });
@@ -230,12 +239,18 @@ export class OAuthService {
       scopes: request.scopes as McpScope[],
       redirectUri: request.redirectUri,
       expiresAt: request.expiresAt.toISOString(),
-      accounts: accounts.map((a) => ({
-        id: a.id,
-        chainId: Number(a.chain.reference) || 0,
-        address: a.address,
-        status: a.status,
-      })),
+      accounts: accounts.map((a) => {
+        const namespace = a.chain.namespace as "eip155" | "solana";
+        const numeric = namespace === "eip155" ? Number(a.chain.reference) : NaN;
+        return {
+          id: a.id,
+          namespace,
+          chainRef: a.chain.reference,
+          chainId: Number.isFinite(numeric) ? numeric : null,
+          address: a.address,
+          status: a.status,
+        };
+      }),
     };
   }
 
@@ -530,15 +545,17 @@ export class OAuthService {
     };
   }
 
-  /** Account ids must belong to the consenting PID and be EVM accounts. */
+  /** Account ids must belong to the consenting PID and be EVM or Solana accounts. */
   private async ownedAccounts(tx: Prisma.TransactionClient, pid: string, ids: string[]): Promise<string[]> {
     if (ids.length === 0) return [];
     const unique = [...new Set(ids)];
     const found = await tx.chainAccount.findMany({
-      where: { pid, id: { in: unique }, chain: { namespace: "eip155" } },
+      where: { pid, id: { in: unique }, chain: { namespace: { in: ["eip155", "solana"] } } },
       select: { id: true },
     });
-    if (found.length !== unique.length) throw new BadRequestException("accountIds must be your own EVM accounts");
+    if (found.length !== unique.length) {
+      throw new BadRequestException("accountIds must be your own EVM or Solana accounts");
+    }
     return unique;
   }
 }

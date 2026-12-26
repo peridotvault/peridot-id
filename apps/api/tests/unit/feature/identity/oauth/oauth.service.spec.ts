@@ -187,6 +187,20 @@ describe("OAuthService", () => {
     expect(security.log).toHaveBeenCalledWith("ifal@pid", "oauth.code.issued", { clientId: "claude" });
   });
 
+  it("grants an owned Solana account as a payment source", async () => {
+    const { service, prisma } = setup();
+    prisma.chainAccount.findMany.mockResolvedValue([{ id: "acc-sol" }] as any);
+    const { redirectTo } = await service.consent("ifal@pid", "req-1", "approve", ["acc-sol"]);
+    expect(new URL(redirectTo).searchParams.get("code")).toBeTruthy();
+    expect(prisma.chainAccount.findMany).toHaveBeenCalledWith({
+      where: { pid: "ifal@pid", id: { in: ["acc-sol"] }, chain: { namespace: { in: ["eip155", "solana"] } } },
+      select: { id: true },
+    });
+    expect(prisma.mcpOAuthCode.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ accountIds: ["acc-sol"] }),
+    });
+  });
+
   it("refuses to grant an account the PID does not own", async () => {
     const { service, prisma } = setup();
     prisma.chainAccount.findMany.mockResolvedValue([] as any);
@@ -294,12 +308,20 @@ describe("OAuthService", () => {
   it("view binds the pending request to the authenticated PID and returns it", async () => {
     const { service, prisma } = setup();
     prisma.chainAccount.findMany.mockResolvedValue([
-      { id: "acc-1", address: "0xabc", status: "active", chain: { reference: "56" } },
+      { id: "acc-1", address: "0xabc", status: "active", chain: { namespace: "eip155", reference: "56" } },
     ] as any);
     const view = await service.view("ifal@pid", "req-1");
     expect(view.pid).toBe("ifal@pid");
     expect(view.environment).toBe("mainnet");
-    expect(view.accounts).toEqual([{ id: "acc-1", chainId: 56, address: "0xabc", status: "active" }]);
+    expect(view.accounts).toEqual([
+      { id: "acc-1", namespace: "eip155", chainRef: "56", chainId: 56, address: "0xabc", status: "active" },
+    ]);
+    expect(prisma.chainAccount.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { pid: "ifal@pid", chain: { namespace: { in: ["eip155", "solana"] } } },
+        orderBy: { createdAt: "asc" },
+      }),
+    );
     expect(prisma.mcpOAuthRequest.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
@@ -310,6 +332,26 @@ describe("OAuthService", () => {
         data: expect.objectContaining({ viewedPid: "ifal@pid", viewedAt: expect.any(Date) }),
       }),
     );
+  });
+
+  it("view lists both EVM and Solana accounts in the shared shape", async () => {
+    const { service, prisma } = setup();
+    prisma.chainAccount.findMany.mockResolvedValue([
+      { id: "acc-evm", address: "0xabc", status: "active", chain: { namespace: "eip155", reference: "56" } },
+      { id: "acc-sol", address: "So11111111111111111111111111111111111111112", status: "active", chain: { namespace: "solana", reference: "mainnet-beta" } },
+    ] as any);
+    const view = await service.view("ifal@pid", "req-1");
+    expect(view.accounts).toEqual([
+      { id: "acc-evm", namespace: "eip155", chainRef: "56", chainId: 56, address: "0xabc", status: "active" },
+      {
+        id: "acc-sol",
+        namespace: "solana",
+        chainRef: "mainnet-beta",
+        chainId: null,
+        address: "So11111111111111111111111111111111111111112",
+        status: "active",
+      },
+    ]);
   });
 
   it("refuses a consent view bound to a different PID", async () => {

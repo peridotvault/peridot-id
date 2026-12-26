@@ -10,7 +10,7 @@ const AUTH: McpAuth = {
   accountIds: [],
 };
 
-function setup() {
+function setup(configValues: Record<string, string> = {}) {
   const prisma = {
     profile: { findUnique: jest.fn(async () => ({ displayName: "Ifal" })) },
     identityCredential: { findMany: jest.fn(async () => [{ provider: "google" }]) },
@@ -50,8 +50,11 @@ function setup() {
     listPayments: jest.fn(async () => ({ items: [], nextCursor: null })),
     getPaymentReceipt: jest.fn(async () => ({ id: "pay-1", status: "completed" })),
   };
-  const service = new McpService(prisma as unknown as PrismaService, payments as any);
-  return { service, prisma, payments };
+  const config = {
+    get: jest.fn((key: string, def?: string) => (key in configValues ? configValues[key] : def)),
+  };
+  const service = new McpService(prisma as unknown as PrismaService, payments as any, config as any);
+  return { service, prisma, payments, config };
 }
 
 function rpc(method: string, params?: unknown, id: string | number | null = 1): Record<string, unknown> {
@@ -66,18 +69,46 @@ describe("McpService", () => {
     });
   });
 
+  // M2: a message carrying an id is a request and must get a JSON-RPC response,
+  // even when its method is missing or not a string.
+  it("answers -32600 for malformed id-bearing requests instead of 202", async () => {
+    const { service } = setup();
+    for (const msg of [
+      { jsonrpc: "2.0", id: 1 },
+      { jsonrpc: "2.0", id: 1, method: 42 },
+      { jsonrpc: "2.0", id: "x", method: null },
+    ]) {
+      const out = await service.handle(msg, AUTH);
+      expect(out.status).toBe(200);
+      expect((out.body as any).error.code).toBe(-32600);
+      expect((out.body as any).id).toBe(msg.id);
+    }
+    // Notifications/ with an id is still answered (unknown method), not 202.
+    const notified = await service.handle(rpc("notifications/initialized"), AUTH);
+    expect(notified.status).toBe(200);
+    expect((notified.body as any).error.code).toBe(-32601);
+  });
+
   it("rejects batches", async () => {
     const { service } = setup();
     const out = await service.handle([rpc("ping")], AUTH);
     expect((out.body as any).error.code).toBe(-32600);
   });
 
-  it("negotiates a supported protocol version and refuses others", async () => {
+  it("negotiates a supported protocol version and falls back to latest for unknown ones", async () => {
     const { service } = setup();
     const ok = await service.handle(rpc("initialize", { protocolVersion: "2025-06-18" }), AUTH);
     expect((ok.body as any).result.protocolVersion).toBe("2025-06-18");
-    const bad = await service.handle(rpc("initialize", { protocolVersion: "1999-01-01" }), AUTH);
-    expect((bad.body as any).error.code).toBe(-32602);
+    for (const version of ["1999-01-01", "2026-01-01"]) {
+      const future = await service.handle(rpc("initialize", { protocolVersion: version }), AUTH);
+      expect((future.body as any).result.protocolVersion).toBe("2025-11-25");
+      expect((future.body as any).error).toBeUndefined();
+    }
+    // Missing or non-string protocolVersion stays a JSON-RPC invalid-params error.
+    for (const params of [undefined, {}, { protocolVersion: 2025 }]) {
+      const bad = await service.handle(rpc("initialize", params), AUTH);
+      expect((bad.body as any).error.code).toBe(-32602);
+    }
   });
 
   it("lists only read-only, scoped tools", async () => {
@@ -144,7 +175,18 @@ describe("McpService", () => {
     const text = JSON.parse((out.body as any).result.content[0].text);
     expect(text.classes[0]).toMatchObject({ key: "gold", label: "Gold" });
     expect(text.classes[0].tokens[0]).toMatchObject({ symbol: "PAXG" });
-    expect(text.wallet_url).toContain("/insight");
+    expect(text.wallet_url).toBe("http://localhost:3302/insight?env=mainnet");
+  });
+
+  it("builds wallet_url through the shared service URL resolver (CLIENT_SUCCESS_URL fallback)", async () => {
+    const { service } = setup({ CLIENT_SUCCESS_URL: "http://localhost:3302/" });
+    const out = await service.handle(
+      rpc("tools/call", { name: "peridot.get_risk_profile", arguments: {} }),
+      AUTH,
+    );
+    expect(JSON.parse((out.body as any).result.content[0].text).wallet_url).toBe(
+      "http://localhost:3302/insight?env=mainnet",
+    );
   });
 
   it("reads and writes the risk profile through its own consent scope", async () => {

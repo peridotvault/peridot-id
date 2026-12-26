@@ -2208,7 +2208,7 @@ export class AgentPaymentsService implements AgentPaymentsPort {
   // ---- internals: misc ---------------------------------------------------
 
   private mockExecutionEnabled(): boolean {
-    return this.config.get<string>(AGENT_PAYMENTS_MOCK_EXECUTION_KEY, "true") === "true";
+    return this.config.get<string>(AGENT_PAYMENTS_MOCK_EXECUTION_KEY, "false") === "true";
   }
 
   private environment(): string {

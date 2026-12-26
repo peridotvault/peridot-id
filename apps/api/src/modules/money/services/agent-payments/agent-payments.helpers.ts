@@ -16,8 +16,9 @@ export const AGENT_PAYMENT_LIST_MAX = 50;
 /** Pending-review cap per PID + client: abuse throttle, not a balance check. */
 export const AGENT_PAYMENT_MAX_OPEN_PER_CLIENT = 25;
 /**
- * Simulated mock-provider execution toggle. Default ON for local/dev; set
- * "false" to refuse simulated providers. Wallet signing still refuses simulated plans.
+ * Simulated mock-provider execution toggle. Off by default: simulated providers
+ * run only when PID_AGENT_PAYMENTS_MOCK_EXECUTION is explicitly "true". Wallet
+ * signing still refuses simulated plans.
  */
 export const AGENT_PAYMENTS_MOCK_EXECUTION_KEY = "PID_AGENT_PAYMENTS_MOCK_EXECUTION";
 
