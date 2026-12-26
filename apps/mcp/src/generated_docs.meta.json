@@ -1,8 +1,8 @@
 {
-  "builtAt": "2026-12-26T05:00:28Z",
-  "contentHash": "a2d1206aa6e280c3c8b76f40f1214c1543784c1d2a51d14c21e5d1e08adcdf93",
+  "builtAt": "2026-12-26T05:22:48Z",
+  "contentHash": "1fc2da6f94bb7971a7ad7d081621661493bc1092d8e4e710e1714501f02c5d20",
   "entryCounts": {
-    "docs": 258,
+    "docs": 259,
     "examples": 8,
     "guides": 16,
     "sdkModules": 3,
@@ -10,5 +10,5 @@
   },
   "generator": "apps/mcp/scripts/sync-docs",
   "llmsEntryCount": null,
-  "sourceSha": "b183105383f29f4df5b4b66e69300c59de5bbd65"
+  "sourceSha": "601bce2a9cab22088ea39a6ecefba38326e34103"
 }
