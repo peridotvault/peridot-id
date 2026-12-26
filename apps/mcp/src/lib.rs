@@ -27,10 +27,27 @@ pub mod tools;
 use http::{route, serve_fixed, to_candid, HeaderField, HttpRequest, HttpResponse, Route};
 
 fn json_headers() -> Vec<HeaderField> {
-    vec![HeaderField(
+    let mut headers = vec![HeaderField(
         "Content-Type".to_string(),
         "application/json".to_string(),
-    )]
+    )];
+    headers.extend(http::cors_headers());
+    headers
+}
+
+fn fixed_headers(kind: http::FixedResponse) -> Vec<HeaderField> {
+    let mut headers = vec![HeaderField(
+        "Content-Type".to_string(),
+        kind.content_type().to_string(),
+    )];
+    headers.extend(http::cors_headers());
+    if kind == http::FixedResponse::MethodNotAllowed {
+        headers.push(HeaderField(
+            "Allow".to_string(),
+            "POST, OPTIONS".to_string(),
+        ));
+    }
+    headers
 }
 
 #[ic_cdk::init]
@@ -99,10 +116,7 @@ fn http_request_update(req: HttpRequest) -> HttpResponse {
             let body = kind.body();
             HttpResponse {
                 status_code: kind.status(),
-                headers: vec![HeaderField(
-                    "Content-Type".to_string(),
-                    kind.content_type().to_string(),
-                )],
+                headers: fixed_headers(kind),
                 body,
                 upgrade: None,
             }
@@ -131,7 +145,27 @@ ic_cdk::export_candid!();
 
 #[cfg(test)]
 mod did_consistency_tests {
-    use super::__export_service;
+    use super::{__export_service, fixed_headers, json_headers};
+    use crate::http::FixedResponse;
+
+    #[test]
+    fn actual_responses_emit_cors_headers() {
+        for headers in [
+            json_headers(),
+            fixed_headers(FixedResponse::NotFound),
+            fixed_headers(FixedResponse::MethodNotAllowed),
+        ] {
+            assert!(headers
+                .iter()
+                .any(|h| h.0 == "Access-Control-Allow-Origin" && h.1 == "*"));
+            assert!(headers
+                .iter()
+                .any(|h| h.0 == "Access-Control-Expose-Headers"));
+        }
+        assert!(fixed_headers(FixedResponse::MethodNotAllowed)
+            .iter()
+            .any(|h| h.0 == "Allow" && h.1.contains("POST")));
+    }
 
     #[test]
     fn committed_did_matches_exported_service() {

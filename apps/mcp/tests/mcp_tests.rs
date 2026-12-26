@@ -2,10 +2,12 @@
 //! (ANT-845: initialize -> notifications/initialized -> tools/list ->
 //! tools/call across all four tools, plus limits and routing guards).
 
+use peridot_id_mcp::http::{
+    cors_preflight, route, validate_mcp_headers, FixedResponse, HeaderField, Route,
+};
 use peridot_id_mcp::protocol::{
     handle_post, TOOL_GET_EXAMPLE, TOOL_GET_GUIDE, TOOL_GET_SDK_REF, TOOL_NAME,
 };
-use peridot_id_mcp::http::{cors_preflight, route, validate_mcp_headers, FixedResponse, HeaderField, Route};
 use serde_json::{json, Value};
 
 fn post(body: &[u8]) -> (u16, Value) {
@@ -57,6 +59,21 @@ fn ac1_initialize_returns_negotiated_version() {
         ));
         assert_eq!(body["result"]["protocolVersion"], json!(v));
     }
+
+    // Unknown (e.g. newer) version negotiates down to the default.
+    let (status, body) = post(&rpc(
+        "initialize",
+        json!(1),
+        json!({"protocolVersion": "2026-07-28", "capabilities": {}}),
+    ));
+    assert_eq!(status, 200);
+    assert!(body.get("error").is_none());
+    assert_eq!(body["result"]["protocolVersion"], json!("2025-11-25"));
+
+    // Missing/non-string protocolVersion stays invalid params (HTTP 200).
+    let (status, body) = post(&rpc("initialize", json!(1), json!({})));
+    assert_eq!(status, 200);
+    assert_eq!(body["error"]["code"], json!(-32602));
 }
 
 #[test]
@@ -66,20 +83,23 @@ fn ac2_tools_list_returns_four_tools_twice_identical() {
     assert_eq!((s1, s2), (200, 200));
     let tools1 = b1["result"]["tools"].as_array().unwrap();
     assert_eq!(tools1.len(), 4);
-    let names: Vec<&str> = tools1
-        .iter()
-        .map(|t| t["name"].as_str().unwrap())
-        .collect();
+    let names: Vec<&str> = tools1.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
         names,
-        vec![TOOL_GET_EXAMPLE, TOOL_GET_GUIDE, TOOL_GET_SDK_REF, TOOL_NAME]
+        vec![
+            TOOL_GET_EXAMPLE,
+            TOOL_GET_GUIDE,
+            TOOL_GET_SDK_REF,
+            TOOL_NAME
+        ]
     );
     assert_eq!(
         tools1[3]["inputSchema"],
         json!({
             "type": "object",
             "properties": {"query": {"type": "string", "description": "Search query"}},
-            "required": ["query"]
+            "required": ["query"],
+            "additionalProperties": false
         })
     );
     // Byte-identical across two calls.
@@ -214,6 +234,32 @@ fn ac4_invalid_params_three_cases() {
 }
 
 #[test]
+fn invalid_json_and_batch_are_http_400_valid_errors_stay_200() {
+    for raw in [
+        &b"{not json"[..],
+        &b"[{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}]"[..],
+        &b"42"[..],
+        &b"{\"id\":1,\"method\":\"ping\"}"[..],
+    ] {
+        let out = handle_post(raw);
+        assert_eq!(out.status, 400, "raw={:?}", String::from_utf8_lossy(raw));
+        let body: Value = serde_json::from_slice(&out.body).unwrap();
+        assert!(body["error"]["code"].is_i64());
+    }
+    // Valid JSON-RPC method/param errors stay HTTP 200.
+    let (status, body) = post(&rpc("frobnicate", json!(9), Value::Null));
+    assert_eq!(status, 200);
+    assert_eq!(body["error"]["code"], json!(-32601));
+    let (status, body) = post(&rpc(
+        "tools/call",
+        json!(3),
+        json!({"name": "nope", "arguments": {}}),
+    ));
+    assert_eq!(status, 200);
+    assert_eq!(body["error"]["code"], json!(-32602));
+}
+
+#[test]
 fn ac6_limits_two_cases() {
     // Oversize request body.
     let big = vec![b'x'; 64 * 1024 + 1];
@@ -255,6 +301,33 @@ fn transport_headers_gate_update_calls() {
     ];
     let rejection = validate_mcp_headers(&bad_version).expect("must reject");
     assert_eq!(rejection.status, 400);
+    // SSE-only Accept is 406; substring content-type is 400.
+    let sse_only = vec![
+        HeaderField("Content-Type".to_string(), "application/json".to_string()),
+        HeaderField("Accept".to_string(), "text/event-stream".to_string()),
+    ];
+    assert_eq!(validate_mcp_headers(&sse_only).unwrap().status, 406);
+    let fake_ct = vec![HeaderField(
+        "Content-Type".to_string(),
+        "text/plain; x=application/json".to_string(),
+    )];
+    assert_eq!(validate_mcp_headers(&fake_ct).unwrap().status, 400);
+}
+
+#[test]
+fn guide_payload_keeps_markdown_and_reports_truncation() {
+    let (status, body) = post(&rpc(
+        "tools/call",
+        json!(3),
+        json!({"name": TOOL_GET_GUIDE, "arguments": {"topic": "authentication"}}),
+    ));
+    assert_eq!(status, 200);
+    let text = body["result"]["content"][0]["text"].as_str().unwrap();
+    let payload: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(payload["truncated"], json!(false));
+    let guide = payload["body"].as_str().unwrap();
+    assert!(guide.contains("## "));
+    assert!(guide.contains("```"));
 }
 
 #[test]

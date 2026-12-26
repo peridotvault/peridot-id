@@ -1,0 +1,5 @@
+[toolchain]
+# Pinned for reproducible canister builds (CI uses the same version).
+channel = "1.94.0"
+targets = ["wasm32-unknown-unknown"]
+profile = "minimal"

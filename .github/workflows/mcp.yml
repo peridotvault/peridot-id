@@ -1,8 +1,10 @@
-name: Deploy MCP canister
+name: MCP canister
 
 # The MCP canister bakes apps/docs into its wasm (apps/mcp/scripts/sync-docs),
-# so a docs change only reaches agents after a rebuild + upgrade. This job is
-# that upgrade. Runbook: apps/mcp/docs/topup-runbook.md (upgrade + rollback).
+# so a docs change only reaches agents after a rebuild + upgrade. The `check`
+# job runs on dev/test/main pushes touching any input the generated index or
+# canister reads; `deploy-mcp` upgrades the mainnet canister on main only.
+# Runbook: apps/mcp/docs/topup-runbook.md (upgrade + rollback).
 #
 # Required secret (Environment: production): DFX_IDENTITY_PEM_B64 — the base64
 # PEM of a dedicated CI principal that is a controller of peridot_id_mcp
@@ -13,10 +15,15 @@ name: Deploy MCP canister
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev, test, local]
     paths:
       - "apps/mcp/**"
       - "apps/docs/**"
+      - "packages/openapi/**"
+      - "packages/core/**"
+      - "packages/solana/**"
+      - "packages/evm/**"
+      - "packages/sdk-js/**"
       - ".github/workflows/mcp.yml"
   workflow_dispatch:
 
@@ -24,17 +31,17 @@ permissions:
   contents: read
 
 jobs:
-  deploy-mcp:
+  check:
     runs-on: ubuntu-latest
-    environment: Production
-    concurrency:
-      group: deploy-mcp-canister
-      cancel-in-progress: false
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
-      - name: Rust wasm target
-        run: rustup target add wasm32-unknown-unknown
+      - name: Rust toolchain (pinned)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.94.0"
+          targets: wasm32-unknown-unknown
 
       # Stale index = agents keep reading the old guidance. Fail here, not in prod.
       # Runs before the tests so drift reports as "stale index", not as a
@@ -43,9 +50,44 @@ jobs:
         working-directory: apps/mcp
         run: ./scripts/sync-docs --check
 
+      - name: Static invariants (no outcalls, no timers)
+        working-directory: apps/mcp
+        run: |
+          set -euo pipefail
+          if grep -rnE "http_request_outcall|management_canister" src/; then
+            echo "::error::forbidden HTTPS outcall / management canister usage in apps/mcp/src"
+            exit 1
+          fi
+          if grep -rnE "set_timer|set_timer_interval" src/; then
+            echo "::error::timers are forbidden in the MCP canister request path"
+            exit 1
+          fi
+
       - name: Unit + integration tests
         working-directory: apps/mcp
-        run: cargo test -p peridot_id_mcp
+        run: cargo test -p peridot_id_mcp --locked
+
+      - name: Type/borrow check
+        working-directory: apps/mcp
+        run: cargo check --locked
+
+  deploy-mcp:
+    if: github.ref == 'refs/heads/main'
+    needs: [check]
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 30
+    concurrency:
+      group: deploy-mcp-canister
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Rust toolchain (pinned)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.94.0"
+          targets: wasm32-unknown-unknown
 
       # dfxvm's installer asks for confirmation unless DFXVM_INIT_YES is set
       # (no TTY in CI). Vendor pin: 0.29.2, per apps/mcp/docs/topup-runbook.md.
@@ -79,14 +121,22 @@ jobs:
         run: |
           set -euo pipefail
           WASM=target/wasm32-unknown-unknown/release/peridot_id_mcp.wasm
-          cargo build --release --target wasm32-unknown-unknown
-          sha256sum "$WASM"
+          cargo build --release --target wasm32-unknown-unknown --locked
+          WASM_SHA=$(sha256sum "$WASM" | awk '{print $1}')
+          echo "built wasm sha256: $WASM_SHA"
           dfx canister status peridot_id_mcp --network ic || true   # before: cycles + module hash
           # --yes: the candid compat check asks for consent when it cannot
           # write the previous .did (no prior deploy dir in a fresh checkout).
           mkdir -p .dfx/ic/canisters/peridot_id_mcp
           dfx canister install peridot_id_mcp --network ic --mode upgrade --yes --wasm "$WASM"
-          dfx canister status peridot_id_mcp --network ic
+          STATUS=$(dfx canister status peridot_id_mcp --network ic)
+          echo "$STATUS"
+          ACTUAL_SHA=$(printf '%s\n' "$STATUS" | sed -n 's/.*Module hash: 0x\([0-9a-fA-F]*\).*/\1/p' | head -1)
+          if [ -z "$ACTUAL_SHA" ] || [ "$ACTUAL_SHA" != "$WASM_SHA" ]; then
+            echo "::error::installed module hash mismatch: built $WASM_SHA, installed ${ACTUAL_SHA:-<none>}"
+            exit 1
+          fi
+          echo "installed module hash verified: $ACTUAL_SHA"
 
       # Rollback material: the canister is stateless, so re-installing a prior
       # run's wasm (--mode reinstall) is safe. Keep a month of history.

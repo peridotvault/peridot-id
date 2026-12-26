@@ -5,11 +5,13 @@
 //! POST; batches are rejected.
 //!
 //! Pure logic: no `ic-*` dependencies, fully unit-testable on host.
-//! HTTP status mapping: JSON-RPC errors ride HTTP 200, except oversize
-//! request bodies which ride HTTP 413 with a JSON-RPC `-32602` body,
-//! notifications (no `id`, or any `notifications/*` method) which ride
-//! HTTP 202 with an empty body, and transport-header violations (checked in
-//! [`crate::http::validate_mcp_headers`]) which ride 400/406.
+//! HTTP status mapping per MCP Streamable HTTP: malformed JSON or an invalid
+//! JSON-RPC request (parse error, batch, non-object, bad `jsonrpc`/`id`/
+//! `method`) rides HTTP 400 with a JSON-RPC error body; oversize request
+//! bodies ride HTTP 413 with a JSON-RPC `-32602` body; notifications (no
+//! `id`, or any `notifications/*` method) ride HTTP 202 with an empty body;
+//! transport-header violations (checked in [`crate::http::validate_mcp_headers`])
+//! ride 400/406. Valid JSON-RPC method/param errors stay HTTP 200.
 
 use serde_json::{json, Value};
 
@@ -43,12 +45,9 @@ pub const TOOL_NAME: &str = TOOL_SEARCH_DOCS;
 /// Tool descriptions, byte-stable contract (counts corrected for Phase 2).
 pub const DESC_SEARCH_DOCS: &str =
     "Search official PeridotID documentation: Mintlify guides and API reference.";
-/// Back-compat alias for the original description.
-pub const TOOL_DESCRIPTION: &str = DESC_SEARCH_DOCS;
 pub const DESC_GET_GUIDE: &str =
     "Get a step-by-step PeridotID integration guide for a topic (e.g. authentication, fiat, embed-wallet, leveling).";
-pub const DESC_GET_EXAMPLE: &str =
-    "Get a runnable PeridotID code example by name.";
+pub const DESC_GET_EXAMPLE: &str = "Get a runnable PeridotID code example by name.";
 pub const DESC_GET_SDK_REF: &str =
     "Get PeridotID SDK API reference for a module, optionally filtered to one symbol.";
 
@@ -71,6 +70,15 @@ fn error(id: Value, code: i64, message: &str, data: Option<Value>) -> HttpOutcom
     ok(json!({"jsonrpc": "2.0", "id": id, "error": err})
         .to_string()
         .into_bytes())
+}
+
+/// JSON-RPC error carried on HTTP 400: malformed JSON / invalid request
+/// (MCP Streamable HTTP MUST return 400 for input that is not a valid
+/// JSON-RPC request).
+fn bad_request(id: Value, code: i64, message: &str, data: Option<Value>) -> HttpOutcome {
+    let mut out = error(id, code, message, data);
+    out.status = 400;
+    out
 }
 
 fn result(id: Value, result: Value) -> HttpOutcome {
@@ -115,7 +123,7 @@ pub fn handle_post(body: &[u8]) -> HttpOutcome {
     let msg: Value = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(_) => {
-            return error(
+            return bad_request(
                 Value::Null,
                 -32700,
                 "Parse error",
@@ -123,9 +131,9 @@ pub fn handle_post(body: &[u8]) -> HttpOutcome {
             )
         }
     };
-    // No batch support in Phase 1 (ANT-842 FR1).
+    // No batch support (ANT-842 FR1; MCP removed batches in 2025-06-18).
     if msg.is_array() {
-        return error(
+        return bad_request(
             Value::Null,
             -32600,
             "Invalid Request",
@@ -134,24 +142,46 @@ pub fn handle_post(body: &[u8]) -> HttpOutcome {
     }
     let obj = match msg.as_object() {
         Some(o) => o,
-        None => return error(Value::Null, -32600, "Invalid Request", None),
+        None => return bad_request(Value::Null, -32600, "Invalid Request", None),
+    };
+    if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return bad_request(
+            Value::Null,
+            -32600,
+            "Invalid Request",
+            Some(json!({"field": "jsonrpc"})),
+        );
+    }
+    let method = match obj.get("method").and_then(Value::as_str) {
+        Some(m) => m,
+        None => {
+            return bad_request(
+                Value::Null,
+                -32600,
+                "Invalid Request",
+                Some(json!({"field": "method"})),
+            )
+        }
     };
     // Missing `id` => JSON-RPC notification => accepted, no content (202).
     // This covers `notifications/initialized` and any notification-shaped call.
     let id = match obj.get("id") {
-        None => return HttpOutcome {
-            status: 202,
-            body: Vec::new(),
-        },
+        None => {
+            return HttpOutcome {
+                status: 202,
+                body: Vec::new(),
+            }
+        }
         Some(v) => v.clone(),
     };
     if !(id.is_string() || id.is_number() || id.is_null()) {
-        return error(Value::Null, -32600, "Invalid Request", Some(json!({"field": "id"})));
+        return bad_request(
+            Value::Null,
+            -32600,
+            "Invalid Request",
+            Some(json!({"field": "id"})),
+        );
     }
-    let method = match obj.get("method").and_then(Value::as_str) {
-        Some(m) => m,
-        None => return error(id, -32600, "Invalid Request", Some(json!({"field": "method"}))),
-    };
     // `notifications/*` never produces a response, even with an `id`
     // (stateless leniency: accept the handshake, don't debate it).
     if method.starts_with("notifications/") {
@@ -198,18 +228,18 @@ fn handle_initialize(id: Value, params: &Value) -> HttpOutcome {
             )
         }
     };
-    if !SUPPORTED_VERSIONS.contains(&version) {
-        return error(
-            id,
-            -32602,
-            "Invalid params",
-            Some(json!({"field": "protocolVersion", "supportedVersions": SUPPORTED_VERSIONS})),
-        );
-    }
+    // MCP lifecycle: if the server supports the requested version it echoes
+    // it; otherwise it MUST answer with a version it does support. Only a
+    // missing or non-string protocolVersion is invalid params.
+    let negotiated = if SUPPORTED_VERSIONS.contains(&version) {
+        version
+    } else {
+        DEFAULT_VERSION
+    };
     result(
         id,
         json!({
-            "protocolVersion": version,
+            "protocolVersion": negotiated,
             "capabilities": {"tools": {}},
             "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
             "instructions": SERVER_INSTRUCTIONS
@@ -238,9 +268,14 @@ fn handle_list(id: Value) -> HttpOutcome {
                     json!({
                         "type": "object",
                         "properties": {
-                            "name": {"type": "string", "description": "Example name (e.g. passkey-login)"}
+                            "name": {
+                                "type": "string",
+                                "description": format!("Example name (one of: {})", crate::tools::EXAMPLE_NAMES.join(", ")),
+                                "enum": crate::tools::EXAMPLE_NAMES
+                            }
                         },
-                        "required": ["name"]
+                        "required": ["name"],
+                        "additionalProperties": false
                     }),
                 ),
                 tool_entry(
@@ -250,10 +285,19 @@ fn handle_list(id: Value) -> HttpOutcome {
                     json!({
                         "type": "object",
                         "properties": {
-                            "topic": {"type": "string", "description": "Guide topic: authentication, wallet, or payments"},
-                            "stack": {"type": "string", "description": "Target stack: web, ios, android, or backend (optional)"}
+                            "topic": {
+                                "type": "string",
+                                "description": format!("Guide topic (one of: {})", crate::tools::GUIDE_TOPICS.join(", ")),
+                                "enum": crate::tools::GUIDE_TOPICS
+                            },
+                            "stack": {
+                                "type": "string",
+                                "description": "Target stack (optional)",
+                                "enum": crate::tools::GUIDE_STACKS
+                            }
                         },
-                        "required": ["topic"]
+                        "required": ["topic"],
+                        "additionalProperties": false
                     }),
                 ),
                 tool_entry(
@@ -263,10 +307,15 @@ fn handle_list(id: Value) -> HttpOutcome {
                     json!({
                         "type": "object",
                         "properties": {
-                            "module": {"type": "string", "description": "SDK module (e.g. @peridotvault/pid-sdk-js)"},
+                            "module": {
+                                "type": "string",
+                                "description": format!("SDK module (one of: {})", crate::tools::SDK_MODULES.join(", ")),
+                                "enum": crate::tools::SDK_MODULES
+                            },
                             "symbol": {"type": "string", "description": "Symbol name within the module (optional)"}
                         },
-                        "required": ["module"]
+                        "required": ["module"],
+                        "additionalProperties": false
                     }),
                 ),
                 tool_entry(
@@ -278,7 +327,8 @@ fn handle_list(id: Value) -> HttpOutcome {
                         "properties": {
                             "query": {"type": "string", "description": "Search query"}
                         },
-                        "required": ["query"]
+                        "required": ["query"],
+                        "additionalProperties": false
                     }),
                 ),
             ]
@@ -295,7 +345,9 @@ pub fn render_tools_call(id: &Value, hits: &[DocHit]) -> Value {
     while shown.len() > 1 {
         let candidate = call_payload(shown, truncated || shown.len() < hits.len());
         let envelope = json!({"jsonrpc": "2.0", "id": id, "result": candidate});
-        if serde_json::to_vec(&envelope).map(|v| v.len()).unwrap_or(usize::MAX)
+        if serde_json::to_vec(&envelope)
+            .map(|v| v.len())
+            .unwrap_or(usize::MAX)
             <= MAX_RESPONSE_BYTES
         {
             return envelope;
@@ -403,14 +455,7 @@ fn handle_call(id: Value, params: &Value) -> HttpOutcome {
     };
     let name = match params.get("name").and_then(Value::as_str) {
         Some(n) => n,
-        None => {
-            return error(
-                id,
-                -32602,
-                "Invalid params",
-                Some(json!({"field": "name"})),
-            )
-        }
+        None => return error(id, -32602, "Invalid params", Some(json!({"field": "name"}))),
     };
     // `arguments: null` and missing `arguments` are both invalid (edge case).
     let args = match params.get("arguments") {
@@ -424,17 +469,29 @@ fn handle_call(id: Value, params: &Value) -> HttpOutcome {
             )
         }
     };
+    let allowed: &[&str] = match name {
+        TOOL_SEARCH_DOCS => &["query"],
+        TOOL_GET_GUIDE => &["topic", "stack"],
+        TOOL_GET_EXAMPLE => &["name"],
+        TOOL_GET_SDK_REF => &["module", "symbol"],
+        _ => return error(id, -32602, "Invalid params", Some(json!({"tool": name}))),
+    };
+    for key in args.keys() {
+        if !allowed.contains(&key.as_str()) {
+            return error(
+                id,
+                -32602,
+                "Invalid params",
+                Some(json!({"field": key, "reason": "unknown_argument"})),
+            );
+        }
+    }
     match name {
         TOOL_SEARCH_DOCS => call_search_docs(id, args),
         TOOL_GET_GUIDE => call_get_guide(id, args),
         TOOL_GET_EXAMPLE => call_get_example(id, args),
         TOOL_GET_SDK_REF => call_get_sdk_ref(id, args),
-        _ => error(
-            id,
-            -32602,
-            "Invalid params",
-            Some(json!({"tool": name})),
-        ),
+        _ => unreachable!("name validated above"),
     }
 }
 
@@ -495,6 +552,7 @@ fn call_get_guide(id: Value, args: &serde_json::Map<String, Value>) -> HttpOutco
                 "title": hit.title,
                 "url": hit.url,
                 "body": hit.body,
+                "truncated": hit.truncated,
                 "source": {"url": hit.url, "rev": tools::SOURCE_REV},
             });
             if let Some(s) = stack {
@@ -560,7 +618,9 @@ fn call_get_sdk_ref(id: Value, args: &serde_json::Map<String, Value>) -> HttpOut
                     id,
                     -32602,
                     "Invalid params",
-                    Some(json!({"field": "symbol", "reason": "too_long", "maxChars": MAX_QUERY_CHARS})),
+                    Some(
+                        json!({"field": "symbol", "reason": "too_long", "maxChars": MAX_QUERY_CHARS}),
+                    ),
                 );
             }
             Some(s.clone())
@@ -625,21 +685,32 @@ mod tests {
             let body: Value = serde_json::from_slice(&out.body).unwrap();
             assert_eq!(body["result"]["protocolVersion"], json!(v));
             assert_eq!(body["result"]["serverInfo"]["name"], json!(SERVER_NAME));
-            assert_eq!(body["result"]["serverInfo"]["version"], json!(SERVER_VERSION));
+            assert_eq!(
+                body["result"]["serverInfo"]["version"],
+                json!(SERVER_VERSION)
+            );
             assert_eq!(body["result"]["capabilities"], json!({"tools": {}}));
             assert_eq!(body["result"]["instructions"], json!(SERVER_INSTRUCTIONS));
         }
     }
 
     #[test]
-    fn initialize_rejects_unsupported_version() {
-        let out = call("initialize", json!(1), json!({"protocolVersion": "1999-01-01"}));
-        let body: Value = serde_json::from_slice(&out.body).unwrap();
-        assert_eq!(body["error"]["code"], json!(-32602));
-        assert_eq!(
-            body["error"]["data"]["supportedVersions"],
-            json!(SUPPORTED_VERSIONS)
-        );
+    fn initialize_negotiates_supported_version_for_unknown_string() {
+        for proposed in ["1999-01-01", "2026-07-28"] {
+            let out = call("initialize", json!(1), json!({"protocolVersion": proposed}));
+            assert_eq!(out.status, 200);
+            let body: Value = serde_json::from_slice(&out.body).unwrap();
+            assert!(body.get("error").is_none(), "must negotiate, not error");
+            assert_eq!(body["result"]["protocolVersion"], json!(DEFAULT_VERSION));
+        }
+        // Missing or non-string protocolVersion is still invalid params.
+        for params in [json!({}), json!({"protocolVersion": 2})] {
+            let out = call("initialize", json!(1), params);
+            assert_eq!(out.status, 200);
+            let body: Value = serde_json::from_slice(&out.body).unwrap();
+            assert_eq!(body["error"]["code"], json!(-32602));
+            assert_eq!(body["error"]["data"]["field"], json!("protocolVersion"));
+        }
     }
 
     #[test]
@@ -667,7 +738,12 @@ mod tests {
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(
             names,
-            vec![TOOL_GET_EXAMPLE, TOOL_GET_GUIDE, TOOL_GET_SDK_REF, TOOL_SEARCH_DOCS]
+            vec![
+                TOOL_GET_EXAMPLE,
+                TOOL_GET_GUIDE,
+                TOOL_GET_SDK_REF,
+                TOOL_SEARCH_DOCS
+            ]
         );
         // Every tool carries a title, description, and object schema.
         for t in tools {
@@ -695,6 +771,8 @@ mod tests {
         let payload: Value = serde_json::from_str(text).unwrap();
         assert_eq!(payload["topic"], json!("wallet"));
         assert_eq!(payload["stack"], json!("web"));
+        assert_eq!(payload["truncated"], json!(false));
+        assert!(payload["body"].as_str().unwrap().contains("```"));
 
         let out = call(
             "tools/call",
@@ -719,10 +797,7 @@ mod tests {
         assert_eq!(payload["language"], json!("ts")); // verbatim fence tag
         assert!(!payload["code"].as_str().unwrap().is_empty());
         // Additive source attribution rides every hit.
-        assert_eq!(
-            payload["source"]["rev"],
-            json!(tools::SOURCE_REV)
-        );
+        assert_eq!(payload["source"]["rev"], json!(tools::SOURCE_REV));
         assert!(payload["source"]["url"]
             .as_str()
             .unwrap()
@@ -756,10 +831,102 @@ mod tests {
     }
 
     #[test]
-    fn batch_is_rejected() {
+    fn batch_is_rejected_with_http_400() {
         let out = handle_post(br#"[{"jsonrpc":"2.0","id":1,"method":"tools/list"}]"#);
+        assert_eq!(out.status, 400);
         let body: Value = serde_json::from_slice(&out.body).unwrap();
         assert_eq!(body["error"]["code"], json!(-32600));
+    }
+
+    #[test]
+    fn malformed_and_invalid_requests_are_http_400() {
+        for (raw, code) in [
+            (&b"{not json"[..], -32700),
+            (&b"\"just a string\""[..], -32600),
+            (
+                &b"{\"jsonrpc\":\"1.0\",\"id\":1,\"method\":\"ping\"}"[..],
+                -32600,
+            ),
+            (&b"{\"jsonrpc\":\"2.0\",\"id\":1}"[..], -32600),
+        ] {
+            let out = handle_post(raw);
+            assert_eq!(out.status, 400, "raw={:?}", String::from_utf8_lossy(raw));
+            let body: Value = serde_json::from_slice(&out.body).unwrap();
+            assert_eq!(body["error"]["code"], json!(code));
+        }
+        // Valid JSON-RPC method/param errors stay HTTP 200.
+        let out = call("frobnicate", json!(1), Value::Null);
+        assert_eq!(out.status, 200);
+        let out = call(
+            "tools/call",
+            json!(1),
+            json!({"name": TOOL_SEARCH_DOCS, "arguments": {}}),
+        );
+        assert_eq!(out.status, 200);
+    }
+
+    #[test]
+    fn tool_schemas_advertise_full_enums_from_constants() {
+        let out = call("tools/list", json!(2), Value::Null);
+        let body: Value = serde_json::from_slice(&out.body).unwrap();
+        let tools = body["result"]["tools"].as_array().unwrap();
+        let by_name = |name: &str| {
+            tools.iter().find(|t| t["name"] == json!(name)).unwrap()["inputSchema"].clone()
+        };
+        let guide = by_name(TOOL_GET_GUIDE);
+        assert_eq!(
+            guide["properties"]["topic"]["enum"],
+            json!(tools::GUIDE_TOPICS)
+        );
+        assert_eq!(
+            guide["properties"]["stack"]["enum"],
+            json!(tools::GUIDE_STACKS)
+        );
+        assert_eq!(guide["additionalProperties"], json!(false));
+        let example = by_name(TOOL_GET_EXAMPLE);
+        assert_eq!(
+            example["properties"]["name"]["enum"],
+            json!(tools::EXAMPLE_NAMES)
+        );
+        let sdk = by_name(TOOL_GET_SDK_REF);
+        assert_eq!(
+            sdk["properties"]["module"]["enum"],
+            json!(tools::SDK_MODULES)
+        );
+        let search = by_name(TOOL_SEARCH_DOCS);
+        assert_eq!(search["additionalProperties"], json!(false));
+    }
+
+    #[test]
+    fn unknown_tool_argument_is_invalid_params() {
+        let out = call(
+            "tools/call",
+            json!(3),
+            json!({"name": TOOL_SEARCH_DOCS, "arguments": {"query": "wallet", "bogus": 1}}),
+        );
+        assert_eq!(out.status, 200);
+        let body: Value = serde_json::from_slice(&out.body).unwrap();
+        assert_eq!(body["error"]["code"], json!(-32602));
+        assert_eq!(body["error"]["data"]["reason"], json!("unknown_argument"));
+    }
+
+    #[test]
+    fn every_guide_fits_response_cap_and_marks_truncation() {
+        for topic in tools::GUIDE_TOPICS {
+            let out = call(
+                "tools/call",
+                json!(3),
+                json!({"name": TOOL_GET_GUIDE, "arguments": {"topic": topic}}),
+            );
+            assert_eq!(out.status, 200);
+            assert!(out.body.len() <= MAX_RESPONSE_BYTES, "topic={topic}");
+            let body: Value = serde_json::from_slice(&out.body).unwrap();
+            assert!(body.get("error").is_none(), "topic={topic}");
+            let text = body["result"]["content"][0]["text"].as_str().unwrap();
+            let payload: Value = serde_json::from_str(text).unwrap();
+            assert!(payload["truncated"].is_boolean(), "topic={topic}");
+            assert!(!payload["body"].as_str().unwrap().is_empty());
+        }
     }
 
     #[test]
@@ -798,9 +965,7 @@ mod tests {
         let envelope = render_tools_call(&json!(3), &hits);
         let bytes = serde_json::to_vec(&envelope).unwrap();
         assert!(bytes.len() <= MAX_RESPONSE_BYTES, "len={}", bytes.len());
-        let text = envelope["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap();
+        let text = envelope["result"]["content"][0]["text"].as_str().unwrap();
         let payload: Value = serde_json::from_str(text).unwrap();
         assert_eq!(payload["truncated"], json!(true));
         assert!(payload["resultCount"].as_u64().unwrap() < 500);

@@ -18,8 +18,8 @@ use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 
 pub use crate::generated_docs::{
-    CONTENT_HASH, DOCS, EXAMPLE_NAMES, EXAMPLES, GUIDE_TOPICS, GUIDES, SDK_DOCS,
-    SDK_MODULES, SOURCE_REV,
+    CONTENT_HASH, DOCS, EXAMPLES, EXAMPLE_NAMES, GUIDES, GUIDE_TOPICS, SDK_DOCS, SDK_MODULES,
+    SOURCE_REV,
 };
 
 /// One documentation entry in the generated search corpus.
@@ -37,6 +37,8 @@ pub struct GuideEntry {
     pub title: &'static str,
     pub url: &'static str,
     pub body: &'static str,
+    /// True when `body` was truncated to the guide budget (ends with `…`).
+    pub truncated: bool,
 }
 
 /// One code example in the generated index (code is verbatim from docs).
@@ -83,14 +85,14 @@ pub struct DocHit {
 /// Search the generated Mintlify corpus.
 ///
 /// Fast path over the baked index: lowercase title/excerpt pairs are computed
-/// once (ANT-853) instead of re-lowercasing all 174 entries per call. Output
+/// once (ANT-853) instead of re-lowercasing the whole corpus per call. Output
 /// is identical to `rank(query, &DOCS)` (see `cached_rank_matches_generic_rank`).
 pub fn search_docs(query: &str) -> Vec<DocHit> {
     rank_generated(query)
 }
 
 /// Precomputed lowercase `(title, excerpt)` pairs for [`DOCS`], in order
-/// (ANT-853: amortizes the per-call `to_lowercase` over the 174-entry corpus).
+/// (ANT-853: amortizes the per-call `to_lowercase` over the generated corpus).
 static LOWER_CORPUS: OnceLock<Vec<(String, String)>> = OnceLock::new();
 
 fn lower_corpus() -> &'static [(String, String)] {
@@ -146,7 +148,12 @@ fn all_tokens_at(hay: &str, toks: &[&str]) -> Option<usize> {
 /// the tokens appear (ranked by how many), so a question whose wording does not
 /// exist verbatim in the corpus still lands on the closest page instead of an
 /// empty result.
-fn score_doc(title_lc: &str, excerpt_lc: &str, q: &str, toks: &[&str]) -> Option<(u8, usize, usize)> {
+fn score_doc(
+    title_lc: &str,
+    excerpt_lc: &str,
+    q: &str,
+    toks: &[&str],
+) -> Option<(u8, usize, usize)> {
     if let Some(p) = title_lc.find(q) {
         return Some((0, 0, p));
     }
@@ -194,7 +201,8 @@ fn rank_matches<'a>(
     let toks = query_tokens(q);
     let mut scored: Vec<(u8, usize, usize, &DocEntry)> = docs
         .filter_map(|(doc, title_lc, excerpt_lc)| {
-            score_doc(title_lc, excerpt_lc, q, &toks).map(|(tier, rank2, pos)| (tier, rank2, pos, doc))
+            score_doc(title_lc, excerpt_lc, q, &toks)
+                .map(|(tier, rank2, pos)| (tier, rank2, pos, doc))
         })
         .collect();
     scored.sort_by(|a, b| (a.0, a.1, a.2, a.3.title).cmp(&(b.0, b.1, b.2, b.3.title)));
@@ -247,6 +255,7 @@ pub struct GuideHit {
     pub title: String,
     pub url: String,
     pub body: String,
+    pub truncated: bool,
 }
 
 /// Look up one guide by topic (case-insensitive). `None` = unknown topic
@@ -259,6 +268,7 @@ pub fn get_integration_guide(topic: &str) -> Option<GuideHit> {
         title: g.title.to_string(),
         url: g.url.to_string(),
         body: g.body.to_string(),
+        truncated: g.truncated,
     })
 }
 
@@ -352,7 +362,7 @@ mod tests {
 
     #[test]
     fn corpus_is_source_backed_and_sized() {
-        // 15 Mintlify pages x sections + OpenAPI operations. The corpus is owned
+        // Mintlify pages x sections + OpenAPI operations. The corpus is owned
         // by sync-docs: freshness is enforced by `./scripts/sync-docs --check`
         // (byte-identical regeneration) in CI, so no count is duplicated here.
         assert!(DOCS.len() >= 100, "corpus too small: {}", DOCS.len());
@@ -401,6 +411,70 @@ mod tests {
         assert_eq!(wallet.url, embed.url);
     }
 
+    #[test]
+    fn guides_keep_headings_and_code_fences() {
+        let auth = get_integration_guide("authentication").unwrap();
+        assert!(!auth.truncated);
+        assert!(auth.body.contains("## "), "headings must survive");
+        assert!(auth.body.contains("```"), "code fences must survive");
+        // The insight guide is complete: the MCP URL stays reachable.
+        let insight = get_integration_guide("insight").unwrap();
+        assert!(!insight.truncated);
+        assert!(insight.body.contains("https://api.peridot.id/mcp"));
+    }
+
+    #[test]
+    fn sdk_versions_and_exports_match_real_packages() {
+        let expected = [
+            (
+                "@peridotvault/pid-sdk-js",
+                include_str!("../../../packages/sdk-js/package.json"),
+            ),
+            (
+                "@peridotvault/pid-solana",
+                include_str!("../../../packages/solana/package.json"),
+            ),
+            (
+                "@peridotvault/pid-evm",
+                include_str!("../../../packages/evm/package.json"),
+            ),
+        ];
+        for (module, pkg_json) in expected {
+            let pkg: serde_json::Value = serde_json::from_str(pkg_json).unwrap();
+            let hit = get_sdk_reference(module, None).expect("module must resolve");
+            assert_eq!(hit.version, pkg["version"].as_str().unwrap());
+            if module != "@peridotvault/pid-sdk-js" {
+                let index_path = format!(
+                    "{}/../../packages/{}/src/index.ts",
+                    env!("CARGO_MANIFEST_DIR"),
+                    if module.ends_with("solana") {
+                        "solana"
+                    } else {
+                        "evm"
+                    }
+                );
+                let index = std::fs::read_to_string(index_path).unwrap();
+                for sym in &hit.symbols {
+                    assert!(
+                        index.contains(&format!("{}", sym.name)),
+                        "{module} symbol {} not found in package exports",
+                        sym.name
+                    );
+                    assert!(
+                        !sym.signature.contains("peridot."),
+                        "{module} symbol {} misattributes an sdk-js method: {}",
+                        sym.name,
+                        sym.signature
+                    );
+                }
+            }
+        }
+        let solana = get_sdk_reference("@peridotvault/pid-solana", None).unwrap();
+        assert!(solana.symbols.iter().any(|s| s.name == "SolanaAdapter"));
+        let evm = get_sdk_reference("@peridotvault/pid-evm", None).unwrap();
+        assert!(evm.symbols.iter().any(|s| s.name == "EvmAdapter"));
+    }
+
     // -- frozen ranking behavior (algorithm unchanged from Phase 1) ---------
 
     #[test]
@@ -408,9 +482,9 @@ mod tests {
         let hits = search_docs("passkey");
         assert!(!hits.is_empty());
         // A title hit must outrank pure excerpt hits.
-        let first_title_hit = hits.iter().position(|h| {
-            h.title.to_lowercase().contains("passkey")
-        });
+        let first_title_hit = hits
+            .iter()
+            .position(|h| h.title.to_lowercase().contains("passkey"));
         let first_excerpt_only = hits.iter().position(|h| {
             !h.title.to_lowercase().contains("passkey")
                 && h.excerpt.to_lowercase().contains("passkey")
@@ -490,7 +564,11 @@ mod tests {
     fn partial_token_match_still_lands_somewhere() {
         // An agent asks in wording the docs never use verbatim. Requiring every
         // token returned zero hits; at least half must still resolve.
-        for probe in ["machine token scope", "webhook eventId signature", "escrow reconciliation"] {
+        for probe in [
+            "machine token scope",
+            "webhook eventId signature",
+            "escrow reconciliation",
+        ] {
             assert!(
                 !search_docs(probe).is_empty(),
                 "partial-match query returned no hits: {probe}"
@@ -602,15 +680,21 @@ mod tests {
     fn per_hit_budgets_hold() {
         for doc in DOCS {
             assert!(
-                doc.excerpt.chars().count() <= 500,
+                doc.excerpt.chars().count() <= 300,
                 "excerpt over budget: {}",
                 doc.title
             );
         }
         for guide in GUIDES {
             assert!(
-                guide.body.len() <= 8 * 1024,
+                guide.body.len() <= 14 * 1024,
                 "guide body over budget: {}",
+                guide.topic
+            );
+            assert_eq!(
+                guide.body.ends_with('…'),
+                guide.truncated,
+                "truncated flag must match the guide body marker: {}",
                 guide.topic
             );
         }
@@ -792,9 +876,8 @@ mod tests {
 
     #[test]
     fn sdk_symbol_filtering() {
-        let hit =
-            get_sdk_reference("@peridotvault/pid-sdk-js", Some("auth.login"))
-                .expect("symbol exists");
+        let hit = get_sdk_reference("@peridotvault/pid-sdk-js", Some("auth.login"))
+            .expect("symbol exists");
         assert_eq!(hit.symbols.len(), 1);
         assert_eq!(hit.symbols[0].name, "auth.login");
         assert!(
