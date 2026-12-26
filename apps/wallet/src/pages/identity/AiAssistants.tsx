@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { confirm } from "@ui-sdk/react/alert-dialog";
 import type { McpConnectionView } from "@peridotvault/pid-types";
-import { ArrowUpRight, Bot, Check, Copy } from "../../shared/components/icons";
+import { Bot, Check, Copy, Link2, X } from "../../shared/components/icons";
 import { usePeridot } from "../../shared/app/AppContext";
 import { BOOT_NETWORK_MODE } from "../../shared/app/config";
 import {
@@ -20,11 +20,14 @@ import { fmtDay } from "../../shared/data/format";
 import { play } from "../../shared/sfx/player";
 import { PushHeader } from "../../shared/components/ui/PushHeader";
 import { Card } from "../../shared/components/ui/Card";
+import { AsciiRidges } from "../../shared/components/ui/AsciiRidges";
+import { ClaudeMark, OpenAiMark } from "../../shared/components/ui/AiMarks";
+import { IconButton } from "../../shared/components/ui/IconButton";
 import { UIButton } from "../../shared/components/ui/UIButton";
-import { ListRow, RowTile } from "../../shared/components/ui/ListRow";
 import { Pressable } from "../../shared/components/ui/Pressable";
 import { Retry } from "../../shared/components/ui/Retry";
 import { Section, SectionHead, SectionTitle } from "../../shared/components/ui/Section";
+import { SkeletonBlock } from "../../shared/components/ui/Skeleton";
 import { toast } from "../../shared/components/ui/Toast";
 
 /** SDK ApiError bodies are plain objects carrying `statusCode`. */
@@ -47,6 +50,19 @@ function lastUsedLabel(lastUsedAt: string | null): string {
   if (!lastUsedAt) return "Not used yet";
   const at = Date.parse(lastUsedAt);
   return Number.isFinite(at) ? `Last used ${fmtDay(at)}` : "Not used yet";
+}
+
+// Mount storyboard (ms from mount):
+//   0  header + intro       step-in
+//  80  connect hero card    agents-enter
+// 140  connected rows       agents-enter, +60ms per row
+const TIMING = { hero: 80, connected: 140, rowStagger: 60 } as const;
+
+function AssistantMark({ name, className }: { name?: string | null; className?: string }) {
+  const key = (name ?? "").toLowerCase();
+  if (key.includes("claude") || key.includes("anthropic")) return <ClaudeMark className={className} />;
+  if (key.includes("chatgpt") || key.includes("openai")) return <OpenAiMark className={className} />;
+  return <Bot className={className} aria-hidden />;
 }
 
 /**
@@ -184,8 +200,11 @@ export function AiAssistants({ onDone }: { onDone: () => void }) {
   return (
     <div className="flex flex-col">
       <Section className="border-t-0">
-        <SectionHead className="pb-0 pt-0">
+        <SectionHead className="pb-4 pt-0">
           <PushHeader onBack={onDone} title="AI assistants" />
+          <p className="step-in mt-1 max-w-md font-sans text-sm leading-5 text-muted-foreground">
+            Connect an AI assistant through MCP. Each connection gets its own session, scoped permissions and expiry — review or revoke it here.
+          </p>
         </SectionHead>
       </Section>
 
@@ -212,113 +231,198 @@ export function AiAssistants({ onDone }: { onDone: () => void }) {
       )}
 
       <Section>
-        <SectionTitle>Connect ChatGPT</SectionTitle>
+        <SectionTitle>Connect an assistant</SectionTitle>
         <SectionHead className="pt-0">
-          <Card className="flex flex-col gap-4 p-4">
-            <ol className="flex list-decimal flex-col gap-1.5 pl-4 font-sans text-sm leading-5 text-muted-foreground">
-              {ASSISTANT_CONNECT_COPY.chatgpt.steps.map((step) => (
-                <li key={step}>{step}</li>
+          <Card
+            className="agents-hero agents-enter relative isolate overflow-hidden p-4"
+            style={{ animationDelay: `${TIMING.hero}ms` }}
+          >
+            <AsciiRidges
+              color="#87ee83"
+              exposure={0.5}
+              gain={2.5}
+              elementSize={12}
+              opacity={0.9}
+              layers={6}
+              detail={3}
+              hasCursorInteraction={false}
+              containerOpacity={0.3}
+              veil={false}
+            />
+            <div className="relative z-10">
+            <div className="flex items-start gap-3">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-accent/30 bg-accent/10 text-accent">
+                <Link2 size={20} aria-hidden />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="font-sans text-sm font-semibold text-foreground">Model Context Protocol</p>
+                <p className="mt-0.5 font-sans text-xs leading-5 text-muted-foreground">
+                  Bring your AI into your PeridotID with one secure, revocable connection.
+                </p>
+              </div>
+            </div>
+
+            <ol className="mt-4 flex flex-col gap-2.5">
+              {ASSISTANT_CONNECT_COPY.chatgpt.steps.map((step, i) => (
+                <li key={step} className="flex items-start gap-2.5">
+                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-border bg-elevated font-sans text-xs font-medium tabular-nums text-muted-foreground">
+                    {i + 1}
+                  </span>
+                  <span className="font-sans text-sm leading-5 text-muted-foreground">{step}</span>
+                </li>
               ))}
             </ol>
-            <div className="flex flex-col gap-1.5">
+
+            <div className="mt-4 flex flex-col gap-1.5">
               <span className="font-sans text-xs font-medium text-muted-foreground">MCP server URL</span>
-              <code className="select-all break-all rounded-md border border-border bg-elevated px-3 py-2 font-sans text-xs text-foreground">
-                {mcpUrl}
-              </code>
+              <div className="flex items-center gap-1.5 rounded-md border border-border bg-background/70 p-1 pl-3">
+                <code className="min-w-0 flex-1 select-all break-all font-sans text-xs leading-5 text-foreground">
+                  {urlResolving ? "Resolving MCP server URL…" : mcpUrl}
+                </code>
+                <IconButton
+                  label={copyStatus === "copied" ? "MCP server URL copied" : "Copy MCP server URL"}
+                  icon={copyStatus === "copied" ? <Check size={16} className="text-success" /> : <Copy size={16} />}
+                  onPress={() => void copyUrl()}
+                  disabled={actionsDisabled}
+                  variant="ghost"
+                  sfx="action"
+                />
+              </div>
             </div>
+
             {needsPublicMcpUrlHint(mcpUrl) && (
               <p
                 role="note"
-                className="rounded-md border border-risk-moderate/40 bg-risk-moderate/10 px-3 py-2 font-sans text-xs leading-5 text-risk-moderate"
+                className="mt-3 rounded-md border border-risk-moderate/40 bg-risk-moderate/10 px-3 py-2 font-sans text-xs leading-5 text-risk-moderate"
               >
                 {LOCAL_MCP_URL_HINT}
               </p>
             )}
             {copyStatus === "error" && (
-              <p role="alert" className="font-sans text-xs leading-5 text-danger">
+              <p role="alert" className="mt-3 font-sans text-xs leading-5 text-danger">
                 Couldn't copy automatically. Select the URL above and copy it manually.
               </p>
             )}
-            <div className="flex flex-col gap-2">
+
+            <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
               <UIButton
-                title="Connect ChatGPT"
-                icon={<ArrowUpRight size={16} />}
+                title={connecting === "chatgpt" ? "Opening ChatGPT…" : "Connect ChatGPT"}
+                icon={<OpenAiMark className="h-4 w-4" />}
                 variant="primary"
                 disabled={actionsDisabled}
                 onPress={() => void connect("chatgpt")}
               />
               <UIButton
-                title="Connect Claude"
-                icon={<ArrowUpRight size={16} />}
+                title={connecting === "claude" ? "Opening Claude…" : "Connect Claude"}
+                icon={<ClaudeMark className="h-4 w-4" />}
                 variant="outline"
                 disabled={actionsDisabled}
                 onPress={() => void connect("claude")}
               />
-              <UIButton
-                title={
-                  urlResolving
-                    ? "Resolving MCP server URL…"
-                    : copyStatus === "copied"
-                      ? "MCP server URL copied"
-                      : "Copy MCP server URL"
-                }
-                icon={copyStatus === "copied" ? <Check size={16} /> : <Copy size={16} />}
-                variant="outline"
-                disabled={actionsDisabled}
-                onPress={() => void copyUrl()}
-              />
             </div>
-            <p className="font-sans text-xs leading-5 text-muted-foreground">{CONNECT_FALLBACK_HINT}</p>
+            <p className="mt-3 font-sans text-xs leading-5 text-muted-foreground">{CONNECT_FALLBACK_HINT}</p>
+            </div>
           </Card>
         </SectionHead>
       </Section>
 
       {!mainnetOnly && (
         <Section>
-          <SectionTitle>Connected</SectionTitle>
+          <SectionTitle>
+            <span className="flex items-center justify-between gap-2">
+              <span>Connected</span>
+              {!loading && (
+                <span className="rounded-md border border-border bg-elevated px-2 py-0.5 font-sans text-xs font-medium tabular-nums text-muted-foreground">
+                  {mcps.length}
+                </span>
+              )}
+            </span>
+          </SectionTitle>
           {loading ? (
-            <p role="status" className="px-6 pb-4 font-sans text-xs text-muted-foreground">
-              Loading connected assistants…
-            </p>
-          ) : (
-            <>
-              <div className="flex flex-col">
-                {mcps.map((m) => (
-                  <ListRow key={m.id}>
-                    <RowTile>
-                      <Bot size={16} className="text-foreground" />
-                    </RowTile>
-                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="truncate font-sans text-base font-semibold text-foreground">
-                        {m.clientName}
-                      </span>
-                      {m.scopes.length > 0 && (
-                        <span className="break-words font-sans text-xs leading-5 text-muted-foreground">
-                          {m.scopes.join(", ")}
+            <div role="status" aria-label="Loading connected assistants" className="flex flex-col gap-2 px-6 pb-5">
+              <span className="sr-only">Loading connected assistants…</span>
+              {[0, 1].map((i) => (
+                <Card key={i} className="flex items-center gap-3 p-4">
+                  <SkeletonBlock className="h-10 w-10 shrink-0" />
+                  <div className="flex min-w-0 flex-1 flex-col gap-2">
+                    <SkeletonBlock className="h-4 w-1/3" />
+                    <SkeletonBlock className="h-3 w-1/2" />
+                  </div>
+                </Card>
+              ))}
+            </div>
+          ) : mcps.length === 0 && !error ? (
+            <div className="px-6 pb-5">
+              <Card
+                className="agents-enter flex flex-col items-center gap-3 px-4 py-8 text-center"
+                style={{ animationDelay: `${TIMING.connected}ms` }}
+              >
+                <div className="flex h-12 w-12 items-center justify-center rounded-lg border border-border bg-elevated text-muted-foreground">
+                  <Bot size={22} aria-hidden />
+                </div>
+                <div className="flex max-w-xs flex-col gap-1">
+                  <span className="font-sans text-sm font-semibold text-foreground">No connected assistants</span>
+                  <span className="font-sans text-xs leading-5 text-muted-foreground">
+                    Connect ChatGPT or Claude above, or add the MCP server URL in another client.
+                  </span>
+                </div>
+              </Card>
+            </div>
+          ) : mcps.length > 0 ? (
+            <div className="flex flex-col gap-2 px-6 pb-5">
+              {mcps.map((m, i) => (
+                <Card
+                  key={m.id}
+                  className="agents-enter p-4"
+                  style={{ animationDelay: `${TIMING.connected + i * TIMING.rowStagger}ms` }}
+                >
+                  <div className="flex items-start gap-3">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border bg-elevated text-foreground">
+                      <AssistantMark name={m.clientName} className="h-5 w-5" />
+                    </div>
+                    <div className="flex min-w-0 flex-1 flex-col gap-1">
+                      <div className="flex min-w-0 flex-wrap items-center gap-2">
+                        <span className="truncate font-sans text-base font-semibold text-foreground">
+                          {m.clientName}
                         </span>
-                      )}
+                        <span className="flex shrink-0 items-center gap-1 rounded-md border border-success/30 bg-success/10 px-1.5 py-0.5 font-sans text-xs text-success">
+                          <Check size={12} aria-hidden />
+                          Connected
+                        </span>
+                      </div>
                       <span className="font-sans text-xs leading-5 text-muted-foreground">
                         {m.accountIds.length} {m.accountIds.length === 1 ? "account" : "accounts"} ·{" "}
                         {lastUsedLabel(m.lastUsedAt)}
                       </span>
+                      {m.scopes.length > 0 && (
+                        <div className="mt-1 flex flex-wrap gap-1.5">
+                          {m.scopes.map((scope) => (
+                            <span
+                              key={scope}
+                              className="rounded-md border border-border bg-elevated px-2 py-0.5 font-sans text-xs text-muted-foreground"
+                            >
+                              {scope}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
                     <Pressable
                       onPress={() => void disconnect(m.id, m.clientName)}
                       disabled={busy}
                       accessibilityLabel={`Disconnect ${m.clientName}`}
+                      className="shrink-0"
                     >
-                      <span className="p-2 font-sans text-sm text-danger">Disconnect</span>
+                      <span className="flex h-10 items-center gap-1.5 rounded-md px-3 font-sans text-sm font-medium text-danger transition-colors hover:bg-danger/10">
+                        <X size={14} aria-hidden />
+                        Disconnect
+                      </span>
                     </Pressable>
-                  </ListRow>
-                ))}
-              </div>
-              {!error && mcps.length === 0 && (
-                <p className="px-6 pb-4 text-xs text-muted-foreground">
-                  None connected. Use Connect ChatGPT above, or add the URL in Claude or another MCP client.
-                </p>
-              )}
-            </>
-          )}
+                  </div>
+                </Card>
+              ))}
+            </div>
+          ) : null}
         </Section>
       )}
     </div>
