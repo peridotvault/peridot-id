@@ -1,19 +1,26 @@
 import { useCallback, useEffect, useState } from "react";
 import { confirm } from "@ui-sdk/react/alert-dialog";
+import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/react/segmented-control";
 import type { McpConnectionView } from "@peridotvault/pid-types";
-import { Bot, Check, Copy, Link2, X } from "../../shared/components/icons";
+import { Bot, Check, Copy, Link2, Terminal, X } from "../../shared/components/icons";
 import { usePeridot } from "../../shared/app/AppContext";
 import { BOOT_NETWORK_MODE } from "../../shared/app/config";
 import {
   ASSISTANT_CONNECT_COPY,
   ASSISTANT_CONNECT_URLS,
+  ASSISTANT_GUIDES,
+  ASSISTANT_GUIDE_ORDER,
   CONNECT_FALLBACK_HINT,
   LOCAL_MCP_URL_HINT,
+  MCP_APPROVAL_STEPS,
+  MCP_SAFETY_NOTE,
   copyText,
   defaultMcpResourceUrl,
+  guideCommandText,
   needsPublicMcpUrlHint,
   resolveMcpResourceUrl,
   type AssistantKey,
+  type GuideKey,
 } from "../../shared/app/agentConnect";
 import { openExternalUrl } from "../../shared/app/openExternal";
 import { fmtDay } from "../../shared/data/format";
@@ -58,6 +65,55 @@ function lastUsedLabel(lastUsedAt: string | null): string {
 // 140  connected rows       agents-enter, +60ms per row
 const TIMING = { hero: 80, connected: 140, rowStagger: 60 } as const;
 
+const GUIDE_ITEM_CLASS =
+  "min-h-10 whitespace-nowrap rounded-md px-3 font-sans text-sm font-medium text-muted-foreground hover:bg-hover data-checked:bg-elevated data-checked:text-foreground";
+
+function GuideMark({ guide, className }: { guide: GuideKey; className?: string }) {
+  if (guide === "chatgpt") return <OpenAiMark className={className} />;
+  if (guide === "claude" || guide === "claude-code") return <ClaudeMark className={className} />;
+  return <Terminal className={className} aria-hidden />;
+}
+
+function CommandBlock({
+  label,
+  command,
+  disabled,
+}: {
+  label: string;
+  command: string;
+  disabled?: boolean;
+}) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    const res = await copyText(command);
+    if (res.ok) {
+      setCopied(true);
+      play("copied");
+      toast.success("Command copied", { duration: 2000 });
+    } else {
+      toast.error(res.error);
+    }
+  };
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="font-sans text-xs font-medium text-muted-foreground">{label}</span>
+      <div className="flex items-center gap-1.5 rounded-md border border-border bg-background/70 p-1 pl-3">
+        <code className="min-w-0 flex-1 select-all break-all font-sans text-xs leading-5 text-foreground">
+          {command}
+        </code>
+        <IconButton
+          label={copied ? "Command copied" : `Copy command: ${label}`}
+          icon={copied ? <Check size={16} className="text-success" /> : <Copy size={16} />}
+          onPress={() => void copy()}
+          disabled={disabled}
+          variant="ghost"
+          sfx="action"
+        />
+      </div>
+    </div>
+  );
+}
+
 function AssistantMark({ name, className }: { name?: string | null; className?: string }) {
   const key = (name ?? "").toLowerCase();
   if (key.includes("claude") || key.includes("anthropic")) return <ClaudeMark className={className} />;
@@ -85,6 +141,7 @@ export function AiAssistants({ onDone }: { onDone: () => void }) {
   const [urlResolving, setUrlResolving] = useState(true);
   const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "error">("idle");
   const [connecting, setConnecting] = useState<AssistantKey | null>(null);
+  const [guide, setGuide] = useState<GuideKey>("chatgpt");
 
   const load = useCallback(async () => {
     if (mainnetOnly) return;
@@ -262,17 +319,6 @@ export function AiAssistants({ onDone }: { onDone: () => void }) {
               </div>
             </div>
 
-            <ol className="mt-4 flex flex-col gap-2.5">
-              {ASSISTANT_CONNECT_COPY.chatgpt.steps.map((step, i) => (
-                <li key={step} className="flex items-start gap-2.5">
-                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-border bg-elevated font-sans text-xs font-medium tabular-nums text-muted-foreground">
-                    {i + 1}
-                  </span>
-                  <span className="font-sans text-sm leading-5 text-muted-foreground">{step}</span>
-                </li>
-              ))}
-            </ol>
-
             <div className="mt-4 flex flex-col gap-1.5">
               <span className="font-sans text-xs font-medium text-muted-foreground">MCP server URL</span>
               <div className="flex items-center gap-1.5 rounded-md border border-border bg-background/70 p-1 pl-3">
@@ -290,14 +336,6 @@ export function AiAssistants({ onDone }: { onDone: () => void }) {
               </div>
             </div>
 
-            {needsPublicMcpUrlHint(mcpUrl) && (
-              <p
-                role="note"
-                className="mt-3 rounded-md border border-risk-moderate/40 bg-risk-moderate/10 px-3 py-2 font-sans text-xs leading-5 text-risk-moderate"
-              >
-                {LOCAL_MCP_URL_HINT}
-              </p>
-            )}
             {copyStatus === "error" && (
               <p role="alert" className="mt-3 font-sans text-xs leading-5 text-danger">
                 Couldn't copy automatically. Select the URL above and copy it manually.
@@ -322,6 +360,93 @@ export function AiAssistants({ onDone }: { onDone: () => void }) {
             </div>
             <p className="mt-3 font-sans text-xs leading-5 text-muted-foreground">{CONNECT_FALLBACK_HINT}</p>
             </div>
+          </Card>
+        </SectionHead>
+      </Section>
+
+      <Section>
+        <SectionTitle>Setup guides</SectionTitle>
+        <SectionHead className="pt-0">
+          <div className="overflow-x-auto pb-1">
+            <SegmentedControl
+              value={guide}
+              onValueChange={(value) => {
+                if (value) setGuide(value as GuideKey);
+              }}
+              aria-label="Choose an AI assistant"
+              className="w-max gap-1"
+            >
+              {ASSISTANT_GUIDE_ORDER.map((key) => (
+                <SegmentedControlItem key={key} value={key} className={GUIDE_ITEM_CLASS}>
+                  {ASSISTANT_GUIDES[key].label}
+                </SegmentedControlItem>
+              ))}
+            </SegmentedControl>
+          </div>
+          {(() => {
+            const g = ASSISTANT_GUIDES[guide];
+            return (
+              <Card key={guide} className="step-in mt-3 p-4">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border bg-elevated text-foreground">
+                    <GuideMark guide={guide} className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="font-sans text-sm font-semibold text-foreground">{g.name}</p>
+                    <p className="mt-0.5 font-sans text-xs leading-5 text-muted-foreground">{g.intro}</p>
+                  </div>
+                </div>
+                <ol className="mt-4 flex flex-col gap-2.5">
+                  {g.steps.map((step, i) => (
+                    <li key={step} className="flex items-start gap-2.5">
+                      <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-border bg-elevated font-sans text-xs font-medium tabular-nums text-muted-foreground">
+                        {i + 1}
+                      </span>
+                      <span className="font-sans text-sm leading-5 text-muted-foreground">{step}</span>
+                    </li>
+                  ))}
+                </ol>
+                {g.commands && g.commands.length > 0 && (
+                  <div className="mt-4 flex flex-col gap-3">
+                    {g.commands.map((cmd) => (
+                      <CommandBlock
+                        key={cmd.label}
+                        label={cmd.label}
+                        command={guideCommandText(cmd.template, mcpUrl)}
+                        disabled={actionsDisabled}
+                      />
+                    ))}
+                  </div>
+                )}
+                {g.cloud && needsPublicMcpUrlHint(mcpUrl) && (
+                  <p
+                    role="note"
+                    className="mt-3 rounded-md border border-risk-moderate/40 bg-risk-moderate/10 px-3 py-2 font-sans text-xs leading-5 text-risk-moderate"
+                  >
+                    {LOCAL_MCP_URL_HINT}
+                  </p>
+                )}
+              </Card>
+            );
+          })()}
+        </SectionHead>
+      </Section>
+
+      <Section>
+        <SectionTitle>How approval works</SectionTitle>
+        <SectionHead className="pt-0">
+          <Card className="flex flex-col gap-3 p-4">
+            <ol className="flex flex-col gap-2.5">
+              {MCP_APPROVAL_STEPS.map((step, i) => (
+                <li key={step} className="flex items-start gap-2.5">
+                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-border bg-elevated font-sans text-xs font-medium tabular-nums text-muted-foreground">
+                    {i + 1}
+                  </span>
+                  <span className="font-sans text-sm leading-5 text-muted-foreground">{step}</span>
+                </li>
+              ))}
+            </ol>
+            <p className="font-sans text-xs leading-5 text-muted-foreground">{MCP_SAFETY_NOTE}</p>
           </Card>
         </SectionHead>
       </Section>

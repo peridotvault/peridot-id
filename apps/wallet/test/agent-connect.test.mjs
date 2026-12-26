@@ -7,10 +7,14 @@ import { readFileSync } from "node:fs";
 import {
   ASSISTANT_CONNECT_COPY,
   ASSISTANT_CONNECT_URLS,
+  ASSISTANT_GUIDES,
+  ASSISTANT_GUIDE_ORDER,
   CHATGPT_DEFAULT_CONNECT_URL,
   CLAUDE_DEFAULT_CONNECT_URL,
   CONNECT_FALLBACK_HINT,
   LOCAL_MCP_URL_HINT,
+  MCP_APPROVAL_STEPS,
+  MCP_SAFETY_NOTE,
   allowedConnectUrl,
   allowedMcpResourceUrl,
   copyText,
@@ -18,6 +22,7 @@ import {
   fetchMcpResourceUrl,
   needsPublicMcpUrlHint,
   resetMcpResourceCache,
+  guideCommandText,
   resolveAssistantConnectUrls,
   resolveMcpResourceUrl,
 } from "../src/shared/app/agentConnect.ts";
@@ -74,6 +79,41 @@ describe("assistant connect URLs", () => {
     assert.equal(ASSISTANT_CONNECT_COPY.claude.name, "Claude");
     assert.match(CONNECT_FALLBACK_HINT, /Connectors/);
     assert.match(LOCAL_MCP_URL_HINT, /MCP_RESOURCE_URL/);
+    assert.match(LOCAL_MCP_URL_HINT, /Local code agents/);
+  });
+
+  it("ships complete setup guides for cloud and local agents", () => {
+    assert.deepEqual([...ASSISTANT_GUIDE_ORDER], ["chatgpt", "claude", "claude-code", "codex", "other"]);
+    for (const key of ASSISTANT_GUIDE_ORDER) {
+      const guide = ASSISTANT_GUIDES[key];
+      assert.equal(guide.key, key);
+      assert.ok(guide.label.length > 0);
+      assert.ok(guide.name.length > 0);
+      assert.ok(guide.intro.length > 0);
+      assert.ok(guide.steps.length >= 4, `${key} has complete numbered steps`);
+      assert.ok(guide.steps.some((step) => /consent|Allow|approve/i.test(step)), `${key} explains web approval`);
+    }
+    assert.equal(ASSISTANT_GUIDES.chatgpt.cloud, true);
+    assert.equal(ASSISTANT_GUIDES.claude.cloud, true);
+    assert.notEqual(ASSISTANT_GUIDES["claude-code"].cloud, true);
+    assert.notEqual(ASSISTANT_GUIDES.codex.cloud, true);
+
+    const claudeCode = ASSISTANT_GUIDES["claude-code"].commands;
+    assert.equal(claudeCode.length, 1);
+    assert.equal(
+      guideCommandText(claudeCode[0].template, "https://api.peridot.id/mcp"),
+      "claude mcp add --transport http peridot-id https://api.peridot.id/mcp",
+    );
+    const codex = ASSISTANT_GUIDES.codex.commands;
+    assert.equal(codex.length, 2);
+    assert.equal(
+      guideCommandText(codex[0].template, "http://localhost:3300/mcp"),
+      "codex mcp add peridot-id --url http://localhost:3300/mcp",
+    );
+    assert.equal(codex[1].template, "codex mcp login peridot-id");
+    assert.equal(ASSISTANT_GUIDES.other.commands, undefined);
+    assert.ok(MCP_APPROVAL_STEPS.length >= 3);
+    assert.match(MCP_SAFETY_NOTE, /keys|seed/);
   });
 });
 
@@ -240,6 +280,12 @@ describe("MCP UI audit regressions", () => {
     assert.match(src, /lastUsedLabel\(m\.lastUsedAt\)/);
     assert.match(src, /urlResolving/);
     assert.doesNotMatch(src, /Ask ChatGPT about your portfolio/);
+    assert.match(src, /SegmentedControl/);
+    assert.match(src, /ASSISTANT_GUIDES/);
+    assert.match(src, /guideCommandText/);
+    assert.match(src, /How approval works/);
+    assert.match(src, /MCP_SAFETY_NOTE/);
+    assert.match(src, /CommandBlock/);
   });
 
   it("Consent shows exact client identity, Solana accounts and rebalance wording", () => {

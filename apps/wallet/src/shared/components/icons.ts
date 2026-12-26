@@ -44,6 +44,7 @@ export {
   Rocket,
   Settings,
   Share,
+  Terminal,
   Trash2,
   TriangleAlert,
   User,

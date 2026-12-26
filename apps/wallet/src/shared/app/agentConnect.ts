@@ -80,7 +80,126 @@ export const CONNECT_FALLBACK_HINT =
   "If the settings page doesn't open, add the MCP server URL under Settings → Connectors (or Apps & Connectors) → Add MCP server.";
 
 export const LOCAL_MCP_URL_HINT =
-  "ChatGPT and Claude cloud connectors need a public HTTPS URL. This URL is local — expose the API with a tunnel and set MCP_RESOURCE_URL, or use a local MCP client.";
+  "ChatGPT and Claude cloud connectors need a public HTTPS URL — expose the API with a tunnel and set MCP_RESOURCE_URL. Local code agents (Claude Code, Codex) can use this URL as-is.";
+
+export type GuideKey = "chatgpt" | "claude" | "claude-code" | "codex" | "other";
+
+export interface GuideCommand {
+  label: string;
+  /** `{url}` is replaced with the resolved MCP server URL. */
+  template: string;
+}
+
+export interface AssistantGuide {
+  key: GuideKey;
+  /** Short label for the guide switcher. */
+  label: string;
+  name: string;
+  intro: string;
+  steps: readonly string[];
+  commands?: readonly GuideCommand[];
+  /** Cloud connectors cannot reach a loopback URL; local agents can. */
+  cloud?: boolean;
+}
+
+export const ASSISTANT_GUIDE_ORDER: readonly GuideKey[] = [
+  "chatgpt",
+  "claude",
+  "claude-code",
+  "codex",
+  "other",
+];
+
+/**
+ * Complete setup guides shown on Settings → AI assistants (`/agents`). Cloud
+ * assistants use a public connector URL; local code agents run on the user's
+ * machine and register a loopback OAuth callback automatically.
+ */
+export const ASSISTANT_GUIDES: Record<GuideKey, AssistantGuide> = {
+  chatgpt: {
+    key: "chatgpt",
+    label: "ChatGPT",
+    name: "ChatGPT",
+    intro: "Cloud connector. ChatGPT calls the MCP server from OpenAI's servers.",
+    cloud: true,
+    steps: [
+      "Copy the MCP server URL below.",
+      "In ChatGPT, open Settings → Connectors (or Apps & Connectors) and choose Add MCP server.",
+      "Paste the URL, then approve the PeridotID consent screen in this browser.",
+      "The connection appears under Connected below; disconnect it here any time.",
+    ],
+  },
+  claude: {
+    key: "claude",
+    label: "Claude",
+    name: "Claude",
+    intro: "Cloud connector. Claude calls the MCP server from Anthropic's servers.",
+    cloud: true,
+    steps: [
+      "Copy the MCP server URL below.",
+      "In Claude, open Settings → Connectors and choose Add custom connector.",
+      "Paste the URL, then approve the PeridotID consent screen in this browser.",
+      "The connection appears under Connected below; disconnect it here any time.",
+    ],
+  },
+  "claude-code": {
+    key: "claude-code",
+    label: "Claude Code",
+    name: "Claude Code",
+    intro: "Local code agent. Runs in your terminal and registers a loopback OAuth callback on connect.",
+    steps: [
+      "Run the command below in your terminal to add the PeridotID server.",
+      "In Claude Code, open /mcp, select peridot-id, and choose Authenticate.",
+      "Sign in to the wallet and choose Allow on the PeridotID consent page that opens.",
+      "Return to Claude Code — the PeridotID tools are ready and the connection appears under Connected here.",
+    ],
+    commands: [
+      { label: "Add the PeridotID MCP server", template: "claude mcp add --transport http peridot-id {url}" },
+    ],
+  },
+  codex: {
+    key: "codex",
+    label: "Codex",
+    name: "Codex CLI",
+    intro: "Local code agent. Codex registers its own loopback OAuth client when you sign in.",
+    steps: [
+      "Run both commands below in your terminal to add the server and start sign-in.",
+      "Codex opens the PeridotID consent page in your browser.",
+      "Sign in to the wallet and choose Allow.",
+      "Return to Codex — the PeridotID tools are ready and the connection appears under Connected here.",
+    ],
+    commands: [
+      { label: "Add the PeridotID MCP server", template: "codex mcp add peridot-id --url {url}" },
+      { label: "Sign in to PeridotID", template: "codex mcp login peridot-id" },
+    ],
+  },
+  other: {
+    key: "other",
+    label: "Other",
+    name: "Other MCP client",
+    intro: "Any client that supports Streamable HTTP and OAuth 2.1 with loopback dynamic registration.",
+    steps: [
+      "Add the MCP server URL below as a Streamable HTTP MCP server.",
+      "On first connect the client discovers OAuth metadata and registers its loopback redirect URI (PKCE S256, no client secret).",
+      "Approve the PeridotID consent screen in the browser.",
+      "The connection appears under Connected below; revoke it here any time.",
+    ],
+  },
+};
+
+/** Fill a guide command template with the resolved MCP server URL. */
+export function guideCommandText(template: string, mcpUrl: string): string {
+  return template.replaceAll("{url}", mcpUrl);
+}
+
+export const MCP_APPROVAL_STEPS = [
+  "Your assistant opens the PeridotID consent page in this browser.",
+  "Sign in to the wallet and review the client, redirect URI, scopes and accounts.",
+  "Choose Allow. The connection appears under Connected and can be revoked here any time.",
+] as const;
+
+export const MCP_SAFETY_NOTE =
+  "PeridotID never shares keys, seed phrases or passwords. No MCP tool can sign, swap or move funds — approvals always happen in the wallet.";
 
 const MCP_PATH = "/mcp";
 const METADATA_PATH = "/.well-known/oauth-protected-resource";
