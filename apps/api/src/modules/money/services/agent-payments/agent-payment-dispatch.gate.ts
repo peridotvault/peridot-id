@@ -9,7 +9,6 @@ import {
   Inject,
   Injectable,
   NotFoundException,
-  ServiceUnavailableException,
   UnprocessableEntityException,
 } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
@@ -81,7 +80,7 @@ export class AgentPaymentDispatchGate {
   ) {}
 
   private mockExecutionEnabled(): boolean {
-    return this.config.get<string>(AGENT_PAYMENTS_MOCK_EXECUTION_KEY, "true") === "true";
+    return this.config.get<string>(AGENT_PAYMENTS_MOCK_EXECUTION_KEY, "false") === "true";
   }
 
   private async providerInfo(): Promise<{
@@ -301,7 +300,6 @@ export function toNestAgentPaymentError(err: unknown): never {
   if (err instanceof AgentPaymentGateError) {
     const body = { code: err.code, reason: err.reason, message: err.message };
     if (err.code === "not_found") throw new NotFoundException(body);
-    if (err.code === "feature_disabled") throw new ServiceUnavailableException(body);
     if (err.code === "capability_error") throw new UnprocessableEntityException(body);
     if (err.code === "conflict") throw new ConflictException(body);
     throw new BadRequestException(body);

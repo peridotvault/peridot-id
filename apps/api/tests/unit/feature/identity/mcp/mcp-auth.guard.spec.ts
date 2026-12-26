@@ -91,6 +91,15 @@ describe("McpAuthGuard", () => {
     });
   });
 
+  it("accepts a case-insensitive Bearer scheme (RFC 6750)", async () => {
+    const { guard } = setup();
+    for (const scheme of ["bearer", "BEARER", "BeArEr"]) {
+      const { ctx, req } = context(`${scheme} ${token()}`);
+      await expect(guard.canActivate(ctx)).resolves.toBe(true);
+      expect(req.mcpAuth.pid).toBe(PID);
+    }
+  });
+
   it("intersects token-carried scopes with the live grant scopes", async () => {
     const { guard } = setup({ id: "grant-1", lastUsedAt: new Date(), scopes: ["wallet:read"] });
     const { ctx, req } = context(`Bearer ${token({ scope: "wallet:read payments:request" })}`);

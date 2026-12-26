@@ -42,12 +42,11 @@ import {
 } from "../../schemas/agent-payments/dto/agent-payments.dto";
 import { AgentPaymentsService } from "../../services/agent-payments/agent-payments.service";
 
-const ERROR_STATUS: Record<AgentPaymentErrorCode, number> = {
+const ERROR_STATUS: Partial<Record<AgentPaymentErrorCode, number>> = {
   not_found: HttpStatus.NOT_FOUND,
   conflict: HttpStatus.CONFLICT,
   capability_error: HttpStatus.UNPROCESSABLE_ENTITY,
   throttled: HttpStatus.TOO_MANY_REQUESTS,
-  feature_disabled: HttpStatus.SERVICE_UNAVAILABLE,
   validation: HttpStatus.BAD_REQUEST,
 };
 

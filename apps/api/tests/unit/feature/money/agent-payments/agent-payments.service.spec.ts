@@ -778,6 +778,9 @@ function setup(overrides: { provider?: MockPaymentProvider; config?: Record<stri
     makeSource({ id: OTHER_SOURCE_ID, pid: OTHER_PID, address: OTHER_ADDRESS }),
   );
   const provider = overrides.provider ?? new MockPaymentProvider();
+  // M5: mock execution is off by default; tests that use the mock provider opt
+  // in explicitly here. Pass PID_AGENT_PAYMENTS_MOCK_EXECUTION: undefined to
+  // exercise the service default.
   const values: Record<string, string | undefined> = {
     API_URL: "https://api.peridot.id",
     WALLET_URL: "https://peridot.id",
@@ -786,7 +789,7 @@ function setup(overrides: { provider?: MockPaymentProvider; config?: Record<stri
     ...overrides.config,
   };
   const config = {
-    get: jest.fn((key: string, def?: string) => (key in values ? values[key] : def)),
+    get: jest.fn((key: string, def?: string) => (values[key] === undefined ? def : values[key])),
   };
   const security = { log: jest.fn(async () => undefined) };
   const gate = new AgentPaymentDispatchGate(repo as any, provider, config as any);
@@ -1608,29 +1611,34 @@ describe("AgentPaymentsService lifecycle", () => {
     await expectPaymentError(service.listPayments(CALLER, "bad cursor!"), "validation");
   });
 
-  it("H1: refuses simulated providers only when mock execution is explicitly disabled", async () => {
-    const defaults = setup({ config: {} });
-    const created = await pending(defaults.service);
+  it("H1: refuses simulated providers unless mock execution is explicitly enabled", async () => {
+    // M5: the env key is absent → the default must be off (no quote path).
+    const defaultOff = setup({ config: { PID_AGENT_PAYMENTS_MOCK_EXECUTION: undefined } });
+    await expectPaymentError(pending(defaultOff.service), "capability_error", "simulated_provider");
+    expect(defaultOff.repo.intents.size).toBe(0);
+
+    // Explicit "true" opts in (setup sets that by default).
+    const explicitOn = setup({ config: {} });
+    const created = await pending(explicitOn.service);
     expect(created.id).toBeTruthy();
 
-    const defaultMock = setup({ config: {} });
-    const mockCreated = await pending(defaultMock.service);
-    const view = await defaultMock.service.getUserPayment(PID, mockCreated.id);
-    const approval = await defaultMock.service.approvePayment(PID, mockCreated.id, {
+    const mockCreated = await pending(explicitOn.service);
+    const view = await explicitOn.service.getUserPayment(PID, mockCreated.id);
+    const approval = await explicitOn.service.approvePayment(PID, mockCreated.id, {
       expectedVersion: view.version,
       expectedDigest: view.approvalDigest as string,
     });
     expect(approval.signingPlan.simulated).toBe(true);
     // Already-approved mock plan is refused at funding once mock execution is off.
-    defaultMock.values.PID_AGENT_PAYMENTS_MOCK_EXECUTION = "false";
+    explicitOn.values.PID_AGENT_PAYMENTS_MOCK_EXECUTION = "false";
     await expectPaymentError(
-      claimDispatch(defaultMock.service, mockCreated.id, approval),
+      claimDispatch(explicitOn.service, mockCreated.id, approval),
       "capability_error",
       "simulated_provider",
     );
-    expect(defaultMock.repo.attempts.filter((a) => a.intentId === mockCreated.id)).toHaveLength(0);
+    expect(explicitOn.repo.attempts.filter((a) => a.intentId === mockCreated.id)).toHaveLength(0);
 
-    // No mock quote/approval path exists when mock execution is off.
+    // No mock quote/approval path exists when mock execution is explicitly off.
     const mockOffRequest = setup({ config: { PID_AGENT_PAYMENTS_MOCK_EXECUTION: "false" } });
     await expectPaymentError(pending(mockOffRequest.service), "capability_error", "simulated_provider");
     expect(mockOffRequest.repo.intents.size).toBe(0);

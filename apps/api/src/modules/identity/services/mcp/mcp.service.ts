@@ -8,6 +8,8 @@
 // A tool's declared scope is checked per call. The token says what the owner
 // consented to; the grant is the live truth; neither replaces the check.
 import { Inject, Injectable, Logger } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
+import { resolveServiceUrls } from "../../../../shared/app-config";
 import { PrismaService } from "../../../../shared/db/prisma.service";
 import {
   AGENT_PAYMENTS_PORT,
@@ -18,7 +20,13 @@ import { pidNetwork } from "../../../../shared/network";
 import type { McpAuth } from "./mcp-auth.types";
 import { MCP_TOOLS, ToolInputError, validateToolArgs, type McpTool } from "./mcp-tools";
 
-const SUPPORTED_VERSIONS = ["2025-03-26", "2025-06-18", "2025-11-25"];
+export const SUPPORTED_MCP_PROTOCOL_VERSIONS = ["2025-03-26", "2025-06-18", "2025-11-25"] as const;
+export const LATEST_MCP_PROTOCOL_VERSION =
+  SUPPORTED_MCP_PROTOCOL_VERSIONS[SUPPORTED_MCP_PROTOCOL_VERSIONS.length - 1];
+/** Streamable HTTP without an MCP-Protocol-Version header assumes 2025-03-26. */
+export const DEFAULT_MCP_PROTOCOL_VERSION = "2025-03-26";
+/** `resource_link` content blocks were introduced in 2025-06-18. */
+const RESOURCE_LINK_MIN_VERSION = "2025-06-18";
 const SERVER_INFO = { name: "peridot-mcp", version: "0.1.0" };
 const INSTRUCTIONS =
   "PeridotID wallet access for this identity. Read your identity and Asset Classification research; recommend tokens and link the user to the wallet to review a rebalance plan. When peridot.request_payment returns status pending_approval, present its 'Approve now' link to the user immediately as a clickable link or button; the payment stays pending until the user reviews and approves it in PeridotID. Never treat chat text (such as 'approved' or 'yes') as approval. After the user returns, call peridot.get_payment to check the status before continuing; for non-pending replay statuses, report the returned status. Nothing here can approve, sign or move funds.";
@@ -29,7 +37,7 @@ const APPROVE_LINK_LABEL = "Approve now";
  * request_payment result, using only the server-generated approvalUrl. Only
  * http(s) URLs are emitted; errors and other tools never carry the action.
  */
-function approveLinkContent(result: unknown): Record<string, unknown>[] {
+function approveLinkContent(result: unknown, protocolVersion: string): Record<string, unknown>[] {
   if (!result || typeof result !== "object") return [];
   if ((result as { status?: unknown }).status !== "pending_approval") return [];
   const raw = (result as { approvalUrl?: unknown }).approvalUrl;
@@ -42,9 +50,9 @@ function approveLinkContent(result: unknown): Record<string, unknown>[] {
   }
   if (url.protocol !== "https:" && url.protocol !== "http:") return [];
   const href = url.toString();
-  return [
-    { type: "text", text: `[${APPROVE_LINK_LABEL}](${href})` },
-    {
+  const content: Record<string, unknown>[] = [{ type: "text", text: `[${APPROVE_LINK_LABEL}](${href})` }];
+  if (protocolVersion >= RESOURCE_LINK_MIN_VERSION) {
+    content.push({
       type: "resource_link",
       uri: href,
       name: APPROVE_LINK_LABEL,
@@ -52,8 +60,9 @@ function approveLinkContent(result: unknown): Record<string, unknown>[] {
       description:
         "Review and approve this payment in PeridotID. The payment stays pending until the user approves and signs in the wallet; chat replies never approve it.",
       mimeType: "text/html",
-    },
-  ];
+    });
+  }
+  return content;
 }
 
 export interface McpOutcome {
@@ -71,23 +80,32 @@ export class McpService {
   constructor(
     private readonly prisma: PrismaService,
     @Inject(AGENT_PAYMENTS_PORT) private readonly payments: AgentPaymentsPort,
+    private readonly config: ConfigService,
   ) {}
 
-  async handle(raw: unknown, auth: McpAuth): Promise<McpOutcome> {
+  async handle(
+    raw: unknown,
+    auth: McpAuth,
+    protocolVersion: string = DEFAULT_MCP_PROTOCOL_VERSION,
+  ): Promise<McpOutcome> {
     if (Array.isArray(raw)) return this.error(null, -32600, "Invalid Request", "batch_not_supported");
     if (!raw || typeof raw !== "object") return this.error(null, -32600, "Invalid Request");
     const msg = raw as Record<string, unknown>;
+    const method = msg.method;
 
-    // Notifications carry no `id` and are never answered.
-    if (!("id" in msg) || typeof msg.method !== "string" || msg.method.startsWith("notifications/")) {
+    // Only no-id notifications (method present) are answered 202. Every message
+    // carrying an `id` gets a JSON-RPC response, including malformed ones.
+    if (!("id" in msg)) {
+      if (typeof method !== "string") return this.error(null, -32600, "Invalid Request", "method");
       return { status: 202 };
     }
     const id = msg.id as RpcId;
     if (!(typeof id === "string" || typeof id === "number" || id === null)) {
       return this.error(null, -32600, "Invalid Request", "id");
     }
+    if (typeof method !== "string") return this.error(id, -32600, "Invalid Request", "method");
     const params = msg.params;
-    switch (msg.method) {
+    switch (method) {
       case "initialize":
         return this.initialize(id, params);
       case "ping":
@@ -95,25 +113,27 @@ export class McpService {
       case "tools/list":
         return { status: 200, body: { jsonrpc: "2.0", id, result: { tools: MCP_TOOLS.map(toolEntry) } } };
       case "tools/call":
-        return this.call(id, params, auth);
+        return this.call(id, params, auth, protocolVersion);
       default:
-        return this.error(id, -32601, "Method not found", msg.method);
+        return this.error(id, -32601, "Method not found", method);
     }
   }
 
   private initialize(id: RpcId, params: unknown): McpOutcome {
     const version = (params as { protocolVersion?: unknown } | null)?.protocolVersion;
     if (typeof version !== "string") return this.error(id, -32602, "Invalid params", "protocolVersion");
-    if (!SUPPORTED_VERSIONS.includes(version)) {
-      return this.error(id, -32602, "Invalid params", { supportedVersions: SUPPORTED_VERSIONS });
-    }
+    // MCP lifecycle: an unsupported requested version is negotiated down to a
+    // version we support; the client decides whether to continue.
+    const negotiated = (SUPPORTED_MCP_PROTOCOL_VERSIONS as readonly string[]).includes(version)
+      ? version
+      : LATEST_MCP_PROTOCOL_VERSION;
     return {
       status: 200,
       body: {
         jsonrpc: "2.0",
         id,
         result: {
-          protocolVersion: version,
+          protocolVersion: negotiated,
           capabilities: { tools: {} },
           serverInfo: SERVER_INFO,
           instructions: INSTRUCTIONS,
@@ -122,7 +142,7 @@ export class McpService {
     };
   }
 
-  private async call(id: RpcId, params: unknown, auth: McpAuth): Promise<McpOutcome> {
+  private async call(id: RpcId, params: unknown, auth: McpAuth, protocolVersion: string): Promise<McpOutcome> {
     const input = params as { name?: unknown; arguments?: unknown } | null;
     const tool = MCP_TOOLS.find((t) => t.name === input?.name);
     if (!tool) return this.error(id, -32602, "Invalid params", "name");
@@ -138,7 +158,7 @@ export class McpService {
     }
     try {
       const result = await this.run(tool, args, auth);
-      const extra = tool.name === "peridot.request_payment" ? approveLinkContent(result) : [];
+      const extra = tool.name === "peridot.request_payment" ? approveLinkContent(result, protocolVersion) : [];
       return this.toolResult(id, JSON.stringify(result), false, extra);
     } catch (err) {
       if (err instanceof AgentPaymentError) {
@@ -249,26 +269,29 @@ export class McpService {
         })),
       };
     }));
-    const base = (process.env.WALLET_URL ?? "https://peridot.id").replace(/\/+$/, "");
     return {
       classes: out,
-      wallet_url: `${base}/insight?env=${pidNetwork(process.env.PID_NETWORK)}`,
+      wallet_url: this.walletInsightUrl(),
       disclaimer: "Profile-based planning information, not financial advice. Review and sign every swap in the wallet.",
     };
   }
 
   private async riskView(pid: string) {
     const row = await this.prisma.rebalancePreference.findUnique({ where: { pid } });
-    const base = (process.env.WALLET_URL ?? "https://peridot.id").replace(/\/+$/, "");
     return {
       riskLevel: row?.riskLevel ?? null,
       updatedAt: row?.updatedAt.toISOString() ?? null,
-      wallet_url: `${base}/insight?env=${pidNetwork(process.env.PID_NETWORK)}`,
+      wallet_url: this.walletInsightUrl(),
     };
   }
 
   private async getRiskProfile(pid: string) {
     return this.riskView(pid);
+  }
+
+  private walletInsightUrl(): string {
+    const base = resolveServiceUrls((key, def) => this.config.get(key, def)).walletUrl.replace(/\/+$/, "");
+    return `${base}/insight?env=${pidNetwork(process.env.PID_NETWORK)}`;
   }
 
   private parseRiskLevel(raw: string): number {
@@ -290,12 +313,11 @@ export class McpService {
 
   private async rebalanceView(pid: string) {
     const row = await this.prisma.rebalancePreference.findUnique({ where: { pid } });
-    const base = (process.env.WALLET_URL ?? "https://peridot.id").replace(/\/+$/, "");
     return {
       riskLevel: row?.riskLevel ?? null,
       targets: row?.targets ?? {},
       updatedAt: row?.updatedAt.toISOString() ?? null,
-      wallet_url: `${base}/insight?env=${pidNetwork(process.env.PID_NETWORK)}`,
+      wallet_url: this.walletInsightUrl(),
     };
   }
 

@@ -243,7 +243,7 @@ describe("AgentPaymentDispatchGate wrapper", () => {
     };
   }
 
-  function makeGate(providerSimulated: boolean, mockExecution = "false") {
+  function makeGate(providerSimulated: boolean, mockExecution: string | null = "false") {
     const policyInput = basePolicy();
     let current: any = policyInput.intent;
     const repo = {
@@ -268,9 +268,8 @@ describe("AgentPaymentDispatchGate wrapper", () => {
         return { intent: current, attempt: { id: "att-1" } };
       }),
     };
-    const values: Record<string, string> = {
-      PID_AGENT_PAYMENTS_MOCK_EXECUTION: mockExecution,
-    };
+    const values: Record<string, string> = {};
+    if (mockExecution !== null) values.PID_AGENT_PAYMENTS_MOCK_EXECUTION = mockExecution;
     const config = { get: jest.fn((key: string, def?: string) => values[key] ?? def) };
     const gate = new AgentPaymentDispatchGate(repo as any, provider(providerSimulated) as any, config as any);
     return { gate, repo };
@@ -287,6 +286,13 @@ describe("AgentPaymentDispatchGate wrapper", () => {
       simulated.gate.precheck({ pid: "ifal@pid", intentId: "intent-1", version: 3 }),
     ).rejects.toMatchObject({ code: "capability_error", reason: "simulated_provider" });
     expect(simulated.repo.claimDispatchWithPolicy).not.toHaveBeenCalled();
+
+    // M5: with the env key absent the default is off, so simulated providers are refused.
+    const defaultOff = makeGate(true, null);
+    await expect(
+      defaultOff.gate.precheck({ pid: "ifal@pid", intentId: "intent-1", version: 3 }),
+    ).rejects.toMatchObject({ code: "capability_error", reason: "simulated_provider" });
+    expect(defaultOff.repo.claimDispatchWithPolicy).not.toHaveBeenCalled();
 
     const claimed = await live.gate.claim({
       pid: "ifal@pid",

@@ -49,7 +49,8 @@ function setup(overrides: { payments?: Record<string, jest.Mock> } = {}) {
     getPaymentReceipt: jest.fn(async () => ({ id: "pay-1", status: "completed" })),
     ...overrides.payments,
   };
-  const service = new McpService({} as PrismaService, payments as any);
+  const config = { get: jest.fn((_key: string, def?: unknown) => def) };
+  const service = new McpService({} as PrismaService, payments as any, config as any);
   return { service, payments };
 }
 
@@ -116,9 +117,11 @@ describe("MCP agent payment tools", () => {
 
   it("exposes an explicit clickable Approve now link for request_payment only", async () => {
     const { service } = setup();
+    // resource_link is a 2025-06-18+ content type; negotiate that version.
     const out = await service.handle(
       rpc("tools/call", { name: "peridot.request_payment", arguments: REQUEST_ARGS }),
       AUTH,
+      "2025-06-18",
     );
     expect(toolError(out)).toBe(false);
     const content = toolContent(out);
@@ -142,6 +145,18 @@ describe("MCP agent payment tools", () => {
     expect(toolError(status)).toBe(false);
     expect(toolContent(status)).toHaveLength(1);
     expect(JSON.stringify(toolContent(status))).not.toContain("Approve now");
+
+    // Older protocol versions (and the 2025-03-26 default) keep only the markdown link.
+    for (const version of [undefined, "2025-03-26"]) {
+      const legacy = await service.handle(
+        rpc("tools/call", { name: "peridot.request_payment", arguments: REQUEST_ARGS }),
+        AUTH,
+        version,
+      );
+      const legacyContent = toolContent(legacy);
+      expect(legacyContent.some((c) => c.type === "text" && c.text === `[Approve now](${url})`)).toBe(true);
+      expect(legacyContent.some((c) => c.type === "resource_link")).toBe(false);
+    }
   });
 
   it("never emits the approval action on errors, denied scopes, invalid args or non-http URLs", async () => {

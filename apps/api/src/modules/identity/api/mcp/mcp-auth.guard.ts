@@ -58,7 +58,9 @@ export class McpAuthGuard implements CanActivate {
 
   private async authenticate(req: McpRequest, res: Response): Promise<McpAuth> {
     const header = req.headers.authorization ?? "";
-    const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+    // RFC 6750: auth schemes are case-insensitive.
+    const match = /^bearer\s+(.+)$/i.exec(header.trim());
+    const token = match ? match[1].trim() : "";
     if (!token) return this.reject(res, "invalid_token", "A bearer access token is required");
 
     const resource = this.oauth.resourceUrl();

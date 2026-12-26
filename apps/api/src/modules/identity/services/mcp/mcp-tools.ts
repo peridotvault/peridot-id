@@ -2,8 +2,7 @@
 //
 // Declared as data, not as code paths: the name, the scope it needs and the
 // argument schema live in one place, so a tool cannot be added without stating
-// what it costs the user. Only tools that exist are listed — the payment tools
-// arrive with the payment stage, not before.
+// what it costs the user.
 import type { McpScope } from "../oauth/mcp-clients";
 
 interface StringProp {

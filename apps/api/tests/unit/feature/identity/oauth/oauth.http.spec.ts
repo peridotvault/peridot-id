@@ -3,14 +3,19 @@
 import { NestExpressApplication } from "@nestjs/platform-express";
 import { ConfigService } from "@nestjs/config";
 import { JwtService } from "@nestjs/jwt";
+import { PassportModule } from "@nestjs/passport";
 import { Test } from "@nestjs/testing";
 import { ThrottlerModule } from "@nestjs/throttler";
+import { sign } from "jsonwebtoken";
 import { createHash } from "node:crypto";
 import request from "supertest";
 import { installBodyParsers } from "../../../../../src/main";
 import { OAuthController, OAuthGrantsController } from "../../../../../src/modules/identity/api/oauth/oauth.controller";
 import { OAuthService } from "../../../../../src/modules/identity/services/oauth/oauth.service";
 import { pkceS256Challenge } from "../../../../../src/modules/identity/services/auth/sso.service";
+import { JwtStrategy } from "../../../../../src/modules/identity/services/auth/jwt.strategy";
+import { JWT_AUD_SESSION, JWT_ISSUER } from "../../../../../src/shared/app-config";
+import { MCP_SCOPES } from "../../../../../src/shared/mcp-clients";
 import { PrismaService } from "../../../../../src/shared/db/prisma.service";
 import { SecurityEventService } from "../../../../../src/shared/security/security-event.service";
 
@@ -20,6 +25,16 @@ const RESOURCE = "https://api.peridot.id/mcp";
 const VERIFIER = "a".repeat(43) + "b".repeat(10);
 const CHALLENGE = pkceS256Challenge(VERIFIER);
 const CODE = "one-time-code";
+const REQUEST_ID = "44444444-4444-4444-8444-444444444444";
+const ACCESS_SECRET = "access-secret";
+
+function sessionToken(pid = "ifal@pid"): string {
+  return sign(
+    { sub: pid, type: "access", iss: JWT_ISSUER, aud: JWT_AUD_SESSION },
+    ACCESS_SECRET,
+    { expiresIn: "1h" },
+  );
+}
 
 function hash(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
@@ -31,6 +46,7 @@ function fakePrisma() {
   const codes = new Map<string, any>();
   const grants = new Map<string, any>();
   const refresh = new Map<string, any>();
+  const requests = new Map<string, any>();
   const db: any = {
     identity: {
       findUnique: async () => ({ status: "active" }),
@@ -89,6 +105,38 @@ function fakePrisma() {
         return { count: 1 };
       },
     },
+    mcpOAuthRequest: {
+      create: async ({ data }: any) => {
+        const row = { id: REQUEST_ID, status: "pending", consumedAt: null, viewedPid: null, ...data };
+        requests.set(row.id, row);
+        return { ...row };
+      },
+      findUnique: async ({ where }: any) => {
+        const row = requests.get(where.id);
+        return row ? { ...row } : null;
+      },
+      updateMany: async ({ where, data }: any) => {
+        const row = requests.get(where.id);
+        if (!row) return { count: 0 };
+        if (where.status && row.status !== where.status) return { count: 0 };
+        if (where.consumedAt === null && row.consumedAt !== null && row.consumedAt !== undefined) return { count: 0 };
+        if (where.expiresAt?.gt && !(row.expiresAt > where.expiresAt.gt)) return { count: 0 };
+        if (where.viewedPid && row.viewedPid !== where.viewedPid) return { count: 0 };
+        if (
+          Array.isArray(where.OR) &&
+          !where.OR.some((o: any) => (o.viewedPid === null ? !row.viewedPid : row.viewedPid === o.viewedPid))
+        ) {
+          return { count: 0 };
+        }
+        Object.assign(row, data);
+        return { count: 1 };
+      },
+    },
+    chainAccount: {
+      findMany: async () => [
+        { id: "acc-1", address: "0xabc", status: "active", chain: { namespace: "eip155", reference: "56" } },
+      ],
+    },
     $executeRaw: async () => 1,
     $transaction: async (fn: (tx: any) => any) => fn(db),
   };
@@ -108,7 +156,24 @@ function fakePrisma() {
       ...overrides,
     });
   };
-  return { db, codes, grants, refresh, seedCode };
+  const seedRequest = (overrides: Record<string, unknown> = {}) => {
+    requests.set(REQUEST_ID, {
+      id: REQUEST_ID,
+      clientId: "claude",
+      redirectUri: REDIRECT,
+      resource: RESOURCE,
+      scopes: ["wallet:read"],
+      state: "st-1",
+      codeChallenge: CHALLENGE,
+      status: "pending",
+      viewedPid: null,
+      viewedAt: null,
+      expiresAt: new Date(Date.now() + 60_000),
+      consumedAt: null,
+      ...overrides,
+    });
+  };
+  return { db, codes, grants, refresh, requests, seedCode, seedRequest };
 }
 
 async function createApp(network: "mainnet" | "testnet" = "mainnet") {
@@ -122,15 +187,19 @@ async function createApp(network: "mainnet" | "testnet" = "mainnet") {
       return def;
     },
     getOrThrow: (key: string) => {
-      if (key === "JWT_ACCESS_SECRET") return "access-secret";
+      if (key === "JWT_ACCESS_SECRET") return ACCESS_SECRET;
       throw new Error(`missing ${key}`);
     },
   };
   const jwt = { signAsync: jest.fn(async () => "signed.access.jwt") };
   const moduleRef = await Test.createTestingModule({
-    imports: [ThrottlerModule.forRoot([{ ttl: 60000, limit: 1000 }])],
+    imports: [
+      ThrottlerModule.forRoot([{ ttl: 60000, limit: 1000 }]),
+      PassportModule.register({ session: false }),
+    ],
     controllers: [OAuthController, OAuthGrantsController],
     providers: [
+      JwtStrategy,
       OAuthService,
       { provide: PrismaService, useValue: fake.db },
       { provide: ConfigService, useValue: config },
@@ -331,6 +400,145 @@ describe("POST /oauth/token HTTP middleware (L2)", () => {
         });
       expect(narrowed.status).toBe(200);
       expect(narrowed.body.scope).toBe("wallet:read");
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe("OAuth discovery, authorize and consent HTTP surface", () => {
+  it("serves the authorization-server and protected-resource metadata payloads", async () => {
+    const { app } = await createApp();
+    try {
+      const authServer = await request(app.getHttpServer()).get("/.well-known/oauth-authorization-server");
+      expect(authServer.status).toBe(200);
+      expect(authServer.body).toEqual({
+        issuer: "https://api.peridot.id",
+        authorization_endpoint: "https://api.peridot.id/oauth/authorize",
+        token_endpoint: "https://api.peridot.id/oauth/token",
+        response_types_supported: ["code"],
+        grant_types_supported: ["authorization_code", "refresh_token"],
+        code_challenge_methods_supported: ["S256"],
+        token_endpoint_auth_methods_supported: ["none"],
+        authorization_response_iss_parameter_supported: true,
+        scopes_supported: MCP_SCOPES,
+        resource: RESOURCE,
+      });
+
+      const protectedResource = await request(app.getHttpServer()).get(
+        "/.well-known/oauth-protected-resource",
+      );
+      expect(protectedResource.status).toBe(200);
+      expect(protectedResource.body).toEqual({
+        resource: RESOURCE,
+        authorization_servers: ["https://api.peridot.id"],
+        scopes_supported: MCP_SCOPES,
+        bearer_methods_supported: ["header"],
+      });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("GET /oauth/authorize redirects to wallet consent and sends protocol errors back with iss/state", async () => {
+    const { app } = await createApp();
+    try {
+      const ok = await request(app.getHttpServer()).get("/oauth/authorize").query({
+        response_type: "code",
+        client_id: "claude",
+        redirect_uri: REDIRECT,
+        code_challenge: CHALLENGE,
+        code_challenge_method: "S256",
+        scope: "wallet:read",
+        state: "st-1",
+      });
+      expect(ok.status).toBe(302);
+      const consent = new URL(ok.headers.location);
+      expect(consent.origin + consent.pathname).toBe("https://peridot.id/consent");
+      expect(consent.searchParams.get("request")).toBe(REQUEST_ID);
+      expect(consent.searchParams.get("env")).toBe("mainnet");
+
+      // Missing PKCE challenge is a protocol error returned to the client redirect.
+      const protocolError = await request(app.getHttpServer()).get("/oauth/authorize").query({
+        response_type: "code",
+        client_id: "claude",
+        redirect_uri: REDIRECT,
+        state: "st-1",
+      });
+      expect(protocolError.status).toBe(302);
+      const back = new URL(protocolError.headers.location);
+      expect(back.origin + back.pathname).toBe(REDIRECT);
+      expect(back.searchParams.get("error")).toBe("invalid_request");
+      expect(back.searchParams.get("state")).toBe("st-1");
+      expect(back.searchParams.get("iss")).toBe("https://api.peridot.id");
+      expect(back.searchParams.get("code")).toBeNull();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("GET /oauth/authorize never redirects an unregistered client or redirect_uri", async () => {
+    const { app } = await createApp();
+    try {
+      const badRedirect = await request(app.getHttpServer()).get("/oauth/authorize").query({
+        response_type: "code",
+        client_id: "claude",
+        redirect_uri: "https://evil.example/cb",
+        code_challenge: CHALLENGE,
+        state: "st-1",
+      });
+      expect(badRedirect.status).toBe(400);
+      expect(badRedirect.headers.location).toBeUndefined();
+      expect(badRedirect.body.error).toBe("invalid_request");
+
+      const unknownClient = await request(app.getHttpServer()).get("/oauth/authorize").query({
+        response_type: "code",
+        client_id: "unknown",
+        redirect_uri: REDIRECT,
+        code_challenge: CHALLENGE,
+        state: "st-1",
+      });
+      expect(unknownClient.status).toBe(401);
+      expect(unknownClient.headers.location).toBeUndefined();
+      expect(unknownClient.body.error).toBe("invalid_client");
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("GET /oauth/consent/:id requires a session and only the PID that viewed it", async () => {
+    const { app, fake } = await createApp();
+    try {
+      fake.seedRequest();
+
+      const unauthenticated = await request(app.getHttpServer()).get(`/oauth/consent/${REQUEST_ID}`);
+      expect(unauthenticated.status).toBe(401);
+
+      const viewed = await request(app.getHttpServer())
+        .get(`/oauth/consent/${REQUEST_ID}`)
+        .set("Authorization", `Bearer ${sessionToken("ifal@pid")}`);
+      expect(viewed.status).toBe(200);
+      expect(viewed.body.pid).toBe("ifal@pid");
+      expect(viewed.body.accounts).toEqual([
+        { id: "acc-1", namespace: "eip155", chainRef: "56", chainId: 56, address: "0xabc", status: "active" },
+      ]);
+      // First view binds the request to that PID.
+      expect(fake.requests.get(REQUEST_ID).viewedPid).toBe("ifal@pid");
+
+      const otherPid = await request(app.getHttpServer())
+        .get(`/oauth/consent/${REQUEST_ID}`)
+        .set("Authorization", `Bearer ${sessionToken("other@pid")}`);
+      expect(otherPid.status).toBe(403);
+
+      const missing = await request(app.getHttpServer())
+        .get("/oauth/consent/55555555-5555-4555-8555-555555555555")
+        .set("Authorization", `Bearer ${sessionToken("ifal@pid")}`);
+      expect(missing.status).toBe(404);
+
+      const invalid = await request(app.getHttpServer())
+        .get("/oauth/consent/not-a-uuid")
+        .set("Authorization", `Bearer ${sessionToken("ifal@pid")}`);
+      expect(invalid.status).toBe(400);
     } finally {
       await app.close();
     }

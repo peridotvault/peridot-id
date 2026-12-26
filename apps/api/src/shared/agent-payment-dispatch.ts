@@ -10,7 +10,7 @@ import type { AgentPaymentFundingPlan } from "@peridotvault/pid-types";
 
 export class AgentPaymentGateError extends Error {
   constructor(
-    readonly code: "feature_disabled" | "capability_error" | "conflict" | "not_found",
+    readonly code: "capability_error" | "conflict" | "not_found",
     readonly reason: string,
     message: string,
   ) {

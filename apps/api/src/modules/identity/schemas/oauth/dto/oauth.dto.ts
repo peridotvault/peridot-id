@@ -8,10 +8,10 @@ export class OAuthConsentDto {
   @IsIn(["approve", "deny"])
   decision!: "approve" | "deny";
 
-  /** EVM ChainAccount ids the client may use as a payment source (approve only). */
+  /** ChainAccount ids (EVM or Solana) the client may use as a payment source (approve only). */
   @IsOptional()
   @IsArray()
   @ArrayMaxSize(20)
-  @IsUUID("4", { each: true })
+  @IsUUID("all", { each: true })
   accountIds?: string[];
 }
