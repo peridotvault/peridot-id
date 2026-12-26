@@ -1488,7 +1488,7 @@ export function Insight({
                   return (
                     <div key={group.bucket} className="flex flex-col gap-2">
                       <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className={`truncate font-medium ${status.tone}`}>{group.bucket}</span>
+                        <span className="truncate font-medium text-foreground">{group.bucket}</span>
                         <span className="flex shrink-0 items-center gap-2 font-sans tabular-nums">
                           <span className={status.tone}>{pct(group.actual)}</span>
                           <span className="text-muted-foreground">{pct(group.goal)}</span>
