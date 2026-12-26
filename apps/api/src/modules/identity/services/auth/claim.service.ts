@@ -73,7 +73,7 @@ export class ClaimService {
    * boundary where an unverified address must never become a claim ticket.
    * Throws 400 when the profile carries no verified email.
    */
-  async mint(profile: GoogleProfile, opts?: { redirectTo?: string; clientId?: string; loginProviderCode?: string }): Promise<string> {
+  async mint(profile: GoogleProfile, opts?: { redirectTo?: string; clientId?: string; loginProviderCode?: string; walletName?: string }): Promise<string> {
     const firstEmail = profile.emails?.[0];
     const email = firstEmail?.value ?? null;
     if (!email || firstEmail?.verified !== true) {
@@ -90,7 +90,7 @@ export class ClaimService {
   async mintCredential(
     credential: { provider: string; providerUserId: string; email: string | null },
     profile?: { displayName?: string | null; avatarUrl?: string | null },
-    opts?: { redirectTo?: string; clientId?: string; loginProviderCode?: string },
+    opts?: { redirectTo?: string; clientId?: string; loginProviderCode?: string; walletName?: string },
   ): Promise<string> {
     const id = `ct_${randomBytes(24).toString("base64url")}`;
     await this.prisma.claimTicket.create({
@@ -104,6 +104,7 @@ export class ClaimService {
         redirectTo: opts?.redirectTo ?? null,
         clientId: opts?.clientId ?? null,
         loginProviderCode: opts?.loginProviderCode ?? null,
+        walletName: opts?.walletName ?? null,
         expiresAt: new Date(Date.now() + CLAIM_TTL_MS),
       },
     });
@@ -203,6 +204,8 @@ export class ClaimService {
           providerUserId: ticket.providerUserId,
           email: ticket.email,
           pid,
+          providerCode: ticket.loginProviderCode ?? null,
+          walletName: ticket.walletName ?? null,
           lastLoginAt: new Date(),
         },
       });

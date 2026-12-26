@@ -173,3 +173,48 @@ test("a failed connect with no granted account rethrows the wallet's own reason"
   }).find((w) => w.label === "MetaMask");
   await assert.rejects(() => wallet.connect(), /already pending for origin/);
 });
+
+test("any EIP-6963 wallet is offered with its own name, code and icon", async () => {
+  const announced = evm({ address: "0xrabby" });
+  const icon = "data:image/svg+xml;base64,AA==";
+  globalThis.window = fakeWindow([
+    { info: { uuid: "rabby-uuid", name: "Rabby Wallet", rdns: "io.rabby", icon }, provider: announced },
+  ]);
+  try {
+    const wallets = await discoverWallets({});
+    assert.deepEqual(wallets.map((w) => ({ kind: w.kind, label: w.label, icon: w.icon })), [
+      { kind: "io_rabby", label: "Rabby Wallet", icon },
+    ]);
+    assert.equal(await wallets[0].connect(), "0xrabby");
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test("a Solana Wallet Standard wallet is discovered with its own name and signs", async () => {
+  const account = { address: "So11111111111111111111111111111111111111112", chains: ["solana:mainnet"] };
+  const wallet = {
+    name: "Solflare",
+    icon: "data:image/svg+xml;base64,AA==",
+    features: {
+      "standard:connect": { connect: async () => ({ accounts: [account] }) },
+      "solana:signMessage": {
+        signMessage: async ({ message }) => [{ signedMessage: message, signature: new Uint8Array([1, 2, 3]) }],
+      },
+    },
+  };
+  const win = fakeWindow([]);
+  win.addEventListener("wallet-standard:app-ready", (event) => event.detail.register(wallet));
+  globalThis.window = win;
+  try {
+    const wallets = await discoverWallets({});
+    const found = wallets.find((w) => w.label === "Solflare");
+    assert.ok(found, "Solflare should be discovered");
+    assert.equal(found.kind, "solflare");
+    assert.equal(found.namespace, "solana");
+    assert.equal(await found.connect(), account.address);
+    assert.equal(await found.signMessage(account.address, "hi"), "AQID");
+  } finally {
+    delete globalThis.window;
+  }
+});

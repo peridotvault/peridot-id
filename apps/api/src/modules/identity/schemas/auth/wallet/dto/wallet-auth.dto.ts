@@ -6,9 +6,21 @@ import type { WalletNamespace } from "../wallet-namespace";
  * `action` defaults to `login`; `link` additionally requires a session.
  */
 export class WalletChallengeDto {
+  /**
+   * Wallet provider code. Any code matching the catalogue format is accepted:
+   * catalogue rows are validated as before, unknown wallets authenticate on
+   * the chain proof alone (the code is attribution, never authority).
+   */
   @IsOptional()
-  @IsIn(["phantom", "metamask"])
-  providerCode?: "phantom" | "metamask";
+  @Matches(/^[a-z][a-z0-9_]{1,31}$/, { message: "Invalid provider code" })
+  providerCode?: string;
+
+  /** Wallet-reported display name for the linked-wallet list. */
+  @IsOptional()
+  @IsString()
+  @Length(1, 80)
+  @Matches(/^[^\u0000-\u001F\u007F]+$/, { message: "Invalid provider name" })
+  providerName?: string;
 
   @IsIn(["solana", "evm"])
   namespace!: WalletNamespace;

@@ -8,8 +8,15 @@ import { apiBaseUrl } from "../app/config.ts";
 /** Wallet brand → label ("phantom" | "metamask"). */
 const WALLET_LABELS: Record<string, string> = { phantom: "Phantom", metamask: "MetaMask" };
 
-/** Brand label for a linked wallet (fallback: its chain namespace). */
-export function walletBrandLabel(code: string | null | undefined, namespace: "solana" | "evm"): string {
+/** Brand label for a linked wallet: the wallet's reported name wins, then the
+ *  bundled catalogue, then its chain namespace. */
+export function walletBrandLabel(
+  code: string | null | undefined,
+  namespace: "solana" | "evm",
+  name?: string | null,
+): string {
+  const reported = name?.trim();
+  if (reported) return reported;
   return WALLET_LABELS[code ?? ""] ?? (namespace === "solana" ? "Solana wallet" : "EVM wallet");
 }
 

@@ -228,7 +228,9 @@ export class PeridotAuth {
    * ownership only: no funds move and no spending is approved.
    */
   async walletChallenge(input: {
-    providerCode?: "phantom" | "metamask";
+    providerCode?: string;
+    /** Wallet-reported display name (shown in the linked-wallet list). */
+    providerName?: string;
     namespace: WalletNamespace;
     reference: string;
     address: string;
@@ -243,6 +245,7 @@ export class PeridotAuth {
       // Server-side record of which wallet answered — the only way to tell
       // MetaMask from Brave Wallet/Phantom after the fact (crash forensics).
       ...(input.providerCode ? { providerCode: input.providerCode } : {}),
+      ...(input.providerName ? { providerName: input.providerName } : {}),
       namespace: input.namespace,
       reference: input.reference,
       address: input.address,
@@ -290,7 +293,8 @@ export class PeridotAuth {
 
   /** Start linking an external wallet to the CURRENT session's PID. */
   async walletLinkChallenge(input: {
-    providerCode?: "phantom" | "metamask";
+    providerCode?: string;
+    providerName?: string;
     namespace: WalletNamespace;
     reference: string;
     address: string;

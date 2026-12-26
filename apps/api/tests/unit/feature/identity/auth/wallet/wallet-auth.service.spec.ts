@@ -84,6 +84,27 @@ describe("challenge", () => {
     ).rejects.toBeInstanceOf(BadRequestException);
   });
 
+  it("accepts a wallet outside the catalogue and keeps only its reported name", async () => {
+    const { prisma, service } = setup();
+    prisma.loginProvider.findUnique.mockResolvedValue(null);
+    await service.challenge(
+      {
+        providerCode: "io_rabby",
+        providerName: "  Rabby   Wallet ",
+        namespace: "evm",
+        reference: "1",
+        address: "0x0000000000000000000000000000000000000001",
+      },
+      {},
+    );
+    expect(prisma.loginProvider.findUnique).toHaveBeenCalledWith({ where: { code: "io_rabby" } });
+    expect(prisma.walletAuthChallenge.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ providerCode: null, walletName: "Rabby Wallet" }),
+      }),
+    );
+  });
+
   it("binds the message to address, chain, action and origin", async () => {
     const { prisma, service } = setup();
     const view = await service.challenge(

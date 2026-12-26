@@ -67,6 +67,7 @@ export class WalletAuthController {
     return this.wallet.challenge(
       {
         providerCode: dto.providerCode,
+        providerName: dto.providerName,
         namespace: dto.namespace,
         reference: dto.reference,
         address: dto.address,
@@ -116,6 +117,7 @@ export class WalletAuthController {
   ): Promise<WalletChallengeView> {
     return this.wallet.challenge(
       { providerCode: dto.providerCode,
+        providerName: dto.providerName,
         namespace: dto.namespace, reference: dto.reference, address: dto.address, action: "link" },
       { pid: user.pid, origin: extractRequestOrigin(req) },
     );

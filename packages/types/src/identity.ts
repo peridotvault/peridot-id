@@ -52,8 +52,10 @@ export interface ProfileUpdate {
 export interface IdentityCredential {
   id: string;
   provider: string;
-  /** Wallet brand ("phantom" | "metamask") for wallet credentials; null for web2. */
+  /** Wallet provider code; null for web2 or wallets unknown to the catalogue. */
   providerCode?: string | null;
+  /** Wallet-reported display name; null for web2 or legacy rows. */
+  providerName?: string | null;
   /** Provider-side subject: email for Google/email, address for an external wallet. */
   providerUserId?: string;
   email: string | null;

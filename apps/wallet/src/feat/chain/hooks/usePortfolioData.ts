@@ -42,9 +42,13 @@ const PERIDOT_PROVIDER: ProviderTag = {
   providerImage: walletBrandIcon("passkey"),
 };
 
-function walletProvider(providerCode: string | null | undefined, namespace: "solana" | "evm"): ProviderTag {
+function walletProvider(
+  providerCode: string | null | undefined,
+  namespace: "solana" | "evm",
+  providerName?: string | null,
+): ProviderTag {
   return {
-    provider: walletBrandLabel(providerCode, namespace),
+    provider: walletBrandLabel(providerCode, namespace, providerName),
     providerImage: walletBrandIcon(providerCode),
   };
 }
@@ -118,7 +122,7 @@ function seedHoldings(): AssetHolding[] {
       if (source.kind === "wallet" && (source.namespace !== "solana" || source.address !== w.address)) continue;
       const cached = peekCached<{ balance: number; tokens: TokenBalance[]; tokensIncomplete?: boolean }>(`wallet.assets:${w.address}`);
       if (!cached || typeof cached.balance !== "number" || !Array.isArray(cached.tokens)) continue;
-      const tag = walletProvider(w.providerCode, "solana");
+      const tag = walletProvider(w.providerCode, "solana", w.providerName);
       const sol = solHolding(cached.balance, tag, SOL_IMAGE);
       if (sol) holdings.push(sol);
       holdings.push(...cached.tokens.map((t) => solTokenHolding(t, tag, SOL_IMAGE)));
@@ -289,7 +293,7 @@ export function usePortfolioData(peridot: PeridotClient, active = true, enabled 
         );
         if (src.kind === "wallet") {
           const wallet = wallets.find((w) => w.namespace === src.namespace && w.address === src.address);
-          const tag = walletProvider(wallet?.providerCode, src.namespace);
+          const tag = walletProvider(wallet?.providerCode, src.namespace, wallet?.providerName);
           if (src.namespace === "solana" && solanaSelected) {
             const a = await readWalletAssets(peridot, src.address);
             return { wallets, solExtras: [{ tag, a }], evmExtras: [] };
@@ -306,13 +310,13 @@ export function usePortfolioData(peridot: PeridotClient, active = true, enabled 
               ? Promise.all(
                   wallets
                     .filter((w) => w.namespace === "solana")
-                    .map(async (w) => ({ tag: walletProvider(w.providerCode, "solana"), a: await readWalletAssets(peridot, w.address) })),
+                    .map(async (w) => ({ tag: walletProvider(w.providerCode, "solana", w.providerName), a: await readWalletAssets(peridot, w.address) })),
                 )
               : Promise.resolve([] as Array<{ tag: ProviderTag; a: LinkedSolAssets | null }>),
             Promise.all(
               wallets
                 .filter((w) => w.namespace === "evm")
-                .map(async (w) => ({ tag: walletProvider(w.providerCode, "evm"), a: await readEvmWalletAssets(w.address, evmChains).catch(() => null) })),
+                .map(async (w) => ({ tag: walletProvider(w.providerCode, "evm", w.providerName), a: await readEvmWalletAssets(w.address, evmChains).catch(() => null) })),
             ),
           ]);
           return { wallets, solExtras, evmExtras };

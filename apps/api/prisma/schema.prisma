@@ -120,11 +120,13 @@ model IdentityCredential {
   provider         String
   credentialDomain CredentialDomain @relation(fields: [provider], references: [code], onDelete: Restrict)
   providerUserId   String
-  // Wallet brand behind a wallet credential ("phantom" | "metamask"): the
-  // `provider` above is only the chain domain (solana/evm). Null on web2
-  // credentials and on wallets linked before the column existed.
+  // Catalogue provider behind a wallet credential: the `provider` above is
+  // only the chain domain (solana/evm). Null on web2 credentials, on wallets
+  // linked before the column existed, and on wallets not in the catalogue.
   providerCode     String?
   loginProvider    LoginProvider?   @relation(fields: [providerCode], references: [code], onDelete: Restrict)
+  // Wallet-reported display name for providers outside the catalogue.
+  walletName       String?
   // Globally unique per non-null email (one email = one PID). Case-insensitive
   // enforcement lives in a raw-SQL functional index (see migration
   // 20261023_identity_credential_email_lower_uniq): UNIQUE lower(email) WHERE
@@ -207,6 +209,8 @@ model CredentialChallenge {
 model WalletAuthChallenge {
   providerCode  String?
   loginProvider LoginProvider? @relation(fields: [providerCode], references: [code], onDelete: Restrict)
+  // Wallet-reported provider display name (attribution only).
+  walletName    String?
   id            String         @id @default(uuid())
   namespace     String // "solana" | "evm"
   reference     String // chain reference: "mainnet-beta" | "1"
@@ -411,6 +415,8 @@ model RelayerBroadcast {
 model ClaimTicket {
   loginProviderCode String?
   loginProvider     LoginProvider? @relation(fields: [loginProviderCode], references: [code], onDelete: Restrict)
+  // Wallet-reported provider display name (attribution only).
+  walletName        String?
   id                String         @id @default(uuid())
   provider          String
   providerUserId    String

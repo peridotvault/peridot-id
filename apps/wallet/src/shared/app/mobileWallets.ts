@@ -2,7 +2,17 @@ import type { WalletConnector } from "@peridotvault/pid-sdk-js";
 import { utf8ToHex } from "@peridotvault/pid-sdk-js";
 import { createEVMClient } from "@metamask/connect-evm";
 
-export type MobileWalletKind = "phantom" | "metamask";
+export type MobileWalletKind = "phantom" | "metamask" | "walletconnect";
+
+/** Public WalletConnect (Reown) project id; null when the build has none. */
+export function walletConnectProjectId(): string | null {
+  const value = import.meta.env.VITE_WALLETCONNECT_PROJECT_ID;
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+export function hasWalletConnect(): boolean {
+  return walletConnectProjectId() !== null;
+}
 
 /** Phone / tablet browser (Safari, Chrome, installed PWA) — no injected extension there. */
 export function isMobileBrowser(): boolean {

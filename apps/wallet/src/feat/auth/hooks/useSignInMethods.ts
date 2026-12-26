@@ -128,8 +128,15 @@ export function useSignInMethods(
     }
   };
 
-  const walletChallengeArgs = (providerCode: WalletConnector["kind"], namespace: WalletConnector["namespace"], reference: string, address: string) => ({
+  const walletChallengeArgs = (
+    providerCode: WalletConnector["kind"],
+    namespace: WalletConnector["namespace"],
+    reference: string,
+    address: string,
+    providerName?: string,
+  ) => ({
     providerCode,
+    ...(providerName ? { providerName } : {}),
     namespace,
     reference,
     address,
@@ -174,7 +181,7 @@ export function useSignInMethods(
     try {
       const address = await wallet.connect();
       const challenge = await peridot.auth.walletChallenge(
-        walletChallengeArgs(wallet.kind, wallet.namespace, wallet.reference, address),
+        walletChallengeArgs(wallet.kind, wallet.namespace, wallet.reference, address, wallet.label),
       );
       const signature = await wallet.signMessage(address, challenge.message);
       const res = await peridot.auth.walletVerify(challenge.challengeId, signature);
@@ -186,6 +193,7 @@ export function useSignInMethods(
       setError(e instanceof Error ? e.message : "Wallet sign-in failed");
       play("failed");
     } finally {
+      void wallet.disconnect?.().catch(() => undefined);
       setBusy(false);
     }
   };
@@ -210,7 +218,10 @@ export function useSignInMethods(
       return;
     }
     try {
-      const wallet = await metamaskMobileConnector();
+      const wallet =
+        kind === "walletconnect"
+          ? await (await import("../../../shared/app/walletConnect")).walletConnectConnector()
+          : await metamaskMobileConnector();
       await signInWithWallet(wallet);
     } catch (e) {
       setBusy(false);
@@ -231,7 +242,7 @@ export function useSignInMethods(
     try {
       if (ret.kind === "connect") {
         const challenge = await peridot.auth.walletChallenge(
-          walletChallengeArgs("phantom", "solana", "mainnet-beta", ret.address),
+          walletChallengeArgs("phantom", "solana", "mainnet-beta", ret.address, "Phantom"),
         );
         await continuePhantomSign(peridot, challenge.message, challenge.challengeId);
         return;

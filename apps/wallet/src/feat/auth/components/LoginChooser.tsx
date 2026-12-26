@@ -10,17 +10,18 @@ import { loginMethodAllowed, type AccountView } from "@peridotvault/pid-types";
 import { detectWallets, discoverWallets, type WalletConnector } from "@peridotvault/pid-sdk-js";
 import { useEffect, useMemo, useState } from "react";
 import type { CatalogProvider } from "../../../shared/hooks/useProviderCatalog";
-import { isMobileBrowser, type MobileWalletKind } from "../../../shared/app/mobileWallets";
+import { hasWalletConnect, isMobileBrowser, type MobileWalletKind } from "../../../shared/app/mobileWallets";
 import { pickQuickAccounts } from "../../../shared/data/quickAccounts";
 import { lastAccount } from "../../../shared/data/lastAccount";
 
-/** Catalogue icon with fallback; never renders catalogue SVG/HTML. */
-function CatalogIcon({ provider, fallback }: { provider: CatalogProvider; fallback: React.ReactNode }) {
+/** Catalogue or wallet-announced icon with fallback; never renders catalogue SVG/HTML. */
+function CatalogIcon({ provider, src, fallback }: { provider?: CatalogProvider | null; src?: string; fallback: React.ReactNode }) {
   const [failed, setFailed] = useState(false);
-  if (!provider.imageUrl || failed) return <>{fallback}</>;
+  const image = provider?.imageUrl ?? src;
+  if (!image || failed) return <>{fallback}</>;
   return (
     <img
-      src={provider.imageUrl}
+      src={image}
       alt=""
       width={16}
       height={16}
@@ -137,13 +138,25 @@ export function LoginChooser({
   // One row per wallet kind: Phantom injects both a Solana and an EVM provider,
   // and both carry kind "phantom" (the catalogue name would print it twice).
   const visibleWallets = wallets
-    .filter((w) => allows(w.kind))
+    .filter((w) => {
+      if (allowedMethods && !allowedMethods.includes(w.kind)) return false;
+      const provider = byCode.get(w.kind);
+      if (provider) return Boolean(provider.isAvailable && provider.isSupported);
+      // A wallet the catalogue does not know yet is offered on first-party
+      // sign-in only (no app switches to enforce), labelled from its own
+      // announced metadata.
+      return !catalog || !allowedMethods;
+    })
     .filter((w, i, all) => all.findIndex((x) => x.kind === w.kind) === i);
-  // Mobile Safari and installed PWAs have no injected provider: offer the
-  // wallet apps through Phantom deep links / MetaMask Connect instead.
+  // Mobile Safari and installed PWAs have no injected provider: a configured
+  // WalletConnect project accepts every compatible wallet; without one the
+  // two legacy universal links stay available.
+  const walletConnectAllowed = !allowedMethods || allowedMethods.includes("walletconnect");
   const mobileWallets: MobileWalletKind[] =
     isMobileBrowser() && visibleWallets.length === 0
-      ? (["phantom", "metamask"] as const).filter((kind) => allows(kind))
+      ? hasWalletConnect() && walletConnectAllowed
+        ? ["walletconnect"]
+        : (["phantom", "metamask"] as const).filter((kind) => allows(kind))
       : [];
   const hasWalletOption = visibleWallets.length > 0 || mobileWallets.length > 0;
   // Shape check only (no API round-trip): the arrow stays disabled until the
@@ -176,17 +189,26 @@ export function LoginChooser({
               }}
               disabled={busy}
               align="left"
-              icon={provider ? <CatalogIcon provider={provider} fallback={<Wallet size={16} />} /> : <Wallet size={16} />}
+              icon={
+                <CatalogIcon provider={provider} src={wallet.icon} fallback={<Wallet size={16} />} />
+              }
               className="bg-elevated hover:bg-hover"
             />
           );
         })}
         {mobileWallets.map((kind) => {
           const provider = byCode.get(kind);
+          const title =
+            provider?.name ??
+            (kind === "walletconnect"
+              ? "Continue with any wallet"
+              : kind === "phantom"
+                ? "Phantom"
+                : "MetaMask");
           return (
             <UIButton
               key={kind}
-              title={provider?.name ?? (kind === "phantom" ? "Phantom" : "MetaMask")}
+              title={title}
               onPress={() => {
                 setWalletView(false);
                 onMobileWallet(kind);

@@ -23,12 +23,13 @@ export class IdentityService {
     });
   }
 
-  listCredentials(pid: string) {
-    return this.prisma.identityCredential.findMany({
+  async listCredentials(pid: string) {
+    const rows = await this.prisma.identityCredential.findMany({
       where: { pid },
-      select: { id: true, provider: true, providerCode: true, providerUserId: true, email: true, linkedAt: true, lastLoginAt: true },
+      select: { id: true, provider: true, providerCode: true, walletName: true, providerUserId: true, email: true, linkedAt: true, lastLoginAt: true },
       orderBy: { linkedAt: "asc" },
     });
+    return rows.map(({ walletName, ...row }) => ({ ...row, providerName: walletName }));
   }
 
   async unlinkCredential(pid: string, credentialId: string): Promise<void> {
