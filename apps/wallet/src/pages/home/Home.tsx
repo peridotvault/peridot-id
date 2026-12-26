@@ -12,6 +12,7 @@ import { ProviderSelect } from "../../shared/components/shell/ProviderSelect";
 import { TopBar } from "../../shared/components/shell/TopBar";
 import { ActionTile } from "../../shared/components/ui/ActionTile";
 import { Card } from "../../shared/components/ui/Card";
+import { AsciiRidges } from "../../shared/components/ui/AsciiRidges";
 import { SkeletonBlock } from "../../shared/components/ui/Skeleton";
 import type { PortfolioData } from "../../feat/chain/hooks/usePortfolioData";
 
@@ -76,13 +77,27 @@ export function Home({
         {/* Balance + actions are one block: no rail between them. */}
         <QuickActions onSend={goSend} onReceive={goReceive} onSwap={goSwap} onInsight={goInsight} />
         <div className="px-6 pb-6">
-          <Card className="flex items-center gap-3 p-4">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-elevated text-foreground">
+          <Card className="relative isolate flex items-center gap-3 overflow-hidden p-4">
+            <AsciiRidges
+              exposure={0.5}
+              gain={2}
+              elementSize={12}
+              opacity={0.6}
+              layers={6}
+              detail={3}
+              hasCursorInteraction={false}
+            />
+            <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-elevated text-foreground">
               <OpenAiMark className="h-5 w-5" />
             </div>
-            <span className="min-w-0 font-sans text-sm font-semibold text-foreground">
-              Ask ChatGPT about your portfolio
-            </span>
+            <div className="relative flex min-w-0 flex-col gap-0.5">
+              <span className="font-sans text-sm font-semibold text-foreground">
+                Ask ChatGPT about your portfolio
+              </span>
+              <span className="font-sans text-xs leading-5 text-muted-foreground">
+                Connect PeridotID&apos;s MCP to your AI agent for everything you need.
+              </span>
+            </div>
           </Card>
         </div>
       </Section>
