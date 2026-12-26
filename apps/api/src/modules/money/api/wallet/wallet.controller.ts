@@ -57,6 +57,17 @@ export class WalletController {
     return this.walletService.solanaAssets(address ?? "", chainRef);
   }
 
+  /** SPL NFT inventory of a Solana address (server-side RPC + metadata read). */
+  @Get("solana-nfts")
+  @Throttle({ default: { limit: 60, ttl: 60000 } })
+  @UseGuards(JwtAuthGuard)
+  async solanaNfts(
+    @Query("address") address?: string,
+    @Query(CHAIN_REFERENCE_QUERY) chainRef?: string,
+  ) {
+    return { nfts: await this.walletService.solanaNfts(address ?? "", chainRef) };
+  }
+
   @Post()
   @HttpCode(HttpStatus.OK)
   @Throttle({ default: { limit: 10, ttl: 60000 } })

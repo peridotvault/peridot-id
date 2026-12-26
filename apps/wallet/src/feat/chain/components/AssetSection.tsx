@@ -1,4 +1,4 @@
-import { type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { ListRow } from "../../../shared/components/ui/ListRow";
 import { Pressable } from "../../../shared/components/ui/Pressable";
 import { Section, SectionTitle } from "../../../shared/components/ui/Section";
@@ -69,6 +69,28 @@ export function CoinRows({
   );
 }
 
+function NftThumb({ name, image }: { name?: string; image?: string }) {
+  const [failed, setFailed] = useState(false);
+  if (image && !failed) {
+    return (
+      <img
+        src={image}
+        alt=""
+        loading="lazy"
+        onError={() => setFailed(true)}
+        className="h-10 w-10 shrink-0 rounded-md bg-elevated object-cover"
+      />
+    );
+  }
+  return (
+    <div aria-hidden className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-elevated">
+      <span className="font-sans text-sm font-semibold text-muted-foreground">
+        {(name ?? "?").slice(0, 1).toUpperCase()}
+      </span>
+    </div>
+  );
+}
+
 export function AssetSection({
   coins,
   nfts,
@@ -125,10 +147,11 @@ export function AssetSection({
               </>
             )}
             {nfts.length === 0 && !busy && (
-              <p className="px-6 py-3 text-xs text-muted-foreground">No NFTs yet — SPL collectibles in this wallet appear here.</p>
+              <p className="px-6 py-3 text-xs text-muted-foreground">No NFTs yet — SPL collectibles in your selected wallets appear here.</p>
             )}
             {nfts.map((nft) => (
               <div key={nft.mint} className="flex items-center gap-3 px-6 py-3">
+                <NftThumb name={nft.name} image={nft.image} />
                 <div className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate font-sans text-base font-semibold text-foreground">{nft.name ?? "Unnamed item"}</span>
                   <span className="truncate font-sans text-xs text-muted-foreground">{nft.mint.slice(0, 4)}…{nft.mint.slice(-4)}</span>
@@ -136,7 +159,7 @@ export function AssetSection({
               </div>
             ))}
             {nfts.length > 0 && (
-              <p className="px-6 py-3 text-xs text-muted-foreground">SPL collectibles only — Token-2022 and compressed NFTs need a DAS RPC.</p>
+              <p className="px-6 py-3 text-xs text-muted-foreground">SPL collectibles only — compressed NFTs need a DAS RPC.</p>
             )}
           </div>
         </Section>

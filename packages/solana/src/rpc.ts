@@ -84,7 +84,7 @@ export interface TokenInfo extends TokenBalance {
 
 // Canonical id from mpl-token-metadata programs/token-metadata/program/src/lib.rs.
 const METADATA_PROGRAM_ID = new PublicKey("metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s");
-const NFT_SCAN_LIMIT = 20;
+const NFT_SCAN_LIMIT = 100;
 const METADATA_URI_MAX = 200;
 const OFFCHAIN_JSON_MAX = 256_000;
 const OFFCHAIN_TIMEOUT_MS = 8000;
@@ -100,6 +100,12 @@ export function parseMetadataString(buf: Buffer, offset: number, max: number): {
   return { value, next: start + max };
 }
 
+/** On-chain name from a Metaplex Token Metadata account (offline fallback). */
+export function parseMetadataName(data: Buffer): string | undefined {
+  const name = parseMetadataString(data, 1 + 32 + 32, 32)?.value;
+  return name || undefined;
+}
+
 /**
  * Extract the offchain JSON uri from a Metaplex Token Metadata account.
  * Layout: key(1) + updateAuthority(32) + mint(32) + name(4+32) + symbol(4+10) + uri(4+200).
@@ -111,21 +117,62 @@ export function parseMetadataUri(data: Buffer): string | undefined {
   if (!symbol) return undefined;
   const uri = parseMetadataString(data, symbol.next, METADATA_URI_MAX);
   const value = uri?.value;
-  if (!value || !/^https?:\/\//i.test(value)) return undefined;
+  if (!value || !/^(https?:\/\/|ipfs:\/\/|ar:\/\/)/i.test(value)) return undefined;
   return value;
+}
+
+/** Gateway form for common content-addressed metadata URIs. */
+function expandContentUri(raw: string): string {
+  const v = raw.trim();
+  if (/^ipfs:\/\//i.test(v)) return `https://ipfs.io/ipfs/${v.replace(/^ipfs:\/\//i, "").replace(/^ipfs\//i, "")}`;
+  if (/^ar:\/\//i.test(v)) return `https://arweave.net/${v.replace(/^ar:\/\//i, "")}`;
+  return v;
+}
+
+/**
+ * Only public HTTPS endpoints: metadata is attacker-controlled, and this fetch
+ * now runs server-side too. Private/loopback hosts and IP literals are refused.
+ */
+function safeMetadataUrl(raw: string, base?: string): URL | null {
+  try {
+    const url = new URL(expandContentUri(raw), base);
+    if (url.protocol !== "https:" || url.username || url.password) return null;
+    const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (!host || host.includes(":") || /^\d+\.\d+\.\d+\.\d+$/.test(host)) return null;
+    if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) return null;
+    return url;
+  } catch {
+    return null;
+  }
 }
 
 async function fetchOffchainMeta(uri: string): Promise<{ name?: string; image?: string } | undefined> {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), OFFCHAIN_TIMEOUT_MS);
   try {
-    const res = await fetch(uri, { signal: ctrl.signal, headers: { accept: "application/json" } });
-    if (!res.ok) return undefined;
+    let current = safeMetadataUrl(uri);
+    if (!current) return undefined;
+    let res: Response | null = null;
+    for (let hop = 0; hop < 3; hop++) {
+      res = await fetch(current.toString(), {
+        signal: ctrl.signal,
+        headers: { accept: "application/json" },
+        redirect: "manual",
+      });
+      if (res.status < 300 || res.status >= 400) break;
+      const location = res.headers.get("location");
+      if (!location) return undefined;
+      current = safeMetadataUrl(location, current.toString());
+      if (!current) return undefined;
+      res = null;
+    }
+    if (!res || !res.ok) return undefined;
     const bytes = await res.arrayBuffer();
     if (bytes.byteLength > OFFCHAIN_JSON_MAX) return undefined;
     const j = JSON.parse(Buffer.from(bytes).toString("utf8")) as Record<string, unknown>;
     const name = typeof j.name === "string" ? j.name.slice(0, 128) : undefined;
-    const image = typeof j.image === "string" && /^https?:\/\//i.test(j.image) ? j.image.slice(0, 512) : undefined;
+    const imageUrl = typeof j.image === "string" ? safeMetadataUrl(j.image) : null;
+    const image = imageUrl ? imageUrl.toString().slice(0, 512) : undefined;
     return { name, image };
   } catch {
     return undefined;
@@ -135,36 +182,54 @@ async function fetchOffchainMeta(uri: string): Promise<{ name?: string; image?: 
 }
 
 /**
- * Heuristic NFT discovery (balances now cover SPL + Token-2022; metadata
- * lookup is still the classic Metaplex PDA, cNFTs need DAS).
+ * Heuristic NFT discovery (balances cover SPL + Token-2022; metadata lookup
+ * is the classic Metaplex PDA, cNFTs need a DAS).
  * Candidates: decimals 0 + balance 1. Offchain JSON is
  * untrusted: timeouts, size caps, mint fallback on any failure.
  */
 export async function getNftsOf(rpc: ChainRpc, owner: PublicKey, limit = NFT_SCAN_LIMIT): Promise<NftItem[]> {
   const balances = await rpc.getTokenAccountsByOwner(owner);
-  const candidates = balances.filter((b) => b.decimals === 0 && b.amount === "1").slice(0, limit);
-  const out: NftItem[] = [];
-  for (const c of candidates) {
+  const seen = new Set<string>();
+  const candidates = balances.filter((b) => {
+    if (b.decimals !== 0 || b.amount !== "1" || seen.has(b.mint)) return false;
+    seen.add(b.mint);
+    return true;
+  }).slice(0, limit);
+  const results: Array<NftItem | null> = new Array(candidates.length).fill(null);
+  let next = 0;
+  const fetchOne = async (c: TokenBalance, index: number) => {
     let mint: PublicKey;
     try {
       mint = new PublicKey(c.mint);
     } catch {
-      continue;
+      return;
     }
     const [pda] = PublicKey.findProgramAddressSync(
       [Buffer.from("metadata"), METADATA_PROGRAM_ID.toBuffer(), mint.toBuffer()],
       METADATA_PROGRAM_ID,
     );
     const info = await rpc.getAccountInfo(pda).catch(() => null);
-    const uri = info?.data ? parseMetadataUri(info.data) : undefined;
-    if (!uri) {
-      out.push({ mint: c.mint });
-      continue;
+    const data = info?.data;
+    const onchainName = data ? parseMetadataName(data) : undefined;
+    const uri = data ? parseMetadataUri(data) : undefined;
+    const meta = uri ? await fetchOffchainMeta(uri) : undefined;
+    results[index] = {
+      mint: c.mint,
+      ...(uri ? { uri } : {}),
+      ...(meta?.name ?? onchainName ? { name: meta?.name ?? onchainName } : {}),
+      ...(meta?.image ? { image: meta.image } : {}),
+    };
+  };
+  const worker = async () => {
+    while (next < candidates.length) {
+      const index = next++;
+      const c = candidates[index];
+      // eslint-disable-next-line no-await-in-loop
+      await fetchOne(c, index);
     }
-    const meta = await fetchOffchainMeta(uri);
-    out.push({ mint: c.mint, uri, name: meta?.name, image: meta?.image });
-  }
-  return out;
+  };
+  await Promise.all(Array.from({ length: Math.min(8, candidates.length) }, () => worker()));
+  return results.filter((n): n is NftItem => n !== null);
 }
 
 const DEFAULT_COMMITMENT: Finality = "confirmed";

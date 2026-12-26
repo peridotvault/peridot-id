@@ -199,13 +199,13 @@ function TotalBalanceSection({
             <span className="font-sans font-semibold text-foreground">{prefix}{int}</span>
             <span className="balance-mega-tail font-sans font-semibold text-muted-foreground">{tail}</span>
           </div>
-          <div className="flex flex-wrap items-baseline gap-x-2 font-sans text-sm">
-            <span className="text-muted-foreground">Today</span>
+          <div className="flex items-baseline justify-between gap-2 font-sans text-sm">
             <span className={`font-medium tabular-nums ${tone}`}>
               {pnl === null
                 ? "—"
                 : `${pnl.change > 0 ? "+" : ""}${formatAmount(pnl.change, currency)} (${pnl.pct > 0 ? "+" : ""}${formatFixed(pnl.pct, 2)}%)`}
             </span>
+            <span className="text-muted-foreground">Today</span>
           </div>
         </>
       )}

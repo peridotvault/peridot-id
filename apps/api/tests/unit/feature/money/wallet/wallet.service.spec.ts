@@ -7,11 +7,13 @@ const mockRpc = {
   getBalance: jest.fn(),
   getTokenAccountsByOwner: jest.fn(),
 };
+const mockGetNftsOf = jest.fn();
 jest.mock("@peridotvault/pid-solana", () => ({
   PublicKey: class PublicKey {
     constructor(readonly value: string) {}
   },
   SolanaRpc: jest.fn().mockImplementation(() => mockRpc),
+  getNftsOf: (...args: unknown[]) => mockGetNftsOf(...args),
 }));
 
 
@@ -185,5 +187,20 @@ describe("WalletService.solanaAssets", () => {
     mockRpc.getBalance.mockRejectedValue(new Error("rpc down"));
     mockRpc.getTokenAccountsByOwner.mockRejectedValue(new Error("rpc down"));
     await expect(service.solanaAssets(ADDRESS, "mainnet-ref")).rejects.toBeInstanceOf(ServiceUnavailableException);
+  });
+
+  it("solanaNfts reads the address's NFTs through the server RPC and rejects invalid input", async () => {
+    const { service, chains } = setup();
+    (chains.solanaChains as jest.Mock).mockResolvedValue([
+      { reference: "mainnet-ref", rpcUrls: ["https://rpc.one"] },
+    ]);
+    mockGetNftsOf.mockReset();
+    mockGetNftsOf.mockResolvedValue([{ mint: "Nft1111111111111111111111111111111111111111", name: "Yugi Bao" }]);
+
+    await expect(service.solanaNfts(ADDRESS, "mainnet-ref")).resolves.toEqual([
+      { mint: "Nft1111111111111111111111111111111111111111", name: "Yugi Bao" },
+    ]);
+    expect(mockGetNftsOf).toHaveBeenCalledWith(mockRpc, { value: ADDRESS });
+    await expect(service.solanaNfts("bad-address")).rejects.toBeInstanceOf(BadRequestException);
   });
 });

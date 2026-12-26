@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException, ServiceUnavailableException } from "@nestjs/common";
 import { ChainAccountStatus } from "@prisma/client";
-import type { TokenBalance } from "@peridotvault/pid-solana";
+import type { NftItem, TokenBalance } from "@peridotvault/pid-solana";
 import { ACCOUNT_TYPE_LINKED, SOLANA_DEVNET_RPC } from "../../../../shared/chains";
 import { isP2002 } from "../../../../shared/db/prisma-error";
 import { PrismaService } from "../../../../shared/db/prisma.service";
@@ -45,9 +45,7 @@ export class WalletService {
     return toView(linked);
   }
 
-  /** Read-only SOL + SPL balances of any Solana address via the server RPC list. */
-  async solanaAssets(address: string, chainReference?: string): Promise<SolanaAssetsView> {
-    if (!SOLANA_PUBKEY.test(address)) throw new BadRequestException("Invalid Solana address");
+  private async solanaRpc(chainReference?: string) {
     const rows = await this.chains.solanaChains();
     const chain = chainReference
       ? rows.find((row) => row.reference === chainReference)
@@ -58,9 +56,15 @@ export class WalletService {
     }
     const rpcUrls = chain.rpcUrls.length > 0 ? chain.rpcUrls : [SOLANA_DEVNET_RPC];
     // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const { PublicKey, SolanaRpc } = require("@peridotvault/pid-solana") as typeof import("@peridotvault/pid-solana");
-    const rpc = new SolanaRpc(rpcUrls);
-    const owner = new PublicKey(address);
+    const solana = require("@peridotvault/pid-solana") as typeof import("@peridotvault/pid-solana");
+    return { solana, rpc: new solana.SolanaRpc(rpcUrls) };
+  }
+
+  /** Read-only SOL + SPL balances of any Solana address via the server RPC list. */
+  async solanaAssets(address: string, chainReference?: string): Promise<SolanaAssetsView> {
+    if (!SOLANA_PUBKEY.test(address)) throw new BadRequestException("Invalid Solana address");
+    const { solana, rpc } = await this.solanaRpc(chainReference);
+    const owner = new solana.PublicKey(address);
     const [balanceRes, tokensRes] = await Promise.allSettled([
       rpc.getBalance(owner),
       rpc.getTokenAccountsByOwner(owner),
@@ -70,6 +74,13 @@ export class WalletService {
       return { balance: balanceRes.value, tokens: [], tokensIncomplete: true };
     }
     return { balance: balanceRes.value, tokens: tokensRes.value };
+  }
+
+  /** SPL NFT inventory of any Solana address (server-side RPC + metadata read). */
+  async solanaNfts(address: string, chainReference?: string): Promise<NftItem[]> {
+    if (!SOLANA_PUBKEY.test(address)) throw new BadRequestException("Invalid Solana address");
+    const { solana, rpc } = await this.solanaRpc(chainReference);
+    return solana.getNftsOf(rpc, new solana.PublicKey(address));
   }
 
   async create(pid: string, address: string): Promise<WalletView> {

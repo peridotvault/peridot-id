@@ -152,7 +152,7 @@ export {
 } from "./instructions.js";
 export { rpcFetch, SOLANA_RPC_TIMEOUT_MS, SolanaRpc } from "./rpc.js";
 export type { ChainRpc, NftItem, ParsedTx, TokenBalance, TokenInfo } from "./rpc.js";
-export { getNftsOf, parseMetadataString, parseMetadataUri } from "./rpc.js";
+export { getNftsOf, parseMetadataName, parseMetadataString, parseMetadataUri } from "./rpc.js";
 export { SolanaAdapter, TokenDepositTargetError } from "./adapter.js";
 export { resolveTokenDepositTarget } from "./tokenDeposit.js";
 export type { DepositTargetRpc } from "./tokenDeposit.js";

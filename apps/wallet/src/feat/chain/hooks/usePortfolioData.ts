@@ -152,6 +152,29 @@ async function readWalletAssets(
   return read && typeof read === "object" && "balance" in read ? read : null;
 }
 
+// Read-only NFT inventory of one Solana address through the API (server-side
+// RPC + metadata read; browser-facing public RPCs reject token discovery).
+async function readSolanaNfts(
+  peridot: PeridotClient,
+  address: string,
+  chainReference?: string,
+): Promise<NftItem[]> {
+  const params = new URLSearchParams({ address });
+  if (chainReference) params.set("chainReference", chainReference);
+  const read = await cachedRead(
+    `wallet.nfts:${address}`,
+    { ttlMs: 60_000, tier: "device", staleOnError: true },
+    async () => {
+      const res = await peridot.get<{ nfts?: NftItem[] }>(`/v1/wallet/solana-nfts?${params.toString()}`);
+      if (!res.ok || "statusCode" in res.data || !Array.isArray(res.data.nfts)) {
+        throw new Error("Solana NFTs unavailable");
+      }
+      return res.data.nfts;
+    },
+  ).catch(() => null);
+  return Array.isArray(read) ? read : [];
+}
+
 type LinkedSolAssets = { balance: number; tokens: TokenBalance[]; tokensIncomplete?: boolean };
 type WalletExtras = {
   wallets: LinkedWallet[];
@@ -219,7 +242,7 @@ export function usePortfolioData(peridot: PeridotClient, active = true, enabled 
   // name/symbol/logo/price per mint (any SPL token, not only the registry).
   const [market, setMarket] = useState<Map<string, TokenMarket>>(seeded.current.market);
   const [nfts, setNfts] = useState<NftItem[]>([]);
-  const [nftsLoaded, setNftsLoaded] = useState(false);
+  const [nftAddresses, setNftAddresses] = useState<string[]>([]);
   const [passkeys, setPasskeys] = useState<Authority[]>([]);
   const [activation, setActivation] = useState<ActivationView | null>(null);
   const [busy, setBusy] = useState(false);
@@ -245,6 +268,8 @@ export function usePortfolioData(peridot: PeridotClient, active = true, enabled 
     setBusy(true);
     setError(null);
     setEmptySelection(false);
+    setNftAddresses([]);
+    setNfts([]);
     setCurrency(getCurrency());
     // Non-fatal: without prices the card degrades to fiat + native amounts.
     const ratesP = getRates();
@@ -429,6 +454,20 @@ export function usePortfolioData(peridot: PeridotClient, active = true, enabled 
       }
       if (!active()) return;
       setHoldings(holdings);
+      // NFTs follow the same source selection as tokens: smart account and/or
+      // the linked Solana wallets the picker is showing.
+      const smartSol = seenRows.find(
+        (c) => c.chainNamespace === "solana" && c.accountType === "smart_account",
+      )?.address;
+      const linkedSol = wallets.filter((w) => w.namespace === "solana").map((w) => w.address);
+      const nftTargets = !solanaSelected
+        ? []
+        : src.kind === "account"
+          ? (solanaOn && smartSol ? [smartSol] : [])
+          : src.kind === "wallet"
+            ? (src.namespace === "solana" ? [src.address] : [])
+            : [...(solanaOn && smartSol ? [smartSol] : []), ...linkedSol];
+      setNftAddresses([...new Set(nftTargets)]);
       // Market data (CoinGecko onchain) for every listed Solana mint — priced
       // tokens, unregistered tokens and pinned rows alike. EVM native coins
       // carry their own price from evmAssets; SOL is priced from the FX rates.
@@ -501,9 +540,6 @@ export function usePortfolioData(peridot: PeridotClient, active = true, enabled 
         if (v && typeof v === "object" && !("statusCode" in v)) setActivation(v);
       }
       recoveries.current = 0;
-      // Lazy: NTFs come from the Items tab, so don't spend a request here.
-      setNfts([]);
-      setNftsLoaded(false);
     } catch (e) {
       if (!active()) return;
       if (isCacheScopeChange(e)) {
@@ -554,30 +590,38 @@ export function usePortfolioData(peridot: PeridotClient, active = true, enabled 
   }, [active, enabled, load]);
   useRevalidate(() => { if (enabled && active) void load(); });
 
-  // NFTs are their own section on Home, so they load with the page (60s memo).
-  // Strict: skipped entirely while Solana is unselected.
+  // NFTs are their own section on Home: read every Solana address in the
+  // active source (smart account + linked Solana wallets) through the API.
   useEffect(() => {
-    if (!enabled || nftsLoaded) return;
-    if (!isSolanaSelected(getSelection())) {
+    if (!enabled || nftAddresses.length === 0) {
       setNfts([]);
-      setNftsLoaded(true);
       return;
     }
     let alive = true;
-    cachedRead("wallet.nfts", { ttlMs: 60_000, tier: "device", staleOnError: true }, () => peridot.wallet.nfts())
-      .then((n) => {
-        if (alive) setNfts(Array.isArray(n) ? n : []);
+    const solanaRow = getCachedChains()?.find(
+      (c) => c.namespace === "solana" && c.isTestnet === (getNetworkMode() === "testnet"),
+    );
+    void Promise.all(
+      nftAddresses.map((address) => readSolanaNfts(peridot, address, solanaRow?.reference)),
+    )
+      .then((groups) => {
+        if (!alive) return;
+        const seen = new Set<string>();
+        const list: NftItem[] = [];
+        for (const nft of groups.flat()) {
+          if (seen.has(nft.mint)) continue;
+          seen.add(nft.mint);
+          list.push(nft);
+        }
+        setNfts(list);
       })
       .catch(() => {
         if (alive) setNfts([]);
-      })
-      .finally(() => {
-        if (alive) setNftsLoaded(true);
       });
     return () => {
       alive = false;
     };
-  }, [enabled, nftsLoaded, peridot]);
+  }, [enabled, nftAddresses, peridot]);
 
   // Network switches rebuild the client (new peridot identity), so the load
   // effect above re-runs against the new mode; its finally releases the
