@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { IconButton } from "../../shared/components/ui/IconButton";
-import { ArrowDownUp, Banknote, Bird, Bot, Cat, ChartLine, Check, ChevronRight, CircleHelp, Info, Minus, Plus, Rabbit, TriangleAlert, X } from "../../shared/components/icons";
+import { ArrowDownUp, Banknote, Bird, Bot, Cat, ChartLine, Check, CircleHelp, Info, Minus, Plus, Rabbit, TriangleAlert, X } from "../../shared/components/icons";
 import { Bar, BarChart, Cell, XAxis, type BarShapeProps } from "recharts";
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "../../shared/components/ui/chart";
 import { SkeletonBlock, SkeletonStatus } from "../../shared/components/ui/Skeleton";
@@ -822,11 +822,7 @@ export function Insight({
   const riskCloudLoadedRef = useRef(false);
   const targetsCloudLoadedRef = useRef(false);
   const [showRisk, setShowRisk] = useState(false);
-  const [showRebalance, setShowRebalance] = useState(false);
   const [swapDrawerMove, setSwapDrawerMove] = useState<RebalanceMove | null>(null);
-  const [picker, setPicker] = useState<{ bucket: Bucket; index: number | null } | null>(null);
-  const [pickerQuery, setPickerQuery] = useState("");
-  const [pickerClass, setPickerClass] = useState<StandardKey | "all">("all");
   const [bucketTargets, setBucketTargets] = useState<Partial<Record<Bucket, string[]>>>({});
   useEffect(() => {
     readPref<Partial<Record<Bucket, string[]>>>("pid:rebalance:targets").then((stored) => {
@@ -1129,31 +1125,6 @@ export function Insight({
     }
     return list;
   }, [swapTokenChoices, resolvedBuyTokens]);
-  const removeTarget = (bucket: Bucket, key: string) => {
-    const base = targetKeysFor(bucket);
-    if (base.length <= 1) return;
-    const nextList = base.filter((current) => current !== key);
-    const next = { ...bucketTargets, [bucket]: nextList };
-    setBucketTargets(next);
-    void writePref("pid:rebalance:targets", next);
-    saveTargets(next);
-  };
-  const applyTarget = (key: string) => {
-    if (!picker) return;
-    const bucket = picker.bucket;
-    const base = targetKeysFor(bucket);
-    const nextList = picker.index === null
-      ? [...new Set([...base, key])]
-      : base.map((current, index) => (index === picker.index ? key : current))
-          .filter((current, index, all) => all.indexOf(current) === index);
-    const next = { ...bucketTargets, [bucket]: nextList.length > 0 ? nextList : [key] };
-    setBucketTargets(next);
-    void writePref("pid:rebalance:targets", next);
-    saveTargets(next);
-    setPicker(null);
-    setPickerQuery("");
-    setPickerClass("all");
-  };
 
   // Projection drawer: step 1 takes the contribution, step 2 shows the chart
   // and the compounded balance at each horizon. The page chart never reads it.
@@ -1308,26 +1279,10 @@ export function Insight({
     );
   }
 
-  const pickerCandidates = picker ? candidatesByBucket.get(picker.bucket) ?? [] : [];
-  const pickerClasses = [...new Set(pickerCandidates.map((candidate) => candidate.classKey).filter((key): key is StandardKey => key !== null))];
   const moveGroups = BUCKETS.map((bucket) => ({
     bucket,
     moves: rebalanceMoves.filter((move) => move.toBucket === bucket),
   })).filter((group) => group.moves.length > 0);
-  const candidateFor = (bucket: Bucket, key: string) =>
-    candidatesByBucket.get(bucket)?.find((candidate) => candidate.key === key)
-    ?? rebalanceMoves.find((move) => move.toBucket === bucket && move.buy.key === key)?.buy
-    ?? null;
-  const pickerSelected = picker && picker.index !== null ? targetKeysFor(picker.bucket)[picker.index] ?? null : null;
-  const pickerOptions = picker
-    ? pickerCandidates.filter((candidate) => {
-        if (pickerClass !== "all" && candidate.classKey !== pickerClass) return false;
-        const query = pickerQuery.trim().toLowerCase();
-        if (!query) return true;
-        const label = candidate.classKey ? ASSET_STANDARDS[candidate.classKey].label : "";
-        return `${candidate.symbol} ${candidate.name} ${label}`.toLowerCase().includes(query);
-      }).slice(0, pickerQuery.trim() ? 40 : 15)
-    : [];
 
   const drawerTarget = swapDrawerMove ? drawerTargetForMove.get(swapDrawerMove.id) ?? null : null;
   const drawerBuy: SwapDrawerToken | null = drawerTarget
@@ -1458,14 +1413,7 @@ export function Insight({
           </Card>
           <div className="flex flex-col gap-4">
             <div className="flex items-center justify-between gap-3">
-              <span className="flex flex-wrap items-center gap-x-2">
-                <h3 className="font-sans text-sm font-semibold text-foreground">Blueprint</h3>
-                <span className="font-sans text-xs text-muted-foreground">
-                  {blueprintMode === "manual"
-                    ? `Manual · ${BLUEPRINT_ALLOCATIONS.find((o) => o.value === blueprintAllocation)?.label ?? "Custom"} · ${formatFixed(blueprintTotal, 0)}% allocated`
-                    : `Automatic · follows ${activeProfile.label} ${effectiveLevel.toFixed(1)}`}
-                </span>
-              </span>
+              <h3 className="font-sans text-sm font-semibold text-foreground">Blueprint</h3>
               <UIButton
                 title="Edit"
                 variant="outline"
@@ -1488,7 +1436,7 @@ export function Insight({
                   return (
                     <div key={group.bucket} className="flex flex-col gap-2">
                       <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="truncate font-medium text-foreground">{group.bucket}</span>
+                        <span className="truncate font-medium text-muted-foreground">{group.bucket}</span>
                         <span className="flex shrink-0 items-center gap-2 font-sans tabular-nums">
                           <span className={status.tone}>{pct(group.actual)}</span>
                           <span className="text-muted-foreground">{pct(group.goal)}</span>
@@ -1522,17 +1470,10 @@ export function Insight({
               )}
             </span>
             <UIButton
-              title={rebalanceMoves.length > 0 ? "Review plan" : "Swap"}
+              title="Swap"
               icon={<ArrowDownUp size={16} />}
               variant="outline"
-              onPress={() => {
-                if (rebalanceMoves.length > 0) {
-                  setPicker(null);
-                  setShowRebalance(true);
-                } else {
-                  onSwap();
-                }
-              }}
+              onPress={onSwap}
             />
           </div>
           {rebalanceMoves.length > 0 && (
@@ -1542,15 +1483,7 @@ export function Insight({
                   <h3 className="px-6 pb-1 text-xs font-medium text-muted-foreground">{bucket}</h3>
                   {moves.map((move) => (
                     <div key={move.id} className="flex items-center gap-3 px-6 py-2">
-                      <Pressable
-                        onPress={() => {
-                          setPicker(null);
-                          setShowRebalance(true);
-                        }}
-                        accessibilityLabel={`Review ${move.sell.symbol} to ${move.buy.symbol}`}
-                        style={{ flexDirection: "row" }}
-                        className="min-w-0 flex-1 items-center gap-3 rounded-md hover:bg-hover"
-                      >
+                      <div className="flex min-w-0 flex-1 items-center gap-3">
                         <span className="flex shrink-0 items-center" aria-hidden>
                           <CoinIcon
                             symbol={move.sell.symbol}
@@ -1569,7 +1502,7 @@ export function Insight({
                         <span className="shrink-0 font-sans text-xs tabular-nums text-muted-foreground">
                           {formatAmount(toDisplay(move.notionalUsd), currency)}
                         </span>
-                      </Pressable>
+                      </div>
                       <Pressable
                         onPress={() => {
                           if (!drawerTargetForMove.has(move.id)) {
@@ -1600,150 +1533,6 @@ export function Insight({
           )}
         </SectionHead>
       </Section>
-
-      <BottomSheet
-        visible={showRebalance}
-        title={picker ? (picker.index === null ? "Add token" : "Choose token") : "Rebalance plan"}
-        onClose={() => {
-          if (picker) {
-            setPicker(null);
-            setPickerQuery("");
-            setPickerClass("all");
-          } else {
-            setShowRebalance(false);
-          }
-        }}
-      >
-        {picker ? (
-          <div className="flex flex-col gap-4">
-            <TextField
-              aria-label="Search tokens"
-              value={pickerQuery}
-              onChangeText={setPickerQuery}
-              placeholder="Search token or class"
-              autoCapitalize="none"
-              autoCorrect={false}
-            />
-            {pickerClasses.length > 1 && (
-              <div className="flex flex-wrap gap-1.5">
-                {pickerClasses.map((key) => (
-                  <Pressable
-                    key={key}
-                    onPress={() => setPickerClass(pickerClass === key ? "all" : key)}
-                    accessibilityLabel={ASSET_STANDARDS[key].label}
-                    accessibilityState={{ selected: pickerClass === key }}
-                  >
-                    <span
-                      className={`rounded-md px-2 py-1 text-xs font-medium ${
-                        pickerClass === key
-                          ? "bg-elevated text-foreground"
-                          : "text-muted-foreground hover:bg-hover"
-                      }`}
-                    >
-                      {ASSET_STANDARDS[key].label}
-                    </span>
-                  </Pressable>
-                ))}
-              </div>
-            )}
-            <div className="-mx-5 flex flex-col">
-              {pickerOptions.length === 0 ? (
-                <p className="px-5 py-3 text-sm text-muted-foreground">No token matches.</p>
-              ) : (
-                pickerOptions.map((candidate) => (
-                  <ListRow
-                    key={candidate.key}
-                    onPress={() => applyTarget(candidate.key)}
-                    accessibilityLabel={`Use ${candidate.symbol} ${candidate.name}`}
-                  >
-                    <CoinIcon symbol={candidate.symbol} image={candidate.imageUrl ?? undefined} className="bg-black" />
-                    <span className="flex min-w-0 flex-1 flex-col">
-                      <span className="flex items-center gap-2 truncate font-sans text-sm font-medium text-foreground">
-                        {candidate.symbol}
-                        {candidate.held && <span className="text-xs font-normal text-muted-foreground">Held</span>}
-                      </span>
-                      <span className="truncate font-sans text-xs text-muted-foreground">
-                        {candidate.name}
-                        {candidate.classKey ? ` · ${ASSET_STANDARDS[candidate.classKey].label}` : ""}
-                      </span>
-                    </span>
-                    {candidate.key === pickerSelected && (
-                      <Check size={16} className="shrink-0 text-accent" aria-hidden />
-                    )}
-                  </ListRow>
-                ))
-              )}
-            </div>
-          </div>
-        ) : (
-          <div className="-mx-5 flex flex-col gap-4">
-            {rebalanceMoves.length === 0 ? (
-              <p className="px-5 text-sm text-muted-foreground">On target.</p>
-            ) : (
-              moveGroups.map(({ bucket }) => {
-                const keys = targetKeysFor(bucket);
-                return (
-                  <div key={bucket} className="flex flex-col">
-                    <h3 className="px-5 pb-1 text-xs font-medium text-muted-foreground">{bucket}</h3>
-                    {keys.map((key, index) => {
-                      const token = candidateFor(bucket, key);
-                      if (!token) return null;
-                      return (
-                        <div key={key} className="flex items-center gap-2 px-5 py-2">
-                          {keys.length > 1 && (
-                            <Pressable
-                              onPress={() => removeTarget(bucket, key)}
-                              accessibilityLabel={`Remove ${token.symbol}`}
-                            >
-                              <span className="flex h-9 w-9 items-center justify-center rounded-md text-danger hover:bg-danger/10">
-                                <X size={16} aria-hidden />
-                              </span>
-                            </Pressable>
-                          )}
-                          <Pressable
-                            onPress={() => {
-                              setPickerQuery("");
-                              setPickerClass("all");
-                              setPicker({ bucket, index });
-                            }}
-                            accessibilityLabel={`Change ${token.symbol}`}
-                            style={{ flexDirection: "row" }}
-                            className="flex min-w-0 flex-1 items-center gap-3 rounded-md hover:bg-hover"
-                          >
-                            <CoinIcon symbol={token.symbol} image={token.imageUrl ?? undefined} className="bg-black" />
-                            <span className="flex min-w-0 flex-1 flex-col">
-                              <span className="truncate font-sans text-sm font-medium text-foreground">{token.symbol}</span>
-                              <span className="truncate font-sans text-xs text-muted-foreground">
-                                {token.name}
-                                {token.classKey ? ` · ${ASSET_STANDARDS[token.classKey].label}` : ""}
-                              </span>
-                            </span>
-                            <ChevronRight size={16} className="shrink-0 text-muted-foreground" aria-hidden />
-                          </Pressable>
-                        </div>
-                      );
-                    })}
-                    <ListRow
-                      onPress={() => {
-                        setPickerQuery("");
-                        setPickerClass("all");
-                        setPicker({ bucket, index: null });
-                      }}
-                      accessibilityLabel={`Add token to ${bucket}`}
-                    >
-                      <span className="flex h-9 w-9 items-center justify-center rounded-md bg-black text-muted-foreground">
-                        <Plus size={16} aria-hidden />
-                      </span>
-                      <span className="flex-1 font-sans text-sm text-muted-foreground">Add token</span>
-                    </ListRow>
-                  </div>
-                );
-              })
-            )}
-          </div>
-        )}
-      </BottomSheet>
-
 
       <BuyDrawer
         visible={swapDrawerMove !== null}
