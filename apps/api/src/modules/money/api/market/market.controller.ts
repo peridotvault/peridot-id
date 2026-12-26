@@ -1,6 +1,6 @@
 import { Controller, Get, Param, Query } from "@nestjs/common";
 import { Throttle } from "@nestjs/throttler";
-import { ExploreQuery, ExploreAssetParams, RwaListQuery, RwaParams, SolanaMintParams, MarketHistoryQuery, MarketQuotesQuery, MarketWalletParams, MarketWalletTokensQuery, MarketWalletTradesQuery, MarketWalletTransfersQuery } from "../../schemas/market/market.dto";
+import { ExploreQuery, ExploreAssetParams, RwaListQuery, RwaParams, SolanaMintParams, MarketHistoryQuery, MarketQuotesQuery, MarketWalletParams, MarketWalletTokensQuery, MarketWalletNftsQuery, MarketWalletTradesQuery, MarketWalletTransfersQuery } from "../../schemas/market/market.dto";
 import { MarketService } from "../../services/market/market.service";
 
 @Controller("v1/market")
@@ -50,5 +50,11 @@ export class MarketController {
   @Throttle({ default: { limit: 30, ttl: 60000 } })
   async walletTokens(@Param() params: MarketWalletParams, @Query() query: MarketWalletTokensQuery) {
     return { tokens: await this.market.walletTokens(params.address, query.chain) };
+  }
+  // ERC-721 / ERC-1155 holdings of an EVM wallet (Home's NFTs section).
+  @Get("wallets/:address/nfts")
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  async walletNfts(@Param() params: MarketWalletParams, @Query() query: MarketWalletNftsQuery) {
+    return { nfts: await this.market.walletNfts(params.address, query.chain) };
   }
 }

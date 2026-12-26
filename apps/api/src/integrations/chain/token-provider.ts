@@ -31,3 +31,24 @@ export interface TokenProvider {
   /** Chains this provider can answer for; anything else must not be requested. */
   readonly chains: readonly string[];
 }
+
+/** Chains whose index lists ERC-721 / ERC-1155 collectibles. */
+export const NFT_CHAINS = ["1", "8453", "42161"] as const;
+export const NFT_PROVIDER = Symbol("NFT_PROVIDER");
+export interface ProviderNft {
+  /** Contract, lowercase. */
+  contract: string;
+  tokenId: string;
+  /** Instance name when indexed, else collection name. */
+  name: string | null;
+  image: string | null;
+  collection: string | null;
+  symbol: string | null;
+  type: "ERC-721" | "ERC-1155";
+}
+export interface NftProvider {
+  /** ERC-721 / ERC-1155 collectibles held by the address on one chain. */
+  nfts(address: string, chain: string): Promise<ProviderNft[]>;
+  /** Chains this provider can answer for. */
+  readonly chains: readonly string[];
+}

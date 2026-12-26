@@ -9,6 +9,7 @@ import type { Coin } from "../utils/coins";
 import { formatAmount, type Currency, type Rates } from "../../../shared/data/currency";
 import { priceInCurrency } from "../../../shared/data/market";
 import { CoinIcon } from "./CoinHoldings";
+import { CHAIN_NAMES } from "../utils/evmAssets";
 
 // Home assets: Tokens and NFTs are two Sections, so the one rail that
 // separates them is the Section top border — rows inside a Section carry no
@@ -67,6 +68,16 @@ export function CoinRows({
       })}
     </div>
   );
+}
+
+function nftSubtitle(nft: NftItem): string {
+  if (nft.mint.startsWith("eip155:")) {
+    const [, reference, contract, tokenId] = nft.mint.split(":");
+    const chain = CHAIN_NAMES[reference ?? ""] ?? reference ?? "EVM";
+    const short = contract ? `${contract.slice(0, 6)}…${contract.slice(-4)}` : "";
+    return `${chain}${short ? ` · ${short}` : ""} #${tokenId ?? ""}`;
+  }
+  return `${nft.mint.slice(0, 4)}…${nft.mint.slice(-4)}`;
 }
 
 function NftThumb({ name, image }: { name?: string; image?: string }) {
@@ -147,19 +158,19 @@ export function AssetSection({
               </>
             )}
             {nfts.length === 0 && !busy && (
-              <p className="px-6 py-3 text-xs text-muted-foreground">No NFTs yet — SPL collectibles in your selected wallets appear here.</p>
+              <p className="px-6 py-3 text-xs text-muted-foreground">No NFTs yet — SPL and EVM collectibles in your selected wallets appear here.</p>
             )}
             {nfts.map((nft) => (
               <div key={nft.mint} className="flex items-center gap-3 px-6 py-3">
                 <NftThumb name={nft.name} image={nft.image} />
                 <div className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate font-sans text-base font-semibold text-foreground">{nft.name ?? "Unnamed item"}</span>
-                  <span className="truncate font-sans text-xs text-muted-foreground">{nft.mint.slice(0, 4)}…{nft.mint.slice(-4)}</span>
+                  <span className="truncate font-sans text-xs text-muted-foreground">{nftSubtitle(nft)}</span>
                 </div>
               </div>
             ))}
             {nfts.length > 0 && (
-              <p className="px-6 py-3 text-xs text-muted-foreground">SPL collectibles only — compressed NFTs need a DAS RPC.</p>
+              <p className="px-6 py-3 text-xs text-muted-foreground">EVM collectibles list ERC-721 and ERC-1155; compressed Solana NFTs need a DAS RPC.</p>
             )}
           </div>
         </Section>

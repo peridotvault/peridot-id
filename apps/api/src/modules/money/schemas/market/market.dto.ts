@@ -2,7 +2,7 @@ import { Transform, Type } from "class-transformer";
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsIn, IsInt, IsOptional, IsString, Matches, Max, Min } from "class-validator";
 import { TRADE_NETWORKS } from "../../../../integrations/market/coingecko-provider";
 import { ONCHAIN_WALLET_CHAINS } from "../../../../integrations/chain/onchain-tokens-provider";
-import { TOKEN_CHAINS } from "../../../../integrations/chain/token-provider";
+import { NFT_CHAINS, TOKEN_CHAINS } from "../../../../integrations/chain/token-provider";
 
 export class MarketQuotesQuery {
   @Transform(({ value }) => typeof value === "string" ? [...new Set(value.split(","))] : value)
@@ -77,6 +77,23 @@ export interface MarketWalletTransfer {
 export class MarketWalletTokensQuery {
   @IsIn(TOKEN_CHAINS)
   chain!: string;
+}
+export class MarketWalletNftsQuery {
+  @IsIn(NFT_CHAINS)
+  chain!: string;
+}
+/** One ERC-721 / ERC-1155 collectible held by an EVM wallet. */
+export interface MarketWalletNft {
+  /** Registry chain reference ("1", "8453", "42161"). */
+  chain: string;
+  /** Contract, lowercase. */
+  contract: string;
+  tokenId: string;
+  name: string | null;
+  image: string | null;
+  collection: string | null;
+  symbol: string | null;
+  type: "ERC-721" | "ERC-1155";
 }
 /** One ERC-20 holding: a token the wallet can list and show transfers for. */
 export interface MarketWalletToken {

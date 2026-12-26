@@ -3,7 +3,7 @@ import { ConfigService } from "@nestjs/config";
 import { BlockscoutTokens } from "../../../../integrations/chain/blockscout-provider";
 import { OnchainTokens } from "../../../../integrations/chain/onchain-tokens-provider";
 import { OnchainTransfers, TRANSFER_PROVIDER } from "../../../../integrations/chain/onchain-transfers-provider";
-import { TOKEN_PROVIDER } from "../../../../integrations/chain/token-provider";
+import { NFT_PROVIDER, TOKEN_PROVIDER } from "../../../../integrations/chain/token-provider";
 import { CoinGeckoProvider } from "../../../../integrations/market/coingecko-provider";
 import { JupiterTokenProvider } from "../../../../integrations/market/jupiter-token-provider";
 import { MARKET_PROVIDER } from "../../../../integrations/market/market-provider";
@@ -34,6 +34,13 @@ import { MarketService } from "./market.service";
         const key = config.get<string>("COINGECKO_PRO_API_KEY");
         return key ? new OnchainTokens(key) : new BlockscoutTokens(config.get<string>("BLOCKSCOUT_API_KEY"));
       },
+      inject: [ConfigService],
+    },
+    // NFTs are not in the CoinGecko onchain balances endpoint; the chain index
+    // (Blockscout) lists ERC-721 / ERC-1155 for the same indexed chains.
+    {
+      provide: NFT_PROVIDER,
+      useFactory: (config: ConfigService) => new BlockscoutTokens(config.get<string>("BLOCKSCOUT_API_KEY")),
       inject: [ConfigService],
     },
   ],

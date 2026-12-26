@@ -28,7 +28,7 @@ import { walletBrandIcon, walletBrandLabel } from "../../../shared/data/walletBr
 import { getAssetSource, subscribeAssetSource } from "../../../shared/data/assetSource";
 import { notifyWalletMutated, subscribeWalletRefresh } from "../../../shared/data/walletRefresh";
 import { getTokenMarket, peekTokenMarket, type TokenMarket } from "../../../shared/data/market";
-import { chainLabel, nativeCoinId, readEvmWalletAssets, type WalletAssets } from "../utils/evmAssets";
+import { chainLabel, nativeCoinId, readEvmWalletAssets, readEvmWalletNfts, type WalletAssets } from "../utils/evmAssets";
 import { useRevalidate } from "../../../shared/hooks/useRevalidate";
 
 /** Who holds a balance: the smart account, or the wallet brand behind it. */
@@ -242,7 +242,7 @@ export function usePortfolioData(peridot: PeridotClient, active = true, enabled 
   // name/symbol/logo/price per mint (any SPL token, not only the registry).
   const [market, setMarket] = useState<Map<string, TokenMarket>>(seeded.current.market);
   const [nfts, setNfts] = useState<NftItem[]>([]);
-  const [nftAddresses, setNftAddresses] = useState<string[]>([]);
+  const [nftAddresses, setNftAddresses] = useState<{ solana: string[]; evm: string[] }>({ solana: [], evm: [] });
   const [passkeys, setPasskeys] = useState<Authority[]>([]);
   const [activation, setActivation] = useState<ActivationView | null>(null);
   const [busy, setBusy] = useState(false);
@@ -268,7 +268,7 @@ export function usePortfolioData(peridot: PeridotClient, active = true, enabled 
     setBusy(true);
     setError(null);
     setEmptySelection(false);
-    setNftAddresses([]);
+    setNftAddresses({ solana: [], evm: [] });
     setNfts([]);
     setCurrency(getCurrency());
     // Non-fatal: without prices the card degrades to fiat + native amounts.
@@ -455,19 +455,25 @@ export function usePortfolioData(peridot: PeridotClient, active = true, enabled 
       if (!active()) return;
       setHoldings(holdings);
       // NFTs follow the same source selection as tokens: smart account and/or
-      // the linked Solana wallets the picker is showing.
+      // the linked wallets the picker is showing (Solana SPL + EVM ERC-721/1155).
       const smartSol = seenRows.find(
         (c) => c.chainNamespace === "solana" && c.accountType === "smart_account",
       )?.address;
       const linkedSol = wallets.filter((w) => w.namespace === "solana").map((w) => w.address);
-      const nftTargets = !solanaSelected
+      const linkedEvm = wallets.filter((w) => w.namespace === "evm").map((w) => w.address);
+      const solTargets = !solanaSelected
         ? []
         : src.kind === "account"
           ? (solanaOn && smartSol ? [smartSol] : [])
           : src.kind === "wallet"
             ? (src.namespace === "solana" ? [src.address] : [])
             : [...(solanaOn && smartSol ? [smartSol] : []), ...linkedSol];
-      setNftAddresses([...new Set(nftTargets)]);
+      const evmTargets = src.kind === "account"
+        ? []
+        : src.kind === "wallet"
+          ? (src.namespace === "evm" ? [src.address] : [])
+          : linkedEvm;
+      setNftAddresses({ solana: [...new Set(solTargets)], evm: [...new Set(evmTargets)] });
       // Market data (CoinGecko onchain) for every listed Solana mint — priced
       // tokens, unregistered tokens and pinned rows alike. EVM native coins
       // carry their own price from evmAssets; SOL is priced from the FX rates.
@@ -590,20 +596,23 @@ export function usePortfolioData(peridot: PeridotClient, active = true, enabled 
   }, [active, enabled, load]);
   useRevalidate(() => { if (enabled && active) void load(); });
 
-  // NFTs are their own section on Home: read every Solana address in the
-  // active source (smart account + linked Solana wallets) through the API.
+  // NFTs are their own section on Home: read every address in the active
+  // source (Solana SPL via the API, EVM ERC-721/1155 via the chain index).
   useEffect(() => {
-    if (!enabled || nftAddresses.length === 0) {
+    if (!enabled || (nftAddresses.solana.length === 0 && nftAddresses.evm.length === 0)) {
       setNfts([]);
       return;
     }
     let alive = true;
-    const solanaRow = getCachedChains()?.find(
+    const cachedChains = getCachedChains() ?? [];
+    const solanaRow = cachedChains.find(
       (c) => c.namespace === "solana" && c.isTestnet === (getNetworkMode() === "testnet"),
     );
-    void Promise.all(
-      nftAddresses.map((address) => readSolanaNfts(peridot, address, solanaRow?.reference)),
-    )
+    const evmChains = filterChainAccountsForNetwork(cachedChains, getNetworkMode());
+    void Promise.all([
+      ...nftAddresses.solana.map((address) => readSolanaNfts(peridot, address, solanaRow?.reference)),
+      ...nftAddresses.evm.map((address) => readEvmWalletNfts(address, evmChains).catch(() => [] as NftItem[])),
+    ])
       .then((groups) => {
         if (!alive) return;
         const seen = new Set<string>();

@@ -1,7 +1,7 @@
 import { plainToInstance } from "class-transformer";
 import { validate } from "class-validator";
 import { MarketService } from "../../../../src/modules/money/services/market/market.service";
-import { MarketHistoryQuery, MarketQuotesQuery, MarketWalletParams, MarketWalletTokensQuery, MarketWalletTradesQuery, MarketWalletTransfersQuery } from "../../../../src/modules/money/schemas/market/market.dto";
+import { MarketHistoryQuery, MarketQuotesQuery, MarketWalletParams, MarketWalletTokensQuery, MarketWalletNftsQuery, MarketWalletTradesQuery, MarketWalletTransfersQuery } from "../../../../src/modules/money/schemas/market/market.dto";
 import { CoinGeckoProvider } from "../../../../src/integrations/market/coingecko-provider";
 import type { ProviderTradePage } from "../../../../src/integrations/market/market-provider";
 import type { ProviderToken } from "../../../../src/integrations/chain/token-provider";
@@ -286,6 +286,65 @@ test("token route validates chain against the indexed networks", async () => {
   }
   for (const chain of ["1", "56", "8453", "42161"]) {
     expect((await validate(plainToInstance(MarketWalletTokensQuery, { chain }))).length).toBe(0);
+  }
+});
+test("blockscout NFT holdings keep ERC-721/1155 instances and normalize ipfs images", async () => {
+  const who = "0x9ee71795738c982ff9500ecd7f1e2457c2f29770";
+  const original = globalThis.fetch;
+  globalThis.fetch = (async (url: RequestInfo | URL) => {
+    expect(String(url)).toContain(`/addresses/${who}/nft`);
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        items: [
+          {
+            id: "1",
+            token: { address_hash: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", name: "Collection", symbol: "COL", type: "ERC-721" },
+            token_instance: { image_url: "ipfs://QmHash" },
+          },
+          {
+            id: "2",
+            token: { address_hash: "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", name: "Multi", symbol: "MULTI", type: "ERC-1155" },
+            token_instance: { metadata: { name: "Edition 2", image: "https://img.test/2.png" } },
+          },
+          { id: "3", token: { address_hash: "0xcccccccccccccccccccccccccccccccccccccccc", name: "Fungible", type: "ERC-20" } },
+        ],
+      }),
+    } as any;
+  }) as any;
+  try {
+    expect(await new BlockscoutTokens().nfts(who, "1")).toEqual([
+      {
+        contract: "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        tokenId: "1",
+        name: "Collection #1",
+        image: "https://ipfs.io/ipfs/QmHash",
+        collection: "Collection",
+        symbol: "COL",
+        type: "ERC-721",
+      },
+      {
+        contract: "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        tokenId: "2",
+        name: "Edition 2",
+        image: "https://img.test/2.png",
+        collection: "Multi",
+        symbol: "MULTI",
+        type: "ERC-1155",
+      },
+    ]);
+    expect(await new BlockscoutTokens().nfts(who, "56")).toEqual([]);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+test("nft route validates chain against the indexed networks", async () => {
+  for (const chain of ["56", "https://evil.test", "", "solana"]) {
+    expect((await validate(plainToInstance(MarketWalletNftsQuery, { chain }))).length).toBeGreaterThan(0);
+  }
+  for (const chain of ["1", "8453", "42161"]) {
+    expect((await validate(plainToInstance(MarketWalletNftsQuery, { chain }))).length).toBe(0);
   }
 });
 test("coingecko holdings keep ERC-20 only, priced, native skipped", async () => {

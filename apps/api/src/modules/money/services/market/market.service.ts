@@ -2,11 +2,11 @@ import type { ExploreQuery } from '../../schemas/market/market.dto';
 import type { ExplorePage, ExploreDetail } from '../../../../integrations/market/explore-provider';
 import { BadRequestException, Inject, Injectable, Optional, ServiceUnavailableException } from "@nestjs/common";
 import { TRANSFER_PROVIDER, type TransferProvider } from "../../../../integrations/chain/onchain-transfers-provider";
-import { TOKEN_PROVIDER, type TokenProvider } from "../../../../integrations/chain/token-provider";
+import { NFT_PROVIDER, TOKEN_PROVIDER, type NftProvider, type TokenProvider } from "../../../../integrations/chain/token-provider";
 import { MARKET_PROVIDER, type MarketProvider, type ProviderQuote } from "../../../../integrations/market/market-provider";
 import { JupiterTokenProvider } from "../../../../integrations/market/jupiter-token-provider";
 import { MarketRepository } from "../../repositories/market/market.repository";
-import type { MarketHistory, MarketQuote, MarketWalletToken, MarketWalletTradePage, MarketWalletTransferPage } from "../../schemas/market/market.dto";
+import type { MarketHistory, MarketQuote, MarketWalletNft, MarketWalletToken, MarketWalletTradePage, MarketWalletTransferPage } from "../../schemas/market/market.dto";
 import type { RwaDetail, RwaMarketPage, SolanaTokenMarket } from "@peridotvault/pid-types";
 
 const QUOTE_TTL = 300_000;
@@ -23,6 +23,7 @@ export class MarketService {
     @Inject(TRANSFER_PROVIDER) private readonly transfers: TransferProvider,
     @Inject(TOKEN_PROVIDER) private readonly tokens: TokenProvider,
     @Optional() private readonly jupiterTokens?: JupiterTokenProvider,
+    @Optional() @Inject(NFT_PROVIDER) private readonly nfts?: NftProvider,
   ) {}
   private async catalogRead<T extends { fetchedAt: number; stale: boolean }>(key: string, ttl: number, load: () => Promise<T>): Promise<T> {
     const hit = await this.read(key);
@@ -270,6 +271,23 @@ export class MarketService {
         return await this.tokens.tokens(address.toLowerCase(), chain);
       } catch {
         return [] as MarketWalletToken[];
+      }
+    });
+    this.remember(key, value, Date.now());
+    return value;
+  }
+  /** ERC-721 / ERC-1155 collectibles of one EVM wallet on one indexed chain. */
+  async walletNfts(address: string, chain: string): Promise<MarketWalletNft[]> {
+    if (!this.nfts || !this.nfts.chains.includes(chain)) return [];
+    const key = `nfts:${chain}:${address.toLowerCase()}`;
+    const hit = this.memory.get(key);
+    if (hit && Date.now() - hit.at < TRADES_TTL) return hit.value as MarketWalletNft[];
+    const value = await this.refresh(key, async () => {
+      try {
+        const rows = await this.nfts!.nfts(address.toLowerCase(), chain);
+        return rows.map((n) => ({ chain, ...n }));
+      } catch {
+        return [] as MarketWalletNft[];
       }
     });
     this.remember(key, value, Date.now());

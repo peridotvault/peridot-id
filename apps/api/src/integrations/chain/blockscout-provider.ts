@@ -6,7 +6,7 @@
 // Hosts: the public per-chain instances need no key. Setting BLOCKSCOUT_API_KEY
 // switches to the unified host, which covers the same chains without the bot
 // challenge. A failed read is an empty list, never an error.
-import type { ProviderToken, TokenProvider } from "./token-provider";
+import type { ProviderNft, NftProvider, ProviderToken, TokenProvider } from "./token-provider";
 
 const PUBLIC_HOSTS: Record<string, string> = {
   "1": "https://eth.blockscout.com",
@@ -30,7 +30,34 @@ interface Item {
   } | null;
 }
 
-export class BlockscoutTokens implements TokenProvider {
+interface NftRaw {
+  id?: string | number | null;
+  token?: {
+    address_hash?: string | null;
+    symbol?: string | null;
+    name?: string | null;
+    type?: string | null;
+    icon_url?: string | null;
+  } | null;
+  token_instance?: {
+    id?: string | number | null;
+    image_url?: string | null;
+    metadata?: { name?: unknown; image?: unknown } | null;
+  } | null;
+}
+
+function nftImage(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const v = value.trim();
+  if (/^https?:\/\//i.test(v)) return v.slice(0, 512);
+  if (/^ipfs:\/\//i.test(v)) {
+    return `https://ipfs.io/ipfs/${v.replace(/^ipfs:\/\//i, "").replace(/^ipfs\//i, "")}`.slice(0, 512);
+  }
+  if (/^ar:\/\//i.test(v)) return `https://arweave.net/${v.replace(/^ar:\/\//i, "")}`.slice(0, 512);
+  return null;
+}
+
+export class BlockscoutTokens implements TokenProvider, NftProvider {
   readonly chains = BLOCKSCOUT_CHAINS;
   constructor(private readonly apiKey?: string) {}
 
@@ -81,5 +108,46 @@ export class BlockscoutTokens implements TokenProvider {
       });
     }
     return rows;
+  }
+
+  /** ERC-721 / ERC-1155 holdings, first page of the chain index. */
+  async nfts(address: string, chain: string): Promise<ProviderNft[]> {
+    const base = this.base(chain);
+    if (!base) return [];
+    const who = address.toLowerCase();
+    const res = await fetch(`${base}/addresses/${encodeURIComponent(who)}/nft`, {
+      signal: AbortSignal.timeout(15_000),
+      headers: { accept: "application/json", ...(this.apiKey ? { authorization: `Bearer ${this.apiKey}` } : {}) },
+    });
+    if (!res.ok) throw new Error(`Blockscout HTTP ${res.status}`);
+    const json = await res.json();
+    const items: NftRaw[] = Array.isArray(json) ? json : Array.isArray(json?.items) ? json.items : [];
+    const seen = new Set<string>();
+    const out: ProviderNft[] = [];
+    for (const raw of items) {
+      const token = raw.token;
+      const contract = token?.address_hash?.toLowerCase() ?? "";
+      if (!/^0x[0-9a-f]{40}$/.test(contract)) continue;
+      if (!/^ERC-(721|1155)$/i.test(token?.type ?? "")) continue;
+      const tokenId = String(raw.id ?? raw.token_instance?.id ?? "").trim();
+      if (!tokenId) continue;
+      const key = `${contract}:${tokenId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const meta = raw.token_instance?.metadata;
+      const metaName = typeof meta?.name === "string" ? meta.name.trim().slice(0, 128) : "";
+      const collection = typeof token?.name === "string" ? token.name.trim().slice(0, 128) || null : null;
+      const image = nftImage(raw.token_instance?.image_url) ?? nftImage(meta?.image) ?? nftImage(token?.icon_url);
+      out.push({
+        contract,
+        tokenId,
+        name: metaName || (collection ? `${collection} #${tokenId}` : null),
+        image,
+        collection,
+        symbol: token?.symbol ?? null,
+        type: /^ERC-1155$/i.test(token?.type ?? "") ? "ERC-1155" : "ERC-721",
+      });
+    }
+    return out;
   }
 }

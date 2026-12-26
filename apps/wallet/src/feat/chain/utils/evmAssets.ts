@@ -3,7 +3,7 @@
 // gas coins it actually holds. Reads go straight to the registry RPCs — the
 // PeridotID program/factory has nothing to do with an external wallet.
 import type { Chain } from "@peridotvault/pid-types";
-import type { TokenBalance } from "@peridotvault/pid-solana";
+import type { NftItem, TokenBalance } from "@peridotvault/pid-solana";
 import { apiBaseUrl } from "../../../shared/app/config.ts";
 import { apiLogoUrl } from "../../../shared/app/logo.ts";
 import { cachedRead } from "../../../shared/data/apiCache.ts";
@@ -31,6 +31,9 @@ export const INDEXED_EVM_CHAINS = ["1", "56", "8453", "42161"] as const;
 
 /** Chains that can list ERC-20 holdings (CoinGecko prices them, or the index). */
 export const TOKEN_CHAINS = ["1", "56", "8453", "42161"] as const;
+
+/** Chains whose chain index lists ERC-721 / ERC-1155 collectibles. */
+export const NFT_CHAINS = ["1", "8453", "42161"] as const;
 
 /** Pseudo-mint of an ERC-20 holding: chain + contract, so tokens never merge. */
 export const tokenMint = (reference: string, contract: string): string =>
@@ -221,6 +224,47 @@ async function tokenBalances(reference: string, address: string): Promise<EvmTok
     marketCapUsd: t.marketCapUsd ?? null,
     verified: t.verified ?? false,
     marketIndexed: t.marketIndexed ?? false,
+  }));
+}
+
+interface MarketWalletNft {
+  chain: string;
+  contract: string;
+  tokenId: string;
+  name: string | null;
+  image: string | null;
+  collection: string | null;
+  symbol: string | null;
+  type: string;
+}
+
+/** One page of NFT holdings from the chain index, cached per chain+address. */
+async function walletNfts(reference: string, address: string): Promise<MarketWalletNft[]> {
+  const res = await fetch(
+    `${apiBaseUrl()}/v1/market/wallets/${encodeURIComponent(address)}/nfts?chain=${reference}`,
+    { signal: AbortSignal.timeout(8_000) },
+  );
+  if (!res.ok) throw new Error(`NFTs HTTP ${res.status}`);
+  const json = (await res.json()) as { nfts?: MarketWalletNft[] };
+  return Array.isArray(json.nfts) ? json.nfts : [];
+}
+
+/** ERC-721 / ERC-1155 collectibles of an external EVM wallet across indexed chains. */
+export async function readEvmWalletNfts(address: string, chains: Chain[]): Promise<NftItem[]> {
+  const rows = chains.filter((c) => c.namespace === "eip155" && (NFT_CHAINS as readonly string[]).includes(c.reference));
+  const groups = await Promise.all(
+    rows.map((c) =>
+      cachedRead(
+        `evm.nfts:${c.reference}:${address}`,
+        { ttlMs: 120_000, tier: "device", staleOnError: true },
+        () => walletNfts(c.reference, address),
+      ).catch(() => [] as MarketWalletNft[]),
+    ),
+  );
+  return groups.flat().map((nft) => ({
+    mint: `eip155:${nft.chain}:${nft.contract}:${nft.tokenId}`,
+    ...(nft.name ? { name: nft.name } : {}),
+    ...(nft.image ? { image: nft.image } : {}),
   }));
 }
 
