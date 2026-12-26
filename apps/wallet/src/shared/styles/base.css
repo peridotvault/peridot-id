@@ -528,7 +528,7 @@ textarea::placeholder {
     container-type: inline-size;
   }
   .balance-mega {
-    font-size: min(7rem, calc(130cqw / var(--balance-units, 8)));
+    font-size: min(5.5rem, calc(115cqw / var(--balance-units, 8)));
     line-height: 1;
   }
   .balance-mega-tail {
