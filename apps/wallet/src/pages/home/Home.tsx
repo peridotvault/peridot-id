@@ -199,7 +199,7 @@ function TotalBalanceSection({
             <span className="font-sans font-semibold text-foreground">{prefix}{int}</span>
             <span className="balance-mega-tail font-sans font-semibold text-muted-foreground">{tail}</span>
           </div>
-          <div className="flex items-baseline justify-between gap-2 font-sans text-sm">
+          <div className="flex flex-wrap items-baseline gap-x-2 font-sans text-sm">
             <span className={`font-medium tabular-nums ${tone}`}>
               {pnl === null
                 ? "—"
