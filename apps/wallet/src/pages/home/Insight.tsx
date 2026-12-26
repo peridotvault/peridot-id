@@ -1477,7 +1477,7 @@ export function Insight({
                 }}
               />
             </div>
-            <Card className="flex flex-col gap-4 p-4">
+            <div className="flex flex-col gap-4">
               {blueprintGroups.length === 0 ? (
                 <p className="text-xs leading-5 text-muted-foreground">
                   {blueprintMode === "manual" ? "Add tokens to build your target mix." : "Targets follow your risk profile."}
@@ -1499,7 +1499,7 @@ export function Insight({
                   );
                 })
               )}
-            </Card>
+            </div>
           </div>
         </SectionHead>
       </Section>
