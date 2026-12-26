@@ -98,7 +98,7 @@ export function Home({
                 containerOpacity={0.6}
                 veil={false}
               />
-              <div aria-hidden className="pointer-events-none absolute inset-0 z-0 bg-black/35" />
+              <div aria-hidden className="pointer-events-none absolute inset-0 z-0 bg-black/55" />
               <div className="relative z-10 flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-background/50 text-foreground">
                 <OpenAiMark className="h-5 w-5" />
               </div>
@@ -106,7 +106,7 @@ export function Home({
                 <span className="font-sans text-sm font-semibold text-foreground">
                   Ask ChatGPT about your portfolio
                 </span>
-                <span className="font-sans text-xs leading-5 text-foreground/75">
+                <span className="font-sans text-xs leading-5 text-foreground/85">
                   Connect PeridotID&apos;s MCP to your AI agent for everything you need.
                 </span>
               </div>
