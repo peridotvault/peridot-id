@@ -83,7 +83,7 @@ export function Home({
           <Pressable
             className="group w-full text-left"
             onPress={goAiAssistants}
-            accessibilityLabel="Ask ChatGPT about your portfolio — open AI assistants"
+            accessibilityLabel="Ask ChatGPT about your risk profile — open AI assistants"
           >
             <Card className="announcement-card relative isolate flex items-center gap-3 overflow-hidden border-accent/40 p-4 transition duration-200 ease-out group-hover:border-accent group-hover:brightness-110 group-active:scale-[0.99] motion-reduce:transition-none motion-reduce:group-active:scale-100">
               <AsciiRidges
@@ -104,15 +104,16 @@ export function Home({
               </div>
               <div className="relative z-10 flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="font-sans text-sm font-semibold text-foreground">
-                  Ask ChatGPT about your portfolio
+                  Ask ChatGPT about your risk profile and asset classes
                 </span>
                 <span className="font-sans text-xs leading-5 text-foreground/85">
-                  Connect PeridotID&apos;s MCP to your AI agent for everything you need.
+                  Connect PeridotID&apos;s MCP to your AI agent for risk profile, asset classes and payment requests.
                 </span>
               </div>
               <ChevronRight size={18} className="relative z-10 shrink-0 text-foreground/80" />
             </Card>
           </Pressable>
+
         </div>
       </Section>
 

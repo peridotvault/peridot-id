@@ -1,9 +1,13 @@
 /** MCP client views: consent screen and the owner's connection list. */
 
-/** One EVM account a consenting identity may hand an MCP client. */
+/** One account (EVM or Solana) a consenting identity may hand an MCP client. */
 export interface McpConsentAccount {
   id: string;
-  chainId: number;
+  namespace: "eip155" | "solana";
+  /** Chain reference: decimal chain id for `eip155`, cluster ref for `solana`. */
+  chainRef: string;
+  /** Numeric EVM chain id; null for Solana. */
+  chainId: number | null;
   address: string;
   status: string;
 }

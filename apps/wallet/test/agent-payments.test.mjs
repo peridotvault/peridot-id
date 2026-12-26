@@ -601,7 +601,7 @@ describe("approve, reject and signing rules", () => {
     const api = fakeTransport({
       "POST /v1/agent/payments/pay_abc123/approve": {
         ok: false,
-        data: { error: { code: "conflict", reason: "stale_version", message: "Payment version is stale" } },
+        data: { statusCode: 409, code: "conflict", reason: "stale_version", message: "Payment version is stale" },
       },
     });
     await assert.rejects(
@@ -1027,7 +1027,7 @@ describe("error mapping and API client", () => {
       "GET /v1/agent/payments/pay_abc123": { ok: true, data: view },
       "POST /v1/agent/payments/pay_abc123/reject": {
         ok: false,
-        data: { error: { code: "feature_disabled", message: "Agent payments are disabled" } },
+        data: { statusCode: 503, code: "feature_disabled", message: "Agent payments are disabled" },
       },
     });
     const page = await listAgentPayments(api);
@@ -1046,6 +1046,52 @@ describe("error mapping and API client", () => {
     await assert.rejects(
       () => getAgentPayment(legacy, "pay_x"),
       (e) => e instanceof AgentPaymentsApiError && e.code === "not_found",
+    );
+  });
+
+  it("keeps flat REST capability_error + reason on 422 and gate errors without statusCode", async () => {
+    const api = fakeTransport({
+      "POST /v1/agent/payments/pay_x/dispatch/check": {
+        ok: false,
+        data: {
+          statusCode: 422,
+          code: "capability_error",
+          reason: "grant_unavailable",
+          message: "Payment grant is no longer active or sufficient",
+        },
+      },
+      "POST /v1/agent/payments/pay_x/approve": {
+        ok: false,
+        data: { code: "conflict", reason: "stale_version", message: "Payment version is stale" },
+      },
+      "POST /v1/agent/payments/pay_x/reject": {
+        ok: false,
+        data: { error: { code: "validation", reason: "bad_terms", message: "Terms invalid" } },
+      },
+      "GET /v1/agent/payments/pay_x": {
+        ok: false,
+        data: { statusCode: 422, message: "Unprocessable" },
+      },
+    });
+    await assert.rejects(
+      () => checkAgentPaymentDispatch(api, "pay_x", { claimId: "claim-1" }),
+      (e) =>
+        e instanceof AgentPaymentsApiError &&
+        e.code === "capability_error" &&
+        e.reason === "grant_unavailable" &&
+        /grant is no longer active/.test(e.message),
+    );
+    await assert.rejects(
+      () => approveAgentPayment(api, "pay_x", { expectedVersion: 3, expectedDigest: DIGEST }),
+      (e) => e instanceof AgentPaymentsApiError && e.code === "conflict" && e.reason === "stale_version",
+    );
+    await assert.rejects(
+      () => rejectAgentPayment(api, "pay_x", { expectedVersion: 3 }),
+      (e) => e instanceof AgentPaymentsApiError && e.code === "validation" && e.reason === "bad_terms",
+    );
+    await assert.rejects(
+      () => getAgentPayment(api, "pay_x"),
+      (e) => e instanceof AgentPaymentsApiError && e.code === "validation",
     );
   });
 });
@@ -1344,7 +1390,7 @@ describe("hardening round 2: pre-signer check, abandon, durable retry, external 
         fakeTransport({
           "POST /v1/agent/payments/pay_abc123/dispatch/check": {
             ok: false,
-            data: { error: { code: "capability_error", reason: "grant_unavailable", message: "Payment grant is no longer active or sufficient" } },
+            data: { statusCode: 422, code: "capability_error", reason: "grant_unavailable", message: "Payment grant is no longer active or sufficient" },
           },
         }),
         "pay_abc123",
@@ -1458,7 +1504,7 @@ describe("hardening round 3: N3 pre-signer admission and N4 durable attachment",
     const api = fakeTransport({
       "POST /v1/agent/payments/pay-1/submission": {
         ok: false,
-        data: { error: { code: "conflict", reason: "already_dispatched", message: "Payment was already dispatched" } },
+        data: { statusCode: 409, code: "conflict", reason: "already_dispatched", message: "Payment was already dispatched" },
       },
       "GET /v1/agent/payments/pay-1": { ok: true, data: recovered },
     });
@@ -1480,7 +1526,7 @@ describe("hardening round 3: N3 pre-signer admission and N4 durable attachment",
     const api = fakeTransport({
       "POST /v1/agent/payments/pay-1/submission": {
         ok: false,
-        data: { error: { code: "conflict", reason: "status_failed", message: "Payment is no longer executable" } },
+        data: { statusCode: 409, code: "conflict", reason: "status_failed", message: "Payment is no longer executable" },
       },
       "GET /v1/agent/payments/pay-1": { ok: true, data: failed },
     });
@@ -1595,7 +1641,7 @@ describe("hardening round 3: N3 pre-signer admission and N4 durable attachment",
     const api = fakeTransport({
       "POST /v1/agent/payments/pay-1/abandon": {
         ok: false,
-        data: { error: { code: "conflict", reason: "operation_admitted", message: "A signed operation was already admitted" } },
+        data: { statusCode: 409, code: "conflict", reason: "operation_admitted", message: "A signed operation was already admitted" },
       },
       "GET /v1/agent/payments/pay-1": { ok: true, data: stillSubmitting },
     });
@@ -1664,7 +1710,7 @@ describe("W5: read-only preflight UI model, EVM/Solana funding simulation", () =
     const off = fakeTransport({
       "POST /v1/agent/payments/pay_abc123/preflight": {
         ok: false,
-        data: { error: { code: "feature_disabled", reason: "preflight_disabled", message: "Payment preflight is disabled" } },
+        data: { statusCode: 503, code: "feature_disabled", reason: "preflight_disabled", message: "Payment preflight is disabled" },
       },
     });
     await assert.rejects(
@@ -1674,7 +1720,7 @@ describe("W5: read-only preflight UI model, EVM/Solana funding simulation", () =
     const conflict = fakeTransport({
       "POST /v1/agent/payments/pay_abc123/preflight": {
         ok: false,
-        data: { error: { code: "conflict", reason: "expired", message: "Payment request has expired" } },
+        data: { statusCode: 409, code: "conflict", reason: "expired", message: "Payment request has expired" },
       },
     });
     await assert.rejects(

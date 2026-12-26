@@ -7,7 +7,6 @@ import type {
   AdmitAgentPaymentDispatchRequest,
   AdmitAgentPaymentDispatchResponse,
   AgentPaymentDetailView,
-  AgentPaymentErrorBody,
   AgentPaymentErrorCode,
   AgentPaymentPage,
   AgentPaymentPreflightResponse,
@@ -65,20 +64,43 @@ const ERROR_CODES: ReadonlySet<string> = new Set([
   "validation",
 ]);
 
-function structuredError(data: unknown): AgentPaymentErrorBody["error"] | null {
-  if (typeof data !== "object" || data === null) return null;
-  const inner = (data as { error?: unknown }).error;
-  if (typeof inner !== "object" || inner === null) return null;
-  const e = inner as { code?: unknown; message?: unknown; reason?: unknown };
-  if (typeof e.code !== "string" || !ERROR_CODES.has(e.code)) return null;
+function codeOf(value: unknown): AgentPaymentErrorCode | null {
+  return typeof value === "string" && ERROR_CODES.has(value) ? (value as AgentPaymentErrorCode) : null;
+}
+
+function failureFromRecord(value: object): AgentPaymentFailure | null {
+  const e = value as { code?: unknown; message?: unknown; reason?: unknown };
+  const code = codeOf(e.code);
+  if (!code) return null;
+  const rawMessage = e.message;
+  const message = Array.isArray(rawMessage)
+    ? rawMessage.join(" ")
+    : typeof rawMessage === "string" && rawMessage
+      ? rawMessage
+      : "Payment request failed";
   return {
-    code: e.code as AgentPaymentErrorCode,
-    message: typeof e.message === "string" && e.message ? e.message : "Payment request failed",
+    code,
+    message,
     ...(typeof e.reason === "string" && e.reason ? { reason: e.reason } : {}),
   };
 }
 
-/** Map an ApiError-shaped body (legacy statusCode) when no structured error is present. */
+/**
+ * REST errors are flat: `{ statusCode, code, message, reason? }` from the
+ * controller or `{ code, reason?, message }` from the dispatch gate (no
+ * statusCode). The `{ error: { code, message, reason } }` envelope is only the
+ * MCP tool shape, kept as a fallback for older mocks/responses.
+ */
+function structuredError(data: unknown): AgentPaymentFailure | null {
+  if (typeof data !== "object" || data === null) return null;
+  const flat = failureFromRecord(data);
+  if (flat) return flat;
+  const inner = (data as { error?: unknown }).error;
+  if (typeof inner !== "object" || inner === null) return null;
+  return failureFromRecord(inner);
+}
+
+/** Map a bare ApiError-shaped body (legacy statusCode, no known code) to a failure. */
 function legacyError(data: unknown): AgentPaymentFailure {
   if (typeof data === "object" && data !== null && "statusCode" in data) {
     const status = (data as { statusCode?: unknown }).statusCode;
