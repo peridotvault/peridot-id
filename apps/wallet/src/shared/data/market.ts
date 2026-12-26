@@ -170,6 +170,16 @@ export async function estimateHistory(legs: HistoryLeg[], days: number): Promise
   return buildHistorySeries(legs, new Map(pairs.filter((p): p is [string, [number, number][]] => p[1] !== null)));
 }
 
+/** First-to-last move of a series (Home "Today" PnL); null when unavailable. */
+export function seriesChange(points: HistoryPoint[]): { change: number; pct: number } | null {
+  if (points.length < 2) return null;
+  const first = points[0].value;
+  const last = points[points.length - 1].value;
+  if (!Number.isFinite(first) || !Number.isFinite(last) || first <= 0) return null;
+  const change = last - first;
+  return { change, pct: (change / first) * 100 };
+}
+
 /**
  * Tick step of the total chart: one point per bucket, whatever granularity the
  * provider returned (CoinGecko gives 5 min, hourly or daily).

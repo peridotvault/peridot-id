@@ -2,7 +2,7 @@
 // Run: `node --test test/` from apps/wallet.
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { buildHistorySeries, mergePortfolioHistory, stepSeries } from "../src/shared/data/market.ts";
+import { buildHistorySeries, mergePortfolioHistory, seriesChange, stepSeries } from "../src/shared/data/market.ts";
 
 const H = 3_600_000;
 
@@ -47,6 +47,19 @@ describe("buildHistorySeries", () => {
   it("returns nothing when no leg has a history", () => {
     assert.deepEqual(buildHistorySeries([{ id: null, units: 0, valueUsd: 42 }], new Map()), []);
     assert.deepEqual(buildHistorySeries([], new Map()), []);
+  });
+});
+
+describe("seriesChange", () => {
+  it("reports the move from first to last point", () => {
+    assert.deepEqual(seriesChange([{ t: 0, value: 100 }, { t: 1, value: 110 }]), { change: 10, pct: 10 });
+    assert.deepEqual(seriesChange([{ t: 0, value: 200 }, { t: 1, value: 150 }]), { change: -50, pct: -25 });
+  });
+
+  it("is null without two points or a positive base", () => {
+    assert.equal(seriesChange([]), null);
+    assert.equal(seriesChange([{ t: 0, value: 100 }]), null);
+    assert.equal(seriesChange([{ t: 0, value: 0 }, { t: 1, value: 10 }]), null);
   });
 });
 

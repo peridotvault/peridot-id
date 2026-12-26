@@ -1,15 +1,15 @@
-import { useMemo, type CSSProperties } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { Pressable } from "../../shared/components/ui/Pressable";
 import { Section, SectionHead } from "../../shared/components/ui/Section";
 import { ArrowDownLeft, ArrowUpRight, ChartLine, Coins } from "../../shared/components/icons";
 import { useSelectedChains } from "../../shared/hooks/useSelectedChains";
-import { formatTotalParts, type Currency, type Rates } from "../../shared/data/currency";
-import { largestCoins, type Coin } from "../../feat/chain/utils/coins";
+import { formatAmount, formatFixed, formatTotalParts, type Currency, type Rates } from "../../shared/data/currency";
+import { historyAsset, largestCoins, type Coin } from "../../feat/chain/utils/coins";
+import { estimateHistory, seriesChange, type HistoryLeg } from "../../shared/data/market";
 import { AssetSection } from "../../feat/chain/components/AssetSection";
 import { useWideLayout } from "../../shared/hooks/useWideLayout";
 import { ProviderSelect } from "../../shared/components/shell/ProviderSelect";
 import { TopBar } from "../../shared/components/shell/TopBar";
-import { Card } from "../../shared/components/ui/Card";
 import { ActionTile } from "../../shared/components/ui/ActionTile";
 import { SkeletonBlock } from "../../shared/components/ui/Skeleton";
 import type { PortfolioData } from "../../feat/chain/hooks/usePortfolioData";
@@ -67,6 +67,8 @@ export function Home({
           <TotalBalanceSection
             currency={d.currency}
             totalValue={totalValue}
+            coins={coins}
+            rates={d.rates}
             loading={d.busy && d.balanceIdr === null}
           />
         </SectionHead>
@@ -134,23 +136,52 @@ export function Home({
   );
 }
 
-// Hero balance card: fiat + crypto total from calcTotal — no chart. The
-// integer leg scales with the card's own width and the formatted length
-// (`--balance-units`), so a long total shrinks instead of overflowing.
+// Hero balance: fiat + crypto total from calcTotal, no card, no chart. The
+// integer leg scales with the container's own width and the formatted length
+// (`--balance-units`), so a long total shrinks instead of overflowing. Below
+// it, today's move of the same holdings (24h price history, cash flat).
 function TotalBalanceSection({
   currency,
   totalValue,
+  coins,
+  rates,
   loading,
 }: {
   currency: Currency;
   totalValue: number;
+  coins: Coin[];
+  rates: Rates | null;
   loading: boolean;
 }) {
   const { prefix, int, frac, suffix } = formatTotalParts(totalValue, currency);
   const tail = `${frac}${suffix}`;
   const units = Math.max(1, prefix.length + int.length + tail.length * 0.55);
+  const legs = useMemo<HistoryLeg[]>(() => {
+    const fx = rates?.idrPerUsd ?? 16000;
+    const list: HistoryLeg[] = coins.map((c) => {
+      const units = Number(c.raw) / 10 ** c.decimals;
+      return { id: historyAsset(c), units, valueUsd: c.priceUsd === undefined ? 0 : units * c.priceUsd };
+    });
+    const coinsUsd = list.reduce((sum, l) => sum + l.valueUsd, 0);
+    const cashUsd = Math.max(0, totalValue / (currency === "USD" ? 1 : fx) - coinsUsd);
+    if (cashUsd > 0) list.push({ id: null, units: 0, valueUsd: cashUsd });
+    return list;
+  }, [coins, currency, rates?.idrPerUsd, totalValue]);
+  const [pnl, setPnl] = useState<{ change: number; pct: number } | null>(null);
+  useEffect(() => {
+    let alive = true;
+    if (loading) return;
+    setPnl(null);
+    void estimateHistory(legs, 1).then((points) => {
+      if (alive) setPnl(seriesChange(points));
+    }).catch(() => { if (alive) setPnl(null); });
+    return () => { alive = false; };
+  }, [legs, loading]);
+  const tone = pnl === null || pnl.change === 0
+    ? "text-muted-foreground"
+    : pnl.change < 0 ? "text-danger" : "text-success";
   return (
-    <Card className="flex flex-col p-4 balance-card">
+    <div className="balance-card flex flex-col gap-1">
       {/* No visible title: one h1 per screen still required, so it stays
           screen-reader-only. */}
       <h1 className="sr-only">Total Balance</h1>
@@ -159,16 +190,26 @@ function TotalBalanceSection({
           <SkeletonBlock className="h-16 w-40" />
         </div>
       ) : (
-        <div
-          className="balance-mega flex flex-row items-baseline whitespace-nowrap"
-          style={{ "--balance-units": units } as CSSProperties}
-          aria-label={`${prefix}${int}${tail}`}
-        >
-          <span className="font-sans font-semibold text-foreground">{prefix}{int}</span>
-          <span className="balance-mega-tail font-sans font-semibold text-muted-foreground">{tail}</span>
-        </div>
+        <>
+          <div
+            className="balance-mega flex flex-row items-baseline whitespace-nowrap"
+            style={{ "--balance-units": units } as CSSProperties}
+            aria-label={`${prefix}${int}${tail}`}
+          >
+            <span className="font-sans font-semibold text-foreground">{prefix}{int}</span>
+            <span className="balance-mega-tail font-sans font-semibold text-muted-foreground">{tail}</span>
+          </div>
+          <div className="flex flex-wrap items-baseline gap-x-2 font-sans text-sm">
+            <span className="text-muted-foreground">Today</span>
+            <span className={`font-medium tabular-nums ${tone}`}>
+              {pnl === null
+                ? "—"
+                : `${pnl.change > 0 ? "+" : ""}${formatAmount(pnl.change, currency)} (${pnl.pct > 0 ? "+" : ""}${formatFixed(pnl.pct, 2)}%)`}
+            </span>
+          </div>
+        </>
       )}
-    </Card>
+    </div>
   );
 }
 
