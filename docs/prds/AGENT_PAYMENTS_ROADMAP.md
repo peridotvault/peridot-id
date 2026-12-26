@@ -71,11 +71,11 @@ Report `/tmp/mcp-security-audit.md`. Verdict: **NOT SAFE for unrestricted produc
 
 ### Fix wave 17–20 result (final, `107f273f`)
 
-Independent re-review 2 (`/tmp/mcp-audit-rereview2.md`): **N1 and O1 fixed; all regressions intact; docs fixed with scope qualifications; no new confirmed security findings.** Verdict: controlled **mainnet-only pilot** is security-reasonable on source review. Testnet MCP/OAuth/agent-payment routes are disabled by design (404) until an authoritative mainnet status contract exists. Remaining manual/runtime items: all-login Google + fresh-claim/setup browser/mounted acceptance, real Postgres migration + concurrency verification (migrations incl. `20261223000000_mcp_oauth_consent_binding` unapplied), provider live gates/mock default off, edge/distributed throttling + resource-URL config validation.
+Independent re-review 2 (`/tmp/mcp-audit-rereview2.md`): **N1 and O1 fixed; all regressions intact; docs fixed with scope qualifications; no new confirmed security findings.** Verdict: controlled **mainnet-only pilot** is security-reasonable on source review. Testnet MCP/OAuth/agent-payment routes are disabled by design (404) until an authoritative mainnet status contract exists. Remaining manual/runtime items: all-login Google + fresh-claim/setup browser/mounted acceptance, real Postgres concurrency verification (migrations are applied — see deployment status below), provider live gates (simulated mock execution requires explicit `PID_AGENT_PAYMENTS_MOCK_EXECUTION=true`, default off), edge/distributed throttling + resource-URL config validation.
 
 | Wave | Work | Executor | Worktree / branch | State |
 |---|---|---|---|---|
-| 17 — MCP audit fixes | M1 active identity at MCP auth/exchange/refresh + delete revokes grants/codes/refresh; M2 disable MCP/OAuth/agent-payment routes on testnet (single-stack MVP); M3 live enabled-client check on bearer + refresh; L1 bind consent view to viewing PID; L2 bounded urlencoded parser for `/oauth/token` + HTTP test; L3 Google login resume for `/consent?request=`; L4 `env` param in consent/payment links; docs/insight + consent copy corrections | Claude Code (`mcp-hardening`, `t4c`) | merged in `dev` (`80eebec6`, rebased on top of newer dev commits) | done — API 14 MCP/OAuth suites/135 tests, wallet 352, sdk 120, solana 22, validators pass; new migration `20261223000000_mcp_oauth_consent_binding` unapplied |
+| 17 — MCP audit fixes | M1 active identity at MCP auth/exchange/refresh + delete revokes grants/codes/refresh; M2 disable MCP/OAuth/agent-payment routes on testnet (single-stack MVP); M3 live enabled-client check on bearer + refresh; L1 bind consent view to viewing PID; L2 bounded urlencoded parser for `/oauth/token` + HTTP test; L3 Google login resume for `/consent?request=`; L4 `env` param in consent/payment links; docs/insight + consent copy corrections | Claude Code (`mcp-hardening`, `t4c`) | merged in `dev` (`80eebec6`, rebased on top of newer dev commits) | done — API 14 MCP/OAuth suites/135 tests, wallet 352, sdk 120, solana 22, validators pass; migration `20261223000000_mcp_oauth_consent_binding` applied (see deployment status) |
 | 18 — MCP audit fix verification | Independent re-review of M1–M3 + L1–L4 + regressions | Codex (`mcp-rereview`, `t4g`) | worktree removed | done — M2/M3/L1/L2/L4 fixed; M1 partial (O1 concurrent issuance), L3 partial (N1 Google resume URL overwritten) |
 | 19 — MCP residual fixes | N1 (consent resume URL ownership/address-bar race + regression test), O1 (serialize identity cleanup with code exchange/refresh/consent issuance via identity row FOR UPDATE/transaction), docs claims | Claude Code (`mcp-hardening-2`, `t4j`) | merged in `dev` (`107f273f`) | done — API OAuth/MCP/identity suites 82 tests, wallet 356, validators pass |
 | 20 — MCP residual verification | Independent re-review of N1/O1 + regressions | Codex (`mcp-rereview-2`, `t4m`) | worktree removed | done — N1/O1 fixed, regressions intact, no new confirmed security findings; controlled mainnet-only pilot security-reasonable on source review |
@@ -83,9 +83,10 @@ Independent re-review 2 (`/tmp/mcp-audit-rereview2.md`): **N1 and O1 fixed; all 
 ## Final verification status (2026-12-20, after `1743cd9c`)
 
 Independent Codex re-review 6 (`/tmp/agent-payments-rereview6.md`): **N10, N11, ChainRpc hook fixed; all prior regression checks intact; no remaining in-scope real-funding safety blocker found; no new findings.** Source unchanged by reviewer.
-- Qualification: migrations are additive and aligned with Prisma schema, but were never executed against a real Postgres. `20261222000000_relayer_prepared_tx` was updated in place (unapplied); if it was applied anywhere already, its added columns require a new follow-up migration. Legacy ambiguous relayer rows (NULL protocol) park and need operator exact-identity/conclusive evidence handling.
-- Remaining out-of-scope/known limits: Phase 0 live provider gates (NEAR entitlement, funded validation, refund, privacy), mock-only provider with default-off feature flags, OAuth consent source selection EVM-only, no provider webhook route, pre-existing generic `execute/execute-batch` paths not lease-rewritten, documented external EOA no-on-chain-deadline boundary, heartbeat relies on Node timers.
-- Dev DB migration still pending deliberate apply: `pnpm --filter @peridotvault/pid-api exec prisma migrate deploy` (applies all three agent-payments/relayer migrations).
+- Qualification: migrations are additive and aligned with Prisma schema; they were verified on a scratch DB before merge and are now applied everywhere (local 103/103, deployed stacks — see deployment status). `20261222000000_relayer_prepared_tx` was updated in place before being applied; if an older pre-application snapshot exists outside local/deployed DBs, re-run `prisma migrate deploy` from the current branch rather than reusing that snapshot. Legacy ambiguous relayer rows (NULL protocol) park and need operator exact-identity/conclusive evidence handling.
+- Remaining out-of-scope/known limits: Phase 0 live provider gates (NEAR entitlement, funded validation, refund, privacy), mock-only provider (simulated mock execution requires explicit `PID_AGENT_PAYMENTS_MOCK_EXECUTION=true`, default off; no enable/disable feature flag), no provider webhook route, pre-existing generic `execute/execute-batch` paths not lease-rewritten, documented external EOA no-on-chain-deadline boundary, heartbeat relies on Node timers.
+- OAuth consent account selection now covers both EVM (`eip155`) and Solana accounts as payment sources.
+- Dev DB migration status: applied — local `prisma migrate status` reports 103 migrations, schema up to date; deployed API containers run `prisma migrate deploy` at boot.
 
 ## Fifth re-review result (2026-12-20, after `2c5c3106`)
 
@@ -142,9 +143,9 @@ Reviewer Codex against `fa34b42..98a3f0c3`: 0 critical, 3 high, 5 medium, 1 low.
 - Shared seam `apps/api/src/shared/agent-payments.ts`, wired via `AgentPaymentsBridgeModule` in `app.module.ts`; money domain `apps/api/src/modules/money/{api,schemas,services,repositories}/agent-payments`; provider contract + `MockPaymentProvider` in `apps/api/src/integrations/payments` (no live provider).
 - MCP: `payments:request` added; `parseScope` omitted/empty = non-payment defaults (`wallet:read`, `rebalance:write`, `risk:write`); 4 tools through the seam; live grant + source checks; non-disclosing not-found.
 - REST `/v1/agent/payments/*` first-party session only (`FirstPartySessionGuard` rejects app/SSO/MCP bearers); approve/reject/submission CSRF; receipt only for corroborated completed/refunded.
-- No feature-toggle env flag: agent payments and preflight are always enabled; revoke the grant or disable the provider to stop flow.
+- No feature-toggle env flag: agent payments and preflight are always enabled; revoke the grant or remove the OAuth client to stop flow. Simulated mock execution requires an explicit `PID_AGENT_PAYMENTS_MOCK_EXECUTION=true` (default off; the wallet refuses simulated plans).
 - Verified by orchestrator: backend architecture validator pass; agent-payment + MCP + scope specs 27/27 pass (agent reported full API 1445 pass, typecheck pass).
-- Follow-ups: run `pnpm --filter @peridotvault/pid-api exec prisma migrate deploy` against the dev DB before using the API (migration was verified on a scratch DB only); OAuth consent account selection still EVM-only (source grant model incomplete); no provider webhook route yet (reconciliation on submission/reads; `notifyDeposit` hook present); provider is mock-only until Phase 3.
+- Follow-ups: migrations applied (see deployment status); OAuth consent account selection now covers EVM (`eip155`) and Solana accounts (Phase 1 note: was EVM-only); no provider webhook route yet (reconciliation on submission/reads; `notifyDeposit` hook present); provider is mock-only until Phase 3, and simulated mock execution requires explicit `PID_AGENT_PAYMENTS_MOCK_EXECUTION=true` (default off).
 
 ## Phase 0 public evidence — result (2026-12-20)
 
@@ -169,6 +170,14 @@ Commit `2ba4ba0` (`feat(agent-payments): contract types and schema` on `feat/age
 - Prisma `AgentPaymentIntent` / `AgentPaymentAttempt` / `AgentPaymentEvent` + enum, additive migration `20261220000000_agent_payments` (TIMESTAMPTZ, BigInt base units, unique idempotency `(pid, clientId, grantId, environment, idempotencyKey)`, unique dispatch claim, append-only trigger).
 - REST routes: `GET /v1/agent/payments`, `GET /:id`, `POST /:id/approve` `{expectedVersion, expectedDigest}`, `POST /:id/reject` `{expectedVersion}`, `POST /:id/submission` `{expectedVersion, signedOperationRef, chainTxHash}`, `GET /:id/receipt`. `approvalUrl = <WALLET_URL>/agent/payments/<id>`.
 - Wallet agent may not edit the contract types; contract gaps are reported to `t7`.
+
+## Deployment status (2026-12-24 / 2026-12-26)
+
+- **Migrations:** all migrations (including `20261223000000_mcp_oauth_consent_binding`, agent-payments, and relayer) are applied. Local `prisma migrate status`: 103/103 up to date. Deployed API containers run `prisma migrate deploy && node dist/main.js` at boot.
+- **Deployed API:** SHA `2ecbc4f5` on main and test (deployed 2026-12-24); `origin/main` = `origin/test` = `origin/dev` = `2ecbc4f5`. `GET https://api.peridot.id/v1/health` and `GET https://testnet-api.peridot.id/v1/health` both return `ok` with `sha: 2ecbc4f5`.
+- **MCP surface:** mainnet authenticated wallet MCP is live at `https://api.peridot.id/mcp` (OAuth 2.1 + PKCE; built-in `chatgpt`/`claude` clients; resource URL `<API_URL>/mcp`). Testnet answers 404 for `/mcp`, `/oauth/*`, `/.well-known/oauth-*`, `/v1/agent/*`.
+- **Docs MCP canister:** live at `https://mcp.peridot.id` (ICP canister `apps/mcp`, 4 docs tools — not the authenticated wallet MCP).
+- **2026-12-26:** MCP docs canister cycles topped up (+10T); record in `apps/mcp/docs/topup-runbook.md`.
 
 ## Doing the merge
 

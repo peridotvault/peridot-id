@@ -3,16 +3,19 @@ title: Insight
 description: What AI assistants can read, request, and how to disconnect one
 ---
 
-Insight is where you see which AI assistants (MCP clients such as ChatGPT) can
-read this identity, and revoke any of them. Connections start in the assistant's
-own connector settings — PeridotID never asks for a password, key or seed phrase.
+Connections are listed and revoked in **Settings → AI assistants** (also
+reachable from the Insight tab and the Home ChatGPT card). Connections start in
+the assistant's own connector settings — PeridotID never asks for a password,
+key or seed phrase.
 
 Consent asks for the scopes listed below (read tools plus any write-preference
 or payment scopes you approve). It never grants spending power: no MCP tool can
 approve, sign or move funds; only a transaction signature made in the wallet
-moves funds. The consent screen shows the signed-in PID, the stack environment
-and the exact client, scopes and selectable accounts; consent is bound to that
-PID (switching accounts requires reloading the request).
+moves funds. The consent screen shows the signed-in PID, the stack environment,
+the exact client (`clientName` and `clientId`), the redirect URI, the resource
+URL, the consent expiry, the scopes, and the selectable accounts — both EVM
+(`eip155`) and Solana accounts as payment sources. Consent is bound to that PID
+(switching accounts requires reloading the request).
 
 ## Connect an assistant
 
@@ -51,7 +54,7 @@ exactly — there is no dynamic client registration. Refresh requests may narrow
 | `wallet:read` | Read your PID, display name, linked provider names and Asset Classification research/recommendations |
 | `payments:read` | Read payment requests and receipts this connection created for you |
 | `payments:request` | Request a payment for your review in PeridotID — never approves, signs or sends it |
-| `rebalance:write` | Update saved rebalance target tokens — never moves funds |
+| `rebalance:write` | Update saved rebalance target token symbols per class — never moves funds |
 | `risk:write` | Update your saved risk profile level — never moves funds |
 
 Payment scopes are never granted by default: they must be explicitly requested,
@@ -59,9 +62,13 @@ and existing grants are not retroactively extended.
 
 ### Tools
 
-All ten tools are declared on the MCP surface. Payment tools are bounded to
-requests this connection created and remain subject to the deployment's agent
-payments flag (default off; the bundled provider is a mock).
+All ten tools are always declared on the MCP surface. Payment tools are bound to
+requests created by this connection. There is no feature enable/disable flag for
+agent payments: the provider is selected with `PID_PAYMENT_PROVIDER` (default
+`mock`), and simulated mock execution requires an explicit
+`PID_AGENT_PAYMENTS_MOCK_EXECUTION=true` (default off; the wallet refuses
+simulated plans). Kill switches are grant revocation, removing the client from
+`MCP_OAUTH_CLIENTS`, or not configuring a live provider.
 
 | Tool | Scope | Read-only |
 |---|---|---|
@@ -111,8 +118,13 @@ your own list. The wallet must be signed in on the same browser to approve the
 consent screen; the connection then appears in **Settings → AI assistants**.
 The wallet's **Settings → AI assistants → Connect ChatGPT** (or **Connect
 Claude**) shortcut copies the server URL and opens the connector settings for
-you. A local `http://localhost:3300/mcp` URL is shown with a warning: cloud
-connectors need a public HTTPS URL (tunnel the API and set `MCP_RESOURCE_URL`).
+you. The settings URLs can be overridden per wallet build with the optional
+`VITE_CHATGPT_CONNECT_URL` and `VITE_CLAUDE_CONNECT_URL` variables: only
+`https` URLs on `chatgpt.com`/`chat.openai.com` (ChatGPT) and `claude.ai`
+(Claude) are accepted; missing, invalid or off-host values fall back to the
+built-in defaults. A local `http://localhost:3300/mcp` URL is shown with a
+warning: cloud connectors need a public HTTPS URL (tunnel the API and set
+`MCP_RESOURCE_URL`).
 Consent links survive login (including the Google OAuth round trip) in the same
 tab: after Google returns to `/`, the wallet restores the canonical
 `/consent?request=<uuid>&env=<mode>` address and reopens the consent screen. The
@@ -141,8 +153,9 @@ is a live kill switch for that client: its existing access tokens are rejected
 at the next request and its refresh tokens are rejected and the grant revoked.
 Clients still present in the allowlist keep working. Unsetting the variable
 returns to the built-in default clients — that is not a disable operation.
-Agent payments have no feature-toggle env flag; use grant revocation or client
-removal to stop new payment requests/dispatch.
+Agent payments have no feature-toggle env flag; use grant revocation, client
+removal, or not configuring a live provider to stop new payment
+requests/dispatch.
 
 ## Operator configuration
 
@@ -150,10 +163,15 @@ removal to stop new payment requests/dispatch.
 |---|---|
 | `MCP_OAUTH_CLIENTS` | JSON array of `{ clientId, name, redirectUris }`; empty/unset uses the built-in ChatGPT/Claude public clients, `[]` disables all clients (including existing access/refresh), malformed values fail closed |
 | `MCP_RESOURCE_URL` | Explicit public `/mcp` URL; defaults to `<API_URL>/mcp` |
+| `PID_PAYMENT_PROVIDER` | Agent-payments provider adapter: `mock` (default) or `near_intents` (live-capable; fails closed at boot unless `NEAR_INTENTS_API_KEY` or `NEAR_INTENTS_JWT` and allowlists are configured). Belongs to agent-payments deployment config |
+| `PID_AGENT_PAYMENTS_MOCK_EXECUTION` | Simulated mock-provider execution: requires an explicit `true`; default off (anything else refuses simulated plans; the wallet also refuses simulated plans). Belongs to agent-payments deployment config |
 
 Register each client's exact redirect URI from its documentation. Plain `http`
 is accepted only for loopback hosts, so a local client works and a remote one
-cannot be downgraded.
+cannot be downgraded. Consent account selection covers both EVM (`eip155`) and
+Solana accounts as payment sources. The MCP surface is mainnet-only: the testnet
+stack answers `404` for `/mcp`, `/oauth/*`, `/.well-known/oauth-*` and
+`/v1/agent/*`.
 
 ### Fixed timings
 
