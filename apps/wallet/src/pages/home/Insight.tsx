@@ -341,16 +341,34 @@ function TargetHatchBar({ x, y, width, height, payload }: BarShapeProps) {
   );
 }
 
+// Darker fills so the light foreground hatch stays clearly visible.
+const ALLOCATION_STATUS = {
+  onTarget: { tone: "text-success", fill: "#2e7d5b", label: "On target" },
+  over: { tone: "text-danger", fill: "#9c3b38", label: "Over" },
+  under: { tone: "text-risk-moderate", fill: "#8f6b1f", label: "Under" },
+} as const;
+
+/** Status colours from the bar chart and Blueprint class titles. */
+const ALLOCATION_STATUS_LEGEND = [ALLOCATION_STATUS.over, ALLOCATION_STATUS.under, ALLOCATION_STATUS.onTarget];
+
+function AllocationLegend() {
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 font-sans text-xs text-muted-foreground">
+      {ALLOCATION_STATUS_LEGEND.map((status) => (
+        <span key={status.label} className="flex items-center gap-1.5">
+          <span className="h-2 w-2 shrink-0 rounded-sm" style={{ backgroundColor: status.fill }} />
+          {status.label}
+        </span>
+      ))}
+    </div>
+  );
+}
+
 /** Over/under/on-target band shared by the bar chart and Blueprint class rows. */
 function allocationStatus(actual: number, goal: number) {
   const gap = (actual - goal) * 100;
   const onTarget = Math.abs(gap) <= driftTolerancePts(goal * 100);
-  // Darker fills so the light foreground hatch stays clearly visible.
-  return onTarget
-    ? { tone: "text-success", fill: "#2e7d5b", label: "On target" }
-    : gap > 0
-      ? { tone: "text-danger", fill: "#9c3b38", label: "Over" }
-      : { tone: "text-risk-moderate", fill: "#8f6b1f", label: "Under" };
+  return onTarget ? ALLOCATION_STATUS.onTarget : gap > 0 ? ALLOCATION_STATUS.over : ALLOCATION_STATUS.under;
 }
 
 /** Current bars with the hatched target overlay. */
@@ -1436,8 +1454,9 @@ export function Insight({
         <SectionHead className="flex flex-col gap-4 pt-0">
           <Card className="flex flex-col gap-4 p-4">
             <AllocationBars slices={buckets} target={targetSlices} />
+            <AllocationLegend />
           </Card>
-          <div className="flex flex-col gap-3">
+          <div className="flex flex-col gap-4">
             <div className="flex items-center justify-between gap-3">
               <span className="flex flex-wrap items-center gap-x-2">
                 <h3 className="font-sans text-sm font-semibold text-foreground">Blueprint</h3>
@@ -1458,33 +1477,29 @@ export function Insight({
                 }}
               />
             </div>
-            {blueprintGroups.length === 0 ? (
-              <p className="text-xs leading-5 text-muted-foreground">
-                {blueprintMode === "manual" ? "Add tokens to build your target mix." : "Targets follow your risk profile."}
-              </p>
-            ) : (
-              <div className="flex flex-col gap-3">
-                {blueprintGroups.map((group) => {
+            <Card className="flex flex-col gap-4 p-4">
+              {blueprintGroups.length === 0 ? (
+                <p className="text-xs leading-5 text-muted-foreground">
+                  {blueprintMode === "manual" ? "Add tokens to build your target mix." : "Targets follow your risk profile."}
+                </p>
+              ) : (
+                blueprintGroups.map((group) => {
                   const status = allocationStatus(group.actual, group.goal);
                   return (
                     <div key={group.bucket} className="flex flex-col gap-2">
                       <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="flex min-w-0 items-center gap-2 text-foreground">
-                          <span className="h-2 w-2 shrink-0 rounded-sm" style={{ backgroundColor: status.fill }} />
-                          <span className="truncate font-medium">{group.bucket}</span>
-                        </span>
+                        <span className={`truncate font-medium ${status.tone}`}>{group.bucket}</span>
                         <span className="flex shrink-0 items-center gap-2 font-sans tabular-nums">
                           <span className={status.tone}>{pct(group.actual)}</span>
                           <span className="text-muted-foreground">{pct(group.goal)}</span>
-                          <span className={`font-medium ${status.tone}`}>{status.label}</span>
                         </span>
                       </div>
                       {group.rows.length > 0 && <BlueprintRows rows={group.rows} />}
                     </div>
                   );
-                })}
-              </div>
-            )}
+                })
+              )}
+            </Card>
           </div>
         </SectionHead>
       </Section>
@@ -1894,7 +1909,7 @@ export function Insight({
               </div>
             ) : (
               <>
-                <Card className="flex flex-col gap-3 p-4">
+                <Card className="flex flex-col gap-4 p-4">
                   <div className="flex flex-col gap-2">
                     <span className="text-sm text-foreground">Allocation</span>
                     <RadioGroup
