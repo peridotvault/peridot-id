@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { Pressable } from "../../shared/components/ui/Pressable";
 import { Section, SectionHead } from "../../shared/components/ui/Section";
-import { ArrowDownLeft, ArrowUpRight, ChartLine, Coins } from "../../shared/components/icons";
+import { ArrowDownLeft, ArrowUpRight, ChartLine, ChevronRight, Coins } from "../../shared/components/icons";
 import { useSelectedChains } from "../../shared/hooks/useSelectedChains";
 import { formatAmount, formatFixed, formatTotalParts, type Currency, type Rates } from "../../shared/data/currency";
 import { historyAsset, largestCoins, type Coin } from "../../feat/chain/utils/coins";
@@ -29,6 +29,8 @@ interface HomeProps {
   /** "+ Add Provider" in the source picker (desktop mount; the phone header
    *  carries the same picker). */
   goAddProvider: () => void;
+  /** Opens the AI assistants (MCP) page at /agents. */
+  goAiAssistants: () => void;
   /** Opens the coin detail (or full history) screen. */
   onOpenCoin: (coin: Coin, screen?: "coin-detail" | "coin-history") => void;
 }
@@ -42,6 +44,7 @@ export function Home({
   goTokens,
   goPasskeys,
   goAddProvider,
+  goAiAssistants,
   onOpenCoin,
 }: HomeProps) {
   const wide = useWideLayout();
@@ -77,28 +80,38 @@ export function Home({
         {/* Balance + actions are one block: no rail between them. */}
         <QuickActions onSend={goSend} onReceive={goReceive} onSwap={goSwap} onInsight={goInsight} />
         <div className="px-6 pb-6">
-          <Card className="relative isolate flex items-center gap-3 overflow-hidden p-4">
-            <AsciiRidges
-              exposure={0.5}
-              gain={2}
-              elementSize={12}
-              opacity={0.6}
-              layers={6}
-              detail={3}
-              hasCursorInteraction={false}
-            />
-            <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-elevated text-foreground">
-              <OpenAiMark className="h-5 w-5" />
-            </div>
-            <div className="relative flex min-w-0 flex-col gap-0.5">
-              <span className="font-sans text-sm font-semibold text-foreground">
-                Ask ChatGPT about your portfolio
-              </span>
-              <span className="font-sans text-xs leading-5 text-muted-foreground">
-                Connect PeridotID&apos;s MCP to your AI agent for everything you need.
-              </span>
-            </div>
-          </Card>
+          <Pressable
+            className="group w-full text-left"
+            onPress={goAiAssistants}
+            accessibilityLabel="Ask ChatGPT about your portfolio — open AI assistants"
+          >
+            <Card className="announcement-card relative isolate flex items-center gap-3 overflow-hidden border-accent/40 p-4 transition duration-200 ease-out group-hover:border-accent group-hover:brightness-110 group-active:scale-[0.99] motion-reduce:transition-none motion-reduce:group-active:scale-100">
+              <AsciiRidges
+                color="#87ee83"
+                exposure={0.8}
+                gain={3}
+                elementSize={12}
+                opacity={1}
+                layers={8}
+                detail={3}
+                hasCursorInteraction={false}
+                containerOpacity={0.6}
+                veil={false}
+              />
+              <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-background/50 text-foreground">
+                <OpenAiMark className="h-5 w-5" />
+              </div>
+              <div className="relative flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="font-sans text-sm font-semibold text-foreground">
+                  Ask ChatGPT about your portfolio
+                </span>
+                <span className="font-sans text-xs leading-5 text-foreground/75">
+                  Connect PeridotID&apos;s MCP to your AI agent for everything you need.
+                </span>
+              </div>
+              <ChevronRight size={18} className="relative shrink-0 text-foreground/80" />
+            </Card>
+          </Pressable>
         </div>
       </Section>
 

@@ -253,6 +253,10 @@ export interface AsciiRidgesProps {
   rotation?: number;
   grain?: number;
   opacity?: number;
+  /** Opacity of the whole backdrop layer (default 0.25). */
+  containerOpacity?: number;
+  /** Blend top/bottom edges into the app background with a dark veil (default true). */
+  veil?: boolean;
   paused?: boolean;
 }
 
@@ -588,7 +592,7 @@ export const AsciiRidgesGL: React.FC<AsciiRidgesProps> = (props) => {
         right: 0,
         bottom: 0,
         overflow: "hidden",
-        opacity: 0.25,
+        opacity: props.containerOpacity ?? 0.25,
         // Backdrop only: z-index -1 keeps the ridges behind the form. Without
         // it an absolute wrapper paints above static siblings (the buttons),
         // which made every filled surface look translucent.
@@ -598,18 +602,20 @@ export const AsciiRidgesGL: React.FC<AsciiRidgesProps> = (props) => {
     >
       <canvas ref={canvasRef} style={{ width: "100%", height: "100%" }} />
       {/* Black veil: melts the ridges into the app background, soft like the web hero. */}
-      <div
-        style={{
-          position: "absolute",
-          top: 0,
-          left: 0,
-          right: 0,
-          bottom: 0,
-          pointerEvents: "none",
-          background:
-            "linear-gradient(to bottom, #151515 0%, transparent 25%, transparent 80%, #151515 100%)",
-        }}
-      />
+      {props.veil !== false && (
+        <div
+          style={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            pointerEvents: "none",
+            background:
+              "linear-gradient(to bottom, #151515 0%, transparent 25%, transparent 80%, #151515 100%)",
+          }}
+        />
+      )}
     </div>
   );
 };
@@ -840,7 +846,7 @@ const AsciiRidges2D: React.FC<AsciiRidgesProps> = (props) => {
         right: 0,
         bottom: 0,
         overflow: "hidden",
-        opacity: 0.25,
+        opacity: props.containerOpacity ?? 0.25,
         // Backdrop only: z-index -1 keeps the ridges behind the form. Without
         // it an absolute wrapper paints above static siblings (the buttons),
         // which made every filled surface look translucent.
@@ -849,18 +855,20 @@ const AsciiRidges2D: React.FC<AsciiRidgesProps> = (props) => {
       }}
     >
       <canvas ref={canvasRef} style={{ width: "100%", height: "100%" }} />
-      <div
-        style={{
-          position: "absolute",
-          top: 0,
-          left: 0,
-          right: 0,
-          bottom: 0,
-          pointerEvents: "none",
-          background:
-            "linear-gradient(to bottom, #151515 0%, transparent 25%, transparent 80%, #151515 100%)",
-        }}
-      />
+      {props.veil !== false && (
+        <div
+          style={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            pointerEvents: "none",
+            background:
+              "linear-gradient(to bottom, #151515 0%, transparent 25%, transparent 80%, #151515 100%)",
+          }}
+        />
+      )}
     </div>
   );
 };

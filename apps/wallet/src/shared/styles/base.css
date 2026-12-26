@@ -534,4 +534,15 @@ textarea::placeholder {
   .balance-mega-tail {
     font-size: 0.5em;
   }
+
+  /* Home ChatGPT announcement: a distinct peridot-green surface with its own
+     glow, so it reads as a tappable promo next to neutral cards. */
+  .announcement-card {
+    background-image:
+      radial-gradient(120% 160% at 8% 0%, color-mix(in oklab, var(--color-accent) 38%, transparent) 0%, transparent 55%),
+      linear-gradient(125deg, #0e3524 0%, #16583b 50%, #0b2418 100%);
+  }
+  .announcement-card:hover {
+    box-shadow: 0 12px 30px -18px var(--color-accent);
+  }
 }
