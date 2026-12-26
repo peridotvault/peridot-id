@@ -38,14 +38,17 @@ authority).
 |---|---|
 | `GET /.well-known/oauth-authorization-server` | Authorization-server metadata |
 | `GET /.well-known/oauth-protected-resource` | Resource metadata (discovered from the `/mcp` 401) |
+| `GET /.well-known/oauth-protected-resource/mcp` | Same resource metadata at the RFC 9728 path-suffix form |
+| `POST /oauth/register` | RFC 7591 dynamic registration for local code agents (loopback redirect URIs only) |
 | `GET /oauth/authorize` | Browser entry; redirects to the consent screen with `request` and `env` |
 | `GET /oauth/consent/:requestId` | Renders the pending request for the signed-in owner (binds the request to that PID) |
 | `POST /oauth/authorize/consent` | Allow or deny, with the selected accounts; must come from the PID that viewed the request |
 | `POST /oauth/token` | `authorization_code` and `refresh_token` grants. Accepts JSON and standard `application/x-www-form-urlencoded` (64kb cap, non-extended; duplicate keys rejected) |
 
 Clients must use PKCE `S256`, and every redirect URI must match a registered one
-exactly — there is no dynamic client registration. Refresh requests may narrow
-`scope`; a supplied `client_id` or `resource` must match the grant/server.
+exactly. Remote clients are operator-registered (`MCP_OAUTH_CLIENTS`); local code
+agents register dynamically over loopback (see below). Refresh requests may
+narrow `scope`; a supplied `client_id` or `resource` must match the grant/server.
 
 ### Scopes
 
@@ -130,6 +133,35 @@ tab: after Google returns to `/`, the wallet restores the canonical
 `/consent?request=<uuid>&env=<mode>` address and reopens the consent screen. The
 link carries `env=mainnet|testnet` so the wallet addresses the issuing stack.
 
+### Connect a local code agent (Claude Code, Codex, any MCP client)
+
+Local code agents use the same MCP server URL and OAuth consent flow, with
+dynamic client registration (RFC 7591) so any local client with a loopback
+callback works — no operator pre-registration and no client secret:
+
+- Claude Code: `claude mcp add --transport http peridot-id https://api.peridot.id/mcp`
+  then open `/mcp` in Claude Code and authenticate. The browser opens the
+  PeridotID consent screen; approve it while signed in to the wallet on the same
+  browser.
+- Codex CLI: `codex mcp add peridot-id --url https://api.peridot.id/mcp` then
+  `codex mcp login peridot-id` (client registration `auto` chooses DCR).
+- Any other MCP client: connect to `https://api.peridot.id/mcp`, follow the
+  `401` `WWW-Authenticate` discovery to `/.well-known/oauth-protected-resource`,
+  register its loopback redirect URI at `POST /oauth/register`, open the
+  authorization URL in a browser, approve consent, then exchange the code with
+  PKCE `S256` at `POST /oauth/token`.
+
+Dynamic registration accepts **loopback redirect URIs only**
+(`http://localhost:<port>/…`, `127.0.0.1`, `[::1]`), public clients
+(`token_endpoint_auth_method: none`), `authorization_code` plus optionally
+`refresh_token`, and `response_type=code`. The returned opaque `client_id` is
+HMAC-signed and self-describing (no database row, no client secret). The owner
+still signs in and approves the consent screen in the wallet before any token is
+issued; consent shows the client name, exact `client_id` and loopback redirect
+URI. Setting `MCP_OAUTH_CLIENTS=[]` (or malformed JSON) disables all clients,
+including dynamic registration and existing dynamic grants. Local dev:
+`http://localhost:3300/mcp` (the consent screen is on the wallet origin).
+
 There is deliberately no tool that reads RPC, builds calldata, fetches a URL,
 runs SQL or signs an arbitrary message. Tool results are bounded, and a scope the
 grant does not carry is refused per call. Tool arguments accept only own
@@ -161,7 +193,7 @@ requests/dispatch.
 
 | Variable | Purpose |
 |---|---|
-| `MCP_OAUTH_CLIENTS` | JSON array of `{ clientId, name, redirectUris }`; empty/unset uses the built-in ChatGPT/Claude public clients, `[]` disables all clients (including existing access/refresh), malformed values fail closed |
+| `MCP_OAUTH_CLIENTS` | JSON array of `{ clientId, name, redirectUris }`; empty/unset uses the built-in ChatGPT/Claude public clients, `[]` disables all clients (including local dynamic registration and existing access/refresh), malformed values fail closed. A non-empty list adds operator clients while loopback dynamic registration stays enabled |
 | `MCP_RESOURCE_URL` | Explicit public `/mcp` URL; defaults to `<API_URL>/mcp` |
 | `PID_PAYMENT_PROVIDER` | Agent-payments provider adapter: `mock` (default) or `near_intents` (live-capable; fails closed at boot unless `NEAR_INTENTS_API_KEY` or `NEAR_INTENTS_JWT` and allowlists are configured). Belongs to agent-payments deployment config |
 | `PID_AGENT_PAYMENTS_MOCK_EXECUTION` | Simulated mock-provider execution: requires an explicit `true`; default off (anything else refuses simulated plans; the wallet also refuses simulated plans). Belongs to agent-payments deployment config |

@@ -1420,7 +1420,8 @@ export class AgentPaymentsService implements AgentPaymentsPort {
   }
 
   private clientEnabled(clientId: string): boolean {
-    return isMcpClientEnabled(this.config.get<string>("MCP_OAUTH_CLIENTS"), clientId);
+    const dcrSecret = this.config.get<string>("JWT_ACCESS_SECRET") ?? undefined;
+    return isMcpClientEnabled(this.config.get<string>("MCP_OAUTH_CLIENTS"), clientId, dcrSecret);
   }
 
   private async loadGrantOrThrow(

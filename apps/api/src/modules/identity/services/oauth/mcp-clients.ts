@@ -4,9 +4,16 @@
 export {
   DEFAULT_MCP_CLIENTS,
   MCP_SCOPES,
+  McpClientRegistrationError,
   isMcpClientEnabled,
+  isLoopbackRedirectUri,
+  mcpDcrEnabled,
   parseMcpClients,
   parseScope,
+  resolveMcpClient,
+  sealDynamicMcpClient,
+  unsealDynamicMcpClient,
+  validateDynamicClientRegistration,
   type McpOAuthClient,
   type McpScope,
 } from "../../../../shared/mcp-clients";

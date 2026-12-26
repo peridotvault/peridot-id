@@ -176,11 +176,14 @@ function fakePrisma() {
   return { db, codes, grants, refresh, requests, seedCode, seedRequest };
 }
 
-async function createApp(network: "mainnet" | "testnet" = "mainnet") {
+async function createApp(
+  network: "mainnet" | "testnet" = "mainnet",
+  opts: { clients?: string } = {},
+) {
   const fake = fakePrisma();
   const config = {
     get: (key: string, def?: unknown) => {
-      if (key === "MCP_OAUTH_CLIENTS") return CLIENTS;
+      if (key === "MCP_OAUTH_CLIENTS") return opts.clients ?? CLIENTS;
       if (key === "API_URL") return "https://api.peridot.id";
       if (key === "WALLET_URL") return "https://peridot.id";
       if (key === "PID_NETWORK") return network;
@@ -423,6 +426,7 @@ describe("OAuth discovery, authorize and consent HTTP surface", () => {
         authorization_response_iss_parameter_supported: true,
         scopes_supported: MCP_SCOPES,
         resource: RESOURCE,
+        registration_endpoint: "https://api.peridot.id/oauth/register",
       });
 
       const protectedResource = await request(app.getHttpServer()).get(
@@ -435,6 +439,13 @@ describe("OAuth discovery, authorize and consent HTTP surface", () => {
         scopes_supported: MCP_SCOPES,
         bearer_methods_supported: ["header"],
       });
+
+      // RFC 9728 path-suffix form (clients that derive <origin>/.well-known/oauth-protected-resource/mcp).
+      const protectedResourcePath = await request(app.getHttpServer()).get(
+        "/.well-known/oauth-protected-resource/mcp",
+      );
+      expect(protectedResourcePath.status).toBe(200);
+      expect(protectedResourcePath.body).toEqual(protectedResource.body);
     } finally {
       await app.close();
     }
@@ -541,6 +552,157 @@ describe("OAuth discovery, authorize and consent HTTP surface", () => {
       expect(invalid.status).toBe(400);
     } finally {
       await app.close();
+    }
+  });
+});
+
+describe("Dynamic client registration for local code agents (RFC 7591)", () => {
+  const LOOPBACK = "http://localhost:53682/callback";
+  const LOOPBACK_2 = "http://127.0.0.1:53683/callback";
+  const registrationBody = (overrides: Record<string, unknown> = {}) => ({
+    client_name: "Claude Code (local)",
+    redirect_uris: [LOOPBACK],
+    token_endpoint_auth_method: "none",
+    grant_types: ["authorization_code", "refresh_token"],
+    response_types: ["code"],
+    ...overrides,
+  });
+
+  it("registers a loopback client and lets it reach the consent screen", async () => {
+    const { app } = await createApp();
+    try {
+      const registered = await request(app.getHttpServer())
+        .post("/oauth/register")
+        .send(registrationBody({ redirect_uris: [LOOPBACK, LOOPBACK_2, LOOPBACK] }));
+      expect(registered.status).toBe(201);
+      expect(registered.headers["cache-control"]).toBe("no-store");
+      expect(registered.body.token_endpoint_auth_method).toBe("none");
+      expect(registered.body.grant_types).toEqual(["authorization_code", "refresh_token"]);
+      expect(registered.body.response_types).toEqual(["code"]);
+      expect(registered.body.client_name).toBe("Claude Code (local)");
+      expect(registered.body.redirect_uris).toEqual([LOOPBACK, LOOPBACK_2]);
+      expect(typeof registered.body.client_id).toBe("string");
+      expect(registered.body.client_id.startsWith("dcr_")).toBe(true);
+      expect(registered.body.client_secret).toBeUndefined();
+
+      const clientId = registered.body.client_id as string;
+      const authorize = await request(app.getHttpServer()).get("/oauth/authorize").query({
+        response_type: "code",
+        client_id: clientId,
+        redirect_uri: LOOPBACK,
+        code_challenge: CHALLENGE,
+        code_challenge_method: "S256",
+        scope: "wallet:read",
+        state: "st-local",
+      });
+      expect(authorize.status).toBe(302);
+      expect(authorize.headers.location.startsWith("https://peridot.id/consent?")).toBe(true);
+
+      // A dynamic client cannot redirect to a URI it did not register.
+      const wrongRedirect = await request(app.getHttpServer()).get("/oauth/authorize").query({
+        response_type: "code",
+        client_id: clientId,
+        redirect_uri: "http://localhost:9999/callback",
+        code_challenge: CHALLENGE,
+        state: "st-local",
+      });
+      expect(wrongRedirect.status).toBe(400);
+      expect(wrongRedirect.headers.location).toBeUndefined();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("exchanges an authorization code for a dynamically registered client", async () => {
+    const { app, fake } = await createApp();
+    try {
+      const registered = await request(app.getHttpServer())
+        .post("/oauth/register")
+        .send(registrationBody());
+      const clientId = registered.body.client_id as string;
+      expect(clientId).toBeTruthy();
+      fake.seedCode({
+        clientId,
+        redirectUri: LOOPBACK,
+        resource: RESOURCE,
+        scopes: ["wallet:read"],
+      });
+      const exchanged = await request(app.getHttpServer())
+        .post("/oauth/token")
+        .type("form")
+        .send(exchangeForm({ client_id: clientId, redirect_uri: LOOPBACK }));
+      expect(exchanged.status).toBe(200);
+      expect(exchanged.body.access_token).toBe("signed.access.jwt");
+      expect(exchanged.body.refresh_token).toBeTruthy();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("rejects non-loopback redirect URIs and invalid client metadata", async () => {
+    const { app } = await createApp();
+    try {
+      const cases: Array<[Record<string, unknown>, string]> = [
+        [{ redirect_uris: ["https://evil.example/callback"] }, "invalid_redirect_uri"],
+        [{ redirect_uris: ["http://localhost.evil.example/callback"] }, "invalid_redirect_uri"],
+        [{ redirect_uris: ["http://user:pass@localhost:8080/callback"] }, "invalid_redirect_uri"],
+        [{ redirect_uris: ["http://localhost:8080/callback#frag"] }, "invalid_redirect_uri"],
+        [{ redirect_uris: [] }, "invalid_redirect_uri"],
+        [{ redirect_uris: ["http://localhost:1/cb", "http://localhost:2/cb", "http://localhost:3/cb", "http://localhost:4/cb", "http://localhost:5/cb", "http://localhost:6/cb"] }, "invalid_redirect_uri"],
+        [{ client_name: "" }, "invalid_client_metadata"],
+        [{ client_name: "x".repeat(65) }, "invalid_client_metadata"],
+        [{ client_name: 123 }, "invalid_client_metadata"],
+        [{ token_endpoint_auth_method: "client_secret_basic" }, "invalid_client_metadata"],
+        [{ grant_types: ["client_credentials"] }, "invalid_client_metadata"],
+        [{ response_types: ["token"] }, "invalid_client_metadata"],
+      ];
+      for (const [override, error] of cases) {
+        const res = await request(app.getHttpServer()).post("/oauth/register").send(registrationBody(override));
+        expect(res.status).toBe(400);
+        expect(res.body.client_id).toBeUndefined();
+        expect(res.body.error).toBe(error);
+      }
+      const notObject = await request(app.getHttpServer()).post("/oauth/register").send([registrationBody()]);
+      expect(notObject.status).toBe(400);
+      expect(notObject.body.error).toBe("invalid_client_metadata");
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("disables dynamic registration and existing dynamic clients when MCP_OAUTH_CLIENTS=[]", async () => {
+    const open = await createApp();
+    let clientId = "";
+    try {
+      const registered = await request(open.app.getHttpServer())
+        .post("/oauth/register")
+        .send(registrationBody());
+      clientId = registered.body.client_id as string;
+    } finally {
+      await open.app.close();
+    }
+
+    const closed = await createApp("mainnet", { clients: "[]" });
+    try {
+      const meta = await request(closed.app.getHttpServer()).get("/.well-known/oauth-authorization-server");
+      expect(meta.status).toBe(200);
+      expect(meta.body.registration_endpoint).toBeUndefined();
+      const denied = await request(closed.app.getHttpServer())
+        .post("/oauth/register")
+        .send(registrationBody());
+      expect(denied.status).toBe(403);
+      expect(denied.body.error).toBe("invalid_client_metadata");
+      const authorize = await request(closed.app.getHttpServer()).get("/oauth/authorize").query({
+        response_type: "code",
+        client_id: clientId,
+        redirect_uri: LOOPBACK,
+        code_challenge: CHALLENGE,
+        state: "st-closed",
+      });
+      expect(authorize.status).toBe(401);
+      expect(authorize.body.error).toBe("invalid_client");
+    } finally {
+      await closed.app.close();
     }
   });
 });

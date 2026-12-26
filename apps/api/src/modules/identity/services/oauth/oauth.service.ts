@@ -19,7 +19,16 @@ import { JWT_ISSUER, MCP_ACCESS_TTL, MCP_CODE_TTL, MCP_CONSENT_TTL, MCP_REFRESH_
 import { PrismaService } from "../../../../shared/db/prisma.service";
 import { pidNetwork, type PidNetwork } from "../../../../shared/network";
 import { SecurityEventService } from "../../../../shared/security/security-event.service";
-import { parseMcpClients, parseScope, type McpOAuthClient, type McpScope } from "./mcp-clients";
+import {
+  McpClientRegistrationError,
+  mcpDcrEnabled,
+  parseMcpClients,
+  parseScope,
+  sealDynamicMcpClient,
+  unsealDynamicMcpClient,
+  type McpOAuthClient,
+  type McpScope,
+} from "./mcp-clients";
 
 const CODE_CHALLENGE_RE = /^[A-Za-z0-9_-]{43,128}$/;
 const STATE_MAX = 1024;
@@ -107,9 +116,10 @@ export class OAuthService {
     return parseMcpClients(this.config.get<string>("MCP_OAUTH_CLIENTS"));
   }
 
-  /** True when `clientId` is currently registered in MCP_OAUTH_CLIENTS. */
+  /** True when `clientId` is a configured client or an enabled loopback dynamic client. */
   isClientEnabled(clientId: string): boolean {
-    return this.currentClients().some((c) => c.clientId === clientId);
+    if (this.currentClients().some((c) => c.clientId === clientId)) return true;
+    return this.registrationEnabled() && unsealDynamicMcpClient(clientId, this.dcrSecret()) !== null;
   }
 
   /** Deployment environment: mainnet has identity authority; testnet does not expose this surface. */
@@ -127,10 +137,51 @@ export class OAuthService {
     return resolveServiceUrls((key, def) => this.config.get(key, def)).apiUrl.replace(/\/+$/, "");
   }
 
+  /** Signing key for dynamic loopback client ids; HSM/HMAC derived from JWT secret. */
+  private dcrSecret(): string {
+    return this.config.getOrThrow<string>("JWT_ACCESS_SECRET");
+  }
+
+  /** Loopback dynamic registration is a live setting (disabled by `MCP_OAUTH_CLIENTS=[]`/malformed). */
+  registrationEnabled(): boolean {
+    return mcpDcrEnabled(this.config.get<string>("MCP_OAUTH_CLIENTS"));
+  }
+
+  /**
+   * RFC 7591 registration for local agents. Only loopback redirect URIs are
+   * accepted; the returned public client_id is HMAC-signed and self-describing
+   * (no database row, no client secret). The user still approves consent.
+   */
+  register(input: unknown): Record<string, unknown> {
+    if (!this.registrationEnabled()) {
+      throw new OAuthError("invalid_client_metadata", "Dynamic client registration is disabled", 403);
+    }
+    let client: McpOAuthClient;
+    try {
+      client = sealDynamicMcpClient(input, this.dcrSecret());
+    } catch (err) {
+      if (err instanceof McpClientRegistrationError) throw new OAuthError(err.code, err.message);
+      throw err;
+    }
+    return {
+      client_id: client.clientId,
+      client_id_issued_at: Math.floor(Date.now() / 1000),
+      client_name: client.name,
+      redirect_uris: client.redirectUris,
+      grant_types: ["authorization_code", "refresh_token"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+    };
+  }
+
   client(clientId: string): McpOAuthClient {
-    const client = this.currentClients().find((c) => c.clientId === clientId);
-    if (!client) throw new OAuthError("invalid_client", "Unknown client", 401);
-    return client;
+    const configured = this.currentClients().find((c) => c.clientId === clientId);
+    if (configured) return configured;
+    if (this.registrationEnabled()) {
+      const dynamic = unsealDynamicMcpClient(clientId, this.dcrSecret());
+      if (dynamic) return dynamic;
+    }
+    throw new OAuthError("invalid_client", "Unknown client", 401);
   }
 
   /**
@@ -330,6 +381,15 @@ export class OAuthService {
     throw new OAuthError("unsupported_grant_type", "Only authorization_code and refresh_token");
   }
 
+  private dynamicClientName(clientId: string): string {
+    if (!this.registrationEnabled()) return clientId;
+    try {
+      return unsealDynamicMcpClient(clientId, this.dcrSecret())?.name ?? clientId;
+    } catch {
+      return clientId;
+    }
+  }
+
   async listGrants(pid: string): Promise<McpGrantView[]> {
     const clients = this.currentClients();
     const grants = await this.prisma.mcpOAuthGrant.findMany({
@@ -339,7 +399,7 @@ export class OAuthService {
     return grants.map((g) => ({
       id: g.id,
       clientId: g.clientId,
-      clientName: clients.find((c) => c.clientId === g.clientId)?.name ?? g.clientId,
+      clientName: clients.find((c) => c.clientId === g.clientId)?.name ?? this.dynamicClientName(g.clientId),
       resource: g.resource,
       scopes: g.scopes,
       accountIds: g.accountIds,

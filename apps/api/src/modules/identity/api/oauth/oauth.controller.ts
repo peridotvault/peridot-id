@@ -45,6 +45,7 @@ export class OAuthController {
       authorization_response_iss_parameter_supported: true,
       scopes_supported: MCP_SCOPES,
       resource: this.oauth.resourceUrl(),
+      ...(this.oauth.registrationEnabled() ? { registration_endpoint: `${base}/oauth/register` } : {}),
     };
   }
 
@@ -56,6 +57,25 @@ export class OAuthController {
       scopes_supported: MCP_SCOPES,
       bearer_methods_supported: ["header"],
     };
+  }
+
+  /** RFC 9728 path-suffix form for clients that derive `/.well-known/oauth-protected-resource/<path>`. */
+  @Get(".well-known/oauth-protected-resource/mcp")
+  protectedResourceForMcp(): Record<string, unknown> {
+    return this.protectedResource();
+  }
+
+  /**
+   * RFC 7591 dynamic registration for local code agents (loopback redirect
+   * URIs only). Public clients, PKCE mandatory, no client secret; consent still
+   * needs the wallet owner's browser approval. Disabled with MCP_OAUTH_CLIENTS=[].
+   */
+  @Post("oauth/register")
+  @HttpCode(201)
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  register(@Body() body: unknown, @Res({ passthrough: true }) res: Response): Record<string, unknown> {
+    res.setHeader("Cache-Control", "no-store");
+    return this.oauth.register(body);
   }
 
   /**
