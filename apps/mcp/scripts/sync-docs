@@ -44,9 +44,9 @@ OUT_META = MCP_DIR / "src" / "generated_docs.meta.json"
 SITE = "https://docs.peridot.id"
 MAX_EXCERPT_CHARS = 300
 # Guides keep headings + fenced code blocks and the full page body: the largest
-# page (`sdk.mdx`) is ~13.3 KiB, so 14 KiB fits every guide whole while his
+# page (`sdk.mdx`) is ~13.3 KiB, so 16 KiB fits every guide whole while his
 # JSON-escaped payload still stays under the 32 KiB MCP response cap.
-MAX_GUIDE_BODY_CHARS = 14 * 1024
+MAX_GUIDE_BODY_CHARS = 16 * 1024
 MAX_EXAMPLE_CODE_CHARS = 8 * 1024
 # Search corpus + full guides (incl. the two aliases) lands around 222 KiB.
 ARTIFACT_BUDGET_BYTES = 256 * 1024

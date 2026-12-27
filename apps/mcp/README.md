@@ -187,7 +187,7 @@ complete initialize → tools/list → tools/call against this URL.
   Tool schemas advertise the full `enum` lists for `get_integration_guide`
   `topic`/`stack`, `get_example` `name`, and `get_sdk_reference` `module`,
   derived from the generated constants.
-- Guides preserve headings and fenced code blocks (full page body, ≤ 14 KiB
+- Guides preserve headings and fenced code blocks (full page body, ≤ 16 KiB
   each; a guide over budget truncates explicitly with a `"truncated": true`
   flag and a `…` marker).
 - `get_sdk_reference` versions come from each package's `package.json`

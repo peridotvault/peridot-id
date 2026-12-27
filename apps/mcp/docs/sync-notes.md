@@ -43,7 +43,7 @@ re-run `./scripts/sync-docs` to regenerate the index.
 - budgets: generated artifact ≤ 256 KiB (`ARTIFACT_BUDGET_BYTES`,
   226,950 B today); wasm delta ≤ +250 KiB vs the Phase 1 `paperclip` build;
   per-hit caps enforced by unit tests and by `scripts/sync-docs`
-  (excerpt ≤ 300 chars, guide body ≤ 14 KiB — headings and fenced code kept,
+  (excerpt ≤ 300 chars, guide body ≤ 16 KiB — headings and fenced code kept,
   truncation sets `truncated: true` + `…`; example code ≤ 8 KiB;
   ≤ 32 symbols/module; frozen `MAX_RESULTS=5`, `MAX_QUERY_CHARS=500`,
   response ≤ 32 KiB). Every guide in the current corpus fits whole and its

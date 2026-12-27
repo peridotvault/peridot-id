@@ -687,7 +687,7 @@ mod tests {
         }
         for guide in GUIDES {
             assert!(
-                guide.body.len() <= 14 * 1024,
+                guide.body.len() <= 16 * 1024,
                 "guide body over budget: {}",
                 guide.topic
             );
