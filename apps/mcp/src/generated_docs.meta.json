@@ -1,6 +1,6 @@
 {
-  "builtAt": "2026-12-26T05:22:48Z",
-  "contentHash": "1fc2da6f94bb7971a7ad7d081621661493bc1092d8e4e710e1714501f02c5d20",
+  "builtAt": "2026-12-27T01:50:38Z",
+  "contentHash": "260aacfee00e7c62117166ea81c19bd87d60e04ab2ec3df97132900d1efe2d45",
   "entryCounts": {
     "docs": 259,
     "examples": 8,
@@ -10,5 +10,5 @@
   },
   "generator": "apps/mcp/scripts/sync-docs",
   "llmsEntryCount": null,
-  "sourceSha": "601bce2a9cab22088ea39a6ecefba38326e34103"
+  "sourceSha": "a71ffe1adc572ec9c97cad17e5ac1ff08eef3d65"
 }
