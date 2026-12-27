@@ -17,7 +17,7 @@ import { ConsentShell } from "../../feat/auth/components/ConsentShell";
 
 /** What a scope lets the client do, in the user's words (matches MCP tools). */
 const SCOPE_LABEL: Record<string, string> = {
-  "wallet:read": "Read your PID, display name, linked provider names and Asset Classification research",
+  "wallet:read": "Read your PID, display name, linked provider names, wallet balances and Asset Classification research",
   "payments:read": "Read the payment requests and receipts it created for you",
   "payments:request": "Request payments for your review in PeridotID",
   "rebalance:write": "Update saved rebalance target tokens — never moves funds",

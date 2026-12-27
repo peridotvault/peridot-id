@@ -80,5 +80,6 @@ function checkoutConfig(config: ConfigService): CheckoutAdapterConfig {
     FiatLedgerEventsService,
     PaymentFeeService,
   ],
+  exports: [FiatLedgerService],
 })
 export class FiatModule {}

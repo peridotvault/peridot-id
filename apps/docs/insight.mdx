@@ -54,7 +54,7 @@ narrow `scope`; a supplied `client_id` or `resource` must match the grant/server
 
 | Scope | Allows |
 |---|---|
-| `wallet:read` | Read your PID, display name, linked provider names and Asset Classification research/recommendations |
+| `wallet:read` | Read your PID, display name, linked provider names, your own wallet balances, and Asset Classification research/recommendations |
 | `payments:read` | Read payment requests and receipts this connection created for you |
 | `payments:request` | Request a payment for your review in PeridotID — never approves, signs or sends it |
 | `rebalance:write` | Update saved rebalance target token symbols per class — never moves funds |
@@ -65,7 +65,7 @@ and existing grants are not retroactively extended.
 
 ### Tools
 
-All ten tools are always declared on the MCP surface. Payment tools are bound to
+All eleven tools are always declared on the MCP surface. Payment tools are bound to
 requests created by this connection. There is no feature enable/disable flag for
 agent payments: the provider is selected with `PID_PAYMENT_PROVIDER` (default
 `mock`), and simulated mock execution requires an explicit
@@ -76,6 +76,7 @@ simulated plans). Kill switches are grant revocation, removing the client from
 | Tool | Scope | Read-only |
 |---|---|---|
 | `peridot.get_identity` | `wallet:read` | yes — PID, display name and at most 20 provider names |
+| `peridot.get_portfolio` | `wallet:read` | yes — the signed-in PID's own fiat ledger balance (IDR) and crypto balances (native + tokens) across PeridotID smart accounts and linked wallets, with USD values where a price is available; exact amounts, no addresses or keys; payload smaller than 32 KB (up to 20 accounts, 20 tokens per account; flags truncation/unpriced assets) |
 | `peridot.get_class_recommendations` | `wallet:read` | yes — class evidence + top catalog tokens; includes a wallet link for personal rebalance review |
 | `peridot.get_risk_profile` | `wallet:read` | yes — saved risk profile level (1–10) |
 | `peridot.set_risk_profile` | `risk:write` | no — writes the risk profile only; swaps still require wallet approval |
@@ -220,7 +221,9 @@ environment variables:
 ## Not available
 
 No tool approves, signs, submits or executes a payment or swap, and no tool can
-read wallet balances, private keys, signing material or OAuth tokens. Payment
+read another identity's wallet balances, private keys, signing material or
+OAuth tokens. `peridot.get_portfolio` reads only the signed-in PID's own
+balances (fiat ledger + smart-account and linked-wallet crypto holdings). Payment
 tools can only request a review and read the resulting request/receipt for the
 same connection. Live payment providers and fund movement remain outside the
 MCP seam.

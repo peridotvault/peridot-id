@@ -38,6 +38,15 @@ export const MCP_TOOLS: McpTool[] = [
     inputSchema: { type: "object", properties: {}, required: [], additionalProperties: false },
   },
   {
+    name: "peridot.get_portfolio",
+    title: "Get wallet balances",
+    description:
+      "Read the user's own wallet balances: fiat ledger balance (IDR) and crypto holdings (native coins and tokens) across PeridotID smart accounts and linked wallets. Returns exact human-readable amounts and USD values where a market price is available; unpriced assets show amounts only and totals.pricingComplete is false. Read-only — never returns addresses, keys or signing material and cannot move funds.",
+    scope: "wallet:read",
+    readOnly: true,
+    inputSchema: { type: "object", properties: {}, required: [], additionalProperties: false },
+  },
+  {
     name: "peridot.get_class_recommendations",
     title: "Get asset class recommendations",
     description:

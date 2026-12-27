@@ -13,6 +13,7 @@ import { MCP_TOOLS } from "../../../../../src/modules/identity/services/mcp/mcp-
 import { OAuthService } from "../../../../../src/modules/identity/services/oauth/oauth.service";
 import { JWT_ISSUER } from "../../../../../src/shared/app-config";
 import { AGENT_PAYMENTS_PORT } from "../../../../../src/shared/agent-payments";
+import { WALLET_PORTFOLIO_PORT } from "../../../../../src/shared/portfolio";
 import { PrismaService } from "../../../../../src/shared/db/prisma.service";
 
 const SECRET = "mcp-http-test-secret";
@@ -39,6 +40,7 @@ const REQUEST_ARGS = {
 
 const TOOL_ARGS: Record<string, Record<string, string>> = {
   "peridot.get_identity": {},
+  "peridot.get_portfolio": {},
   "peridot.get_class_recommendations": {},
   "peridot.get_risk_profile": {},
   "peridot.set_risk_profile": { risk_level: "7" },
@@ -144,6 +146,18 @@ async function createApp(state: {
       { provide: ConfigService, useValue: config },
       { provide: OAuthService, useValue: oauth },
       { provide: AGENT_PAYMENTS_PORT, useValue: payments },
+      {
+        provide: WALLET_PORTFOLIO_PORT,
+        useValue: {
+          getPortfolio: jest.fn(async () => ({
+            capturedAt: "2026-12-27T00:00:00.000Z",
+            fiat: null,
+            totals: { cryptoValueUsd: 0, unpricedHoldings: 0, pricingComplete: true, accounts: 0 },
+            accounts: [],
+            warnings: [],
+          })),
+        },
+      },
     ],
   }).compile();
   const app = moduleRef.createNestApplication<NestExpressApplication>();
@@ -152,7 +166,7 @@ async function createApp(state: {
 }
 
 describe("MCP HTTP authorization hardening", () => {
-  it("M1: rejects every one of the ten tools for a deleted/missing/suspended identity", async () => {
+  it("M1: rejects every one of the declared tools for a deleted/missing/suspended identity", async () => {
     expect(MCP_TOOLS.map((t) => t.name).sort()).toEqual(Object.keys(TOOL_ARGS).sort());
     for (const identityStatus of ["deleted", "suspended", null] as const) {
       const { app, payments } = await createApp({ identityStatus });
@@ -176,7 +190,7 @@ describe("MCP HTTP authorization hardening", () => {
     }
   });
 
-  it("M1: an active identity still runs all ten tools", async () => {
+  it("M1: an active identity still runs all declared tools", async () => {
     const { app, payments } = await createApp({});
     try {
       for (const tool of MCP_TOOLS) {

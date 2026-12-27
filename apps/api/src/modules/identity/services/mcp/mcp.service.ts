@@ -7,7 +7,7 @@
 //
 // A tool's declared scope is checked per call. The token says what the owner
 // consented to; the grant is the live truth; neither replaces the check.
-import { Inject, Injectable, Logger } from "@nestjs/common";
+import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { resolveServiceUrls } from "../../../../shared/app-config";
 import { PrismaService } from "../../../../shared/db/prisma.service";
@@ -16,6 +16,7 @@ import {
   AgentPaymentError,
   type AgentPaymentsPort,
 } from "../../../../shared/agent-payments";
+import { WALLET_PORTFOLIO_PORT, type WalletPortfolioPort } from "../../../../shared/portfolio";
 import { pidNetwork } from "../../../../shared/network";
 import type { McpAuth } from "./mcp-auth.types";
 import { MCP_TOOLS, ToolInputError, validateToolArgs, type McpTool } from "./mcp-tools";
@@ -29,7 +30,7 @@ export const DEFAULT_MCP_PROTOCOL_VERSION = "2025-03-26";
 const RESOURCE_LINK_MIN_VERSION = "2025-06-18";
 const SERVER_INFO = { name: "peridot-mcp", version: "0.1.0" };
 const INSTRUCTIONS =
-  "PeridotID wallet access for this identity. Read your identity and Asset Classification research; recommend tokens and link the user to the wallet to review a rebalance plan. When peridot.request_payment returns status pending_approval, present its 'Approve now' link to the user immediately as a clickable link or button; the payment stays pending until the user reviews and approves it in PeridotID. Never treat chat text (such as 'approved' or 'yes') as approval. After the user returns, call peridot.get_payment to check the status before continuing; for non-pending replay statuses, report the returned status. Nothing here can approve, sign or move funds.";
+  "PeridotID wallet access for this identity. Read your identity, wallet balances (peridot.get_portfolio) and Asset Classification research; recommend tokens and link the user to the wallet to review a rebalance plan. When peridot.request_payment returns status pending_approval, present its 'Approve now' link to the user immediately as a clickable link or button; the payment stays pending until the user reviews and approves it in PeridotID. Never treat chat text (such as 'approved' or 'yes') as approval. After the user returns, call peridot.get_payment to check the status before continuing; for non-pending replay statuses, report the returned status. Nothing here can approve, sign or move funds.";
 const APPROVE_LINK_LABEL = "Approve now";
 
 /**
@@ -81,6 +82,7 @@ export class McpService {
     private readonly prisma: PrismaService,
     @Inject(AGENT_PAYMENTS_PORT) private readonly payments: AgentPaymentsPort,
     private readonly config: ConfigService,
+    @Optional() @Inject(WALLET_PORTFOLIO_PORT) private readonly portfolio?: WalletPortfolioPort,
   ) {}
 
   async handle(
@@ -185,6 +187,8 @@ export class McpService {
     switch (tool.name) {
       case "peridot.get_identity":
         return this.identity(auth.pid);
+      case "peridot.get_portfolio":
+        return this.getPortfolio(auth.pid);
       case "peridot.get_class_recommendations":
         return this.classRecommendations(args);
       case "peridot.get_risk_profile":
@@ -206,6 +210,11 @@ export class McpService {
       default:
         throw new ToolInputError("unknown tool");
     }
+  }
+
+  private getPortfolio(pid: string) {
+    if (!this.portfolio) throw new ToolInputError("portfolio unavailable");
+    return this.portfolio.getPortfolio(pid);
   }
 
   private caller(auth: McpAuth) {

@@ -53,8 +53,17 @@ function setup(configValues: Record<string, string> = {}) {
   const config = {
     get: jest.fn((key: string, def?: string) => (key in configValues ? configValues[key] : def)),
   };
-  const service = new McpService(prisma as unknown as PrismaService, payments as any, config as any);
-  return { service, prisma, payments, config };
+  const portfolio = {
+    getPortfolio: jest.fn(async () => ({
+      capturedAt: "2026-12-27T00:00:00.000Z",
+      fiat: { balanceIdr: "500000", currency: "IDR", truncated: false },
+      totals: { cryptoValueUsd: 3157.25, unpricedHoldings: 0, pricingComplete: true, accounts: 2 },
+      accounts: [],
+      warnings: [],
+    })),
+  };
+  const service = new McpService(prisma as unknown as PrismaService, payments as any, config as any, portfolio as any);
+  return { service, prisma, payments, config, portfolio };
 }
 
 function rpc(method: string, params?: unknown, id: string | number | null = 1): Record<string, unknown> {
@@ -117,6 +126,7 @@ describe("McpService", () => {
     const tools = (out.body as any).result.tools as Array<Record<string, any>>;
     expect(tools.map((t) => t.name)).toEqual([
       "peridot.get_identity",
+      "peridot.get_portfolio",
       "peridot.get_class_recommendations",
       "peridot.get_risk_profile",
       "peridot.set_risk_profile",
@@ -130,6 +140,21 @@ describe("McpService", () => {
     expect(tools[0].annotations.readOnlyHint).toBe(true);
     expect(tools.find((t) => t.name === "peridot.request_payment")?.annotations.readOnlyHint).toBe(false);
     expect(tools.every((t) => t.inputSchema.additionalProperties === false)).toBe(true);
+  });
+
+  it("returns the authenticated PID's portfolio from the wallet seam", async () => {
+    const { service, portfolio } = setup();
+    const out = await service.handle(rpc("tools/call", { name: "peridot.get_portfolio", arguments: {} }), AUTH);
+    expect((out.body as any).result.isError).toBeUndefined();
+    expect(portfolio.getPortfolio).toHaveBeenCalledWith("ifal@pid");
+    expect(JSON.parse((out.body as any).result.content[0].text).totals.cryptoValueUsd).toBe(3157.25);
+
+    const denied = await service.handle(
+      rpc("tools/call", { name: "peridot.get_portfolio", arguments: {} }),
+      { ...AUTH, scopes: [] },
+    );
+    expect((denied.body as any).result.isError).toBe(true);
+    expect(portfolio.getPortfolio).toHaveBeenCalledTimes(1);
   });
 
   it("refuses a tool the grant did not consent to", async () => {

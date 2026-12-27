@@ -18,5 +18,6 @@ import { RebalancePreferenceService } from "../../services/wallet/rebalance-pref
   imports: [SharedModule, ChainModule, FeeModule, RelayerModule, AgentPaymentDispatchModule],
   controllers: [WalletController],
   providers: [WalletService, SponsoredWithdrawService, RotateService, SwapService, EvmSwapService, KyberSwapProvider, JupiterProvider, RebalancePreferenceService],
+  exports: [WalletService],
 })
 export class WalletModule {}

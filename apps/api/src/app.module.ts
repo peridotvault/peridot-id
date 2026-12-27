@@ -32,6 +32,9 @@ import { OAuthModule } from "./modules/identity/api/oauth/oauth.module";
 import { AgentPaymentsModule } from "./modules/money/api/agent-payments/agent-payments.module";
 import { AgentPaymentsService } from "./modules/money/services/agent-payments/agent-payments.service";
 import { AGENT_PAYMENTS_PORT } from "./shared/agent-payments";
+import { WALLET_PORTFOLIO_PORT } from "./shared/portfolio";
+import { PortfolioProvidersModule } from "./modules/money/api/portfolio/portfolio.module";
+import { WalletPortfolioService } from "./modules/money/services/wallet/portfolio.service";
 
 /** Global throttler tiers (exported so HTTP tests exercise the real policy). */
 export const THROTTLER_CONFIG = [
@@ -56,6 +59,18 @@ export const THROTTLER_CONFIG = [
   exports: [AGENT_PAYMENTS_PORT],
 })
 class AgentPaymentsBridgeModule {}
+
+/**
+ * Composition-root wiring for the read-only portfolio seam: identity MCP
+ * injects the shared token, money provides the implementation.
+ */
+@Global()
+@Module({
+  imports: [PortfolioProvidersModule],
+  providers: [{ provide: WALLET_PORTFOLIO_PORT, useExisting: WalletPortfolioService }],
+  exports: [WALLET_PORTFOLIO_PORT],
+})
+class WalletPortfolioBridgeModule {}
 
 @Module({
   imports: [
@@ -93,6 +108,7 @@ class AgentPaymentsBridgeModule {}
     OAuthModule,
     McpModule,
     AgentPaymentsBridgeModule,
+    WalletPortfolioBridgeModule,
   ],
   providers: [
     // ANT-285(a): the ThrottlerModule limit (300/min default) is inert without
