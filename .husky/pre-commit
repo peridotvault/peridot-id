@@ -1,0 +1,9 @@
+#!/bin/sh
+
+STAGED_FILE_COUNT=$(git diff --cached --name-only | grep -v '^[[:space:]]*$' | wc -l | tr -d ' ')
+
+if [ "$STAGED_FILE_COUNT" -gt 4 ]; then
+  echo "Error: too many files in commit ($STAGED_FILE_COUNT files)."
+  echo "Maximum 4 files per commit."
+  exit 1
+fi
