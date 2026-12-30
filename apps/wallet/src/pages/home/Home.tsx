@@ -7,8 +7,6 @@ import { formatAmount, formatFixed, formatTotalParts, type Currency, type Rates 
 import { historyAsset, largestCoins, type Coin } from "../../feat/chain/utils/coins";
 import { estimateHistory, seriesChange, type HistoryLeg } from "../../shared/data/market";
 import { AssetSection } from "../../feat/chain/components/AssetSection";
-import { useWideLayout } from "../../shared/hooks/useWideLayout";
-import { ProviderSelect } from "../../shared/components/shell/ProviderSelect";
 import { TopBar } from "../../shared/components/shell/TopBar";
 import { ActionTile } from "../../shared/components/ui/ActionTile";
 import { Card } from "../../shared/components/ui/Card";
@@ -48,7 +46,6 @@ export function Home({
   goAiAssistants,
   onOpenCoin,
 }: HomeProps) {
-  const wide = useWideLayout();
   // ANT-625 FR2: read-only selection chip (no toggle on Home — Settings is
   // the single place). Links to the Chains group in Settings.
   const sel = useSelectedChains();
@@ -63,13 +60,6 @@ export function Home({
       <TopBar showSource onAddProvider={goAddProvider} />
       <Section className="border-t-0">
         <SectionHead className="pb-7">
-          {/* Desktop has no phone header — the same picker sits here, above
-              the balance, and both mount points share one store. */}
-          {wide && (
-            <div className="pb-5">
-              <ProviderSelect onAddProvider={goAddProvider} />
-            </div>
-          )}
           <TotalBalanceSection
             currency={d.currency}
             totalValue={totalValue}

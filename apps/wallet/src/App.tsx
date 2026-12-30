@@ -14,7 +14,6 @@ import { useEmbedBridge } from "./feat/embed/hooks/useEmbedBridge";
 import { readLoginContext } from "./feat/auth/utils/popupLogin";
 import { theme } from "./shared/styles/theme";
 import { AppColumn } from "./shared/components/shell/AppColumn";
-import { InfoRail } from "./shared/components/shell/InfoRail";
 import { useStartupGate } from "./shared/hooks/useStartupGate";
 import { useOffline } from "./shared/hooks/useOffline";
 import { OverlayHost } from "@ui-sdk/react/overlays";
@@ -26,8 +25,6 @@ import { LoadingScreen } from "./shared/components/shell/LoadingScreen";
 import { readSsoParams } from "./feat/auth/utils/sso";
 import { UIButton } from "./shared/components/ui/UIButton";
 import { TabBar, type TabKey } from "./shared/components/shell/TabBar";
-import { useThreeColumn } from "./shared/hooks/useThreeColumn";
-import { useWideLayout } from "./shared/hooks/useWideLayout";
 import type { FiatItem, FiatLedgerItem } from "./shared/data/fiat";
 import { coinSlug, type Coin, type InsightSnapshot } from "./feat/chain/utils/coins";
 import { usePortfolioData } from "./feat/chain/hooks/usePortfolioData";
@@ -457,13 +454,9 @@ export default function App() {
     else window.history.replaceState({ screen }, "", path);
   }, [agentPaymentId, agentRoute, coin, consentRequestId, pendingCoinScreen, pendingCoinSlug, routeSettled, screen, session.authed, session.bootstrapping, stack, urlOwned]);
 
-  // Persistent shell chrome (top bar + tab bar/sidebar) mounts on tab roots
+  // Persistent shell chrome (top bar + bottom tab bar) mounts on tab roots
   // only — pushes render chromeless, as before.
   const isTabRoot = screen === "home" || screen === "money" || screen === "explore" || screen === "insight" || screen === "profile";
-  const three = useThreeColumn();
-  // Same breakpoint as the tab bar: past it the sidebar carries the brand and
-  // the profile, so the phone header is gone rather than stacked on top.
-  const wide = useWideLayout();
 
   // The stack only lives under tab roots: leaving them (login, provisioning)
   // drops any stale overlay so it can never resurface on the next identity.
@@ -770,20 +763,14 @@ export default function App() {
           <Consent />
         ) : (
           <AppColumn
-            side={
+            bottom={
               isTabRoot ? (
                 <TabBar
                   current={screen}
                   go={goTab}
-                  variant={three ? "rail" : "auto"}
                   refreshKey={`${screen}-${epoch}-${chromeEpoch}`}
                   onSwitched={switchDone}
                 />
-              ) : undefined
-            }
-            info={
-              isTabRoot && three ? (
-                <InfoRail onProfile={() => goTab("profile")} onSwitched={switchDone} refreshKey={`${screen}-${epoch}-${chromeEpoch}`} />
               ) : undefined
             }
             overlay={isTabRoot ? renderOverlay() : undefined}
