@@ -34,6 +34,9 @@ site (same commit — no second copy).
 
 `AppColumn` + `shared/styles/theme.ts` own the frame; screens never draw it.
 
+- One static layout at every viewport (phone, tablet, desktop): the centered
+  max-w-576 column (`styles.rail`) plus the sticky bottom `TabBar`. No left/right
+  rails, no sidebar, no width-based layout switch.
 - The viewport minimum lives on the AppColumn wrapper (`min-h-viewport` in
   `base.css`: `100vh` with the `100dvh` upgrade) so the testnet banner above
   the shell is counted once instead of added on top. Never put `minHeight`
@@ -92,9 +95,9 @@ src/
                       # BackButton,
                       # PushHeader, AsciiRidges(*), Section/SectionHead,
                       # CellGrid, BrandMark
-      shell/          # app chrome: TabBar (bottom|sidebar|rail), TopBar
+      shell/          # app chrome: TabBar (bottom dock, all viewports), TopBar
                       # (rendered by each tab root, not the shell),
-                      # BrandTop, ProfileButton, InfoRail,
+                      # BrandTop, ProfileButton,
                       # AppColumn, LoadingScreen, AccountSwitcherModal
       icons.ts        # lucide barrel (deep per-icon imports only)
     hooks/            # session bootstrap/sync, startup gate, networkMode
@@ -294,7 +297,7 @@ fields (address, note, email, OTP) stay `TextField`.
   `Pressable`/`TouchableOpacity`→`shared/components/ui/Pressable.tsx`
   (plain `<button>`), `TextInput`→`TextField.tsx`, `ScrollView`→`ScrollArea.tsx`
   (same props), `Image`→`img`, `Modal`→`components/ui/BottomSheet.tsx`,
-  `useWindowDimensions`→`shared/hooks/`, `Linking`→`shared/app/openExternal.ts`,
+  `Linking`→`shared/app/openExternal.ts`,
   `Alert`→`window.confirm`. Style helpers live on in `shared/styles/stylesheet.ts`.
 - Exactly one `h1` per screen (screen title; `PushHeader` title is the `h1`
   on pushed screens). Guard: `rg "shared/primitives" apps/wallet/src apps/wallet/App.tsx` must print nothing.
@@ -303,8 +306,7 @@ fields (address, note, email, OTP) stay `TextField`.
 
 - All wallet screens are class-only. `shared/styles/theme.ts` keeps `theme`
   (colors/fonts/layout) and a `styles` block that is LAYOUT ONLY (`shell`,
-  `rail`, `frame`, `wideRow`, `threeCol`, `stickyCol`, `contentWrap`,
-  `stackBox`, `rootFill`, `overlayFull`) — consumed solely by `AppColumn`.
+  `rail`, `stackBox`, `rootFill`, `overlayFull`) — consumed solely by `AppColumn`.
   The old text tokens (`title`, `subtitle`, `label`, `card`, `mono`, `input`,
   `error`, `hint`, `container`, `screen`) are gone.
 - `TextField` owns its skin (`FIELD_CLASS`: `rounded-md border border-border
