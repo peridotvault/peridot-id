@@ -40,11 +40,9 @@ export const theme = {
   spacing: 16,
   // Radius lives in tokens.css (`--radius-sm|md|lg|xl` = 6/8/10/14), the
   // peridotbase scale shared with the dashboard; screens use those classes.
-  // App column cap (sm, 576px): every wallet screen centers inside this.
-  // No-op on phones (<576pt); constrains + centers on wide web.
-  // Past the md breakpoint the tab bar docks left as a sidebar instead.
-  // The whole wallet frame caps wider (frameMaxWidth) while content stays sm.
-  layout: { maxWidth: 576, sidebarBreakpoint: 768, sidebarWidth: 232, threeColumnBreakpoint: 1280, navWidth: 240, infoWidth: 300, frameMaxWidth: 232 + 576, threeColMaxWidth: 1164 },
+  // App column cap (sm, 576px): every wallet screen centers inside this at
+  // every viewport (phone, tablet, desktop — one static layout).
+  layout: { maxWidth: 576 },
   fonts: {
     // Single variable families (Google Fonts <link> in index.html) — weight
     // comes from fontWeight at each call site, not the family name.
@@ -84,37 +82,6 @@ export const styles = StyleSheet.create({
     borderLeftWidth: 1,
     borderRightWidth: 1,
     borderColor: c.line,
-  },
-  // Desktop frame: the sidebar and the content column are ONE centered block
-  // (232 + 576), so the nav never hugs the window edge while the column floats
-  // in the middle of the viewport.
-  frame: {
-    width: "100%",
-    maxWidth: theme.layout.frameMaxWidth,
-  },
-  wideRow: {
-    flexDirection: "row",
-  },
-  // Three-column desktop frame: nav | content rail | info. Columns are sticky
-  // (fixed to the top while the page scrolls); only a column whose own content
-  // is taller than the viewport gets an inner scrollbar.
-  threeCol: {
-    flexDirection: "row",
-    width: "100%",
-    maxWidth: theme.layout.threeColMaxWidth,
-    gap: 24,
-  },
-  // Sticky side column: pinned to the top, scrolls on its own only if needed.
-  stickyCol: {
-    position: "sticky",
-    top: 0,
-    alignSelf: "flex-start",
-    overflowY: "auto",
-  },
-  contentWrap: {
-    flex: 1,
-    alignItems: "center",
-    minWidth: 0,
   },
   // Content column: plain flow, grows with the page.
   stackBox: {
